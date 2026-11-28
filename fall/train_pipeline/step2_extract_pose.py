@@ -4,46 +4,57 @@ import numpy as np
 from tqdm import tqdm
 from ultralytics import YOLO
 
-ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_ROOT = os.path.join(ROOT_DIR, "data")
-VIS_VID_DIR = os.path.join(DATA_ROOT, "2_pose_vis")
-PROCESSED_DIR = os.path.join(DATA_ROOT, "processed")
-os.makedirs(VIS_VID_DIR, exist_ok=True)
+from configs.config import (
+    VIS_DIR,
+    PROCESSED_DIR,
+    POSE_PT_PATH,
+    IMG_SIZE,
+    CONF_THRESH,
+    IOU_THRESH,
+    TARGET_FPS,
+    CLASS_NAMES,
+)
 
-# 시각화 영상 저장 여부 (전체 190개 저장: True / 관절 추출만 빠르게: False)
-SAVE_VIS = True
+os.makedirs(VIS_DIR, exist_ok=True)
+SAVE_VIS = False  # 빠르게 관절 추출부터 하려면 False, 시각화 영상도 만들려면 True
 
 SKELETON = [
     (0, 1), (0, 2), (1, 3), (2, 4),
     (5, 6), (5, 7), (7, 9), (6, 8), (8, 10),
     (5, 11), (6, 12), (11, 12),
-    (11, 13), (13, 15), (12, 14), (14, 16)
+    (11, 13), (13, 15), (12, 14), (14, 16),
 ]
+LABEL_COLORS = {
+    0: (0, 220, 0),    # normal (초록)
+    1: (0, 165, 255),  # falling (주황)
+    2: (0, 0, 255),    # fallen (빨강)
+}
 
 
 def draw_pose_and_label(frame: np.ndarray, kpts: np.ndarray, label: int, frame_idx: int) -> np.ndarray:
     vis = frame.copy()
-    is_fall = (label == 1)
-    color = (0, 0, 255) if is_fall else (0, 220, 0)
-    status_text = f"Frame {frame_idx:03d} | {'FALL (1)' if is_fall else 'NORMAL (0)'}"
+    color = LABEL_COLORS.get(label, (0, 220, 0))
+    status_text = f"Frame {frame_idx:03d} | {CLASS_NAMES[label].upper()} ({label})"
 
     for i, j in SKELETON:
-        if kpts[i, 2] > 0.3 and kpts[j, 2] > 0.3:
+        if kpts[i, 2] > CONF_THRESH and kpts[j, 2] > CONF_THRESH:
             pt1 = (int(kpts[i, 0]), int(kpts[i, 1]))
             pt2 = (int(kpts[j, 0]), int(kpts[j, 1]))
             cv2.line(vis, pt1, pt2, color, 2)
 
     for k in range(17):
-        if kpts[k, 2] > 0.3:
+        if kpts[k, 2] > CONF_THRESH:
             cv2.circle(vis, (int(kpts[k, 0]), int(kpts[k, 1])), 3, (255, 255, 0), -1)
 
-    cv2.rectangle(vis, (5, 5), (270, 32), (0, 0, 0), -1)
+    cv2.rectangle(vis, (5, 5), (290, 32), (0, 0, 0), -1)
     cv2.putText(vis, status_text, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
     return vis
 
 
 def main():
-    pose_model = YOLO("yolo11n-pose.pt")
+    pt_src = POSE_PT_PATH if os.path.exists(POSE_PT_PATH) else "yolo11n-pose.pt"
+    pose_model = YOLO(pt_src)
+
     s1 = np.load(os.path.join(PROCESSED_DIR, "stage1_meta.npz"), allow_pickle=True)
     n_videos = int(s1["n_videos"])
     clean_paths = s1["clean_paths"]
@@ -53,7 +64,7 @@ def main():
     valid_rel_paths = []
     valid_idx = 0
 
-    for i in tqdm(range(n_videos), desc="2단계: 관절 추출 및 시각화 영상 생성"):
+    for i in tqdm(range(n_videos), desc="2단계: 관절 추출"):
         vid_path = str(clean_paths[i])
         rel_path = str(rel_paths[i])
         labels = s1[f"y_{i}"]
@@ -73,7 +84,7 @@ def main():
         kpts_seq = []
         for b in range(0, len(frames), 16):
             results = pose_model(
-                frames[b : b + 16], imgsz=320, conf=0.25, iou=0.7, device="cpu", verbose=False
+                frames[b : b + 16], imgsz=IMG_SIZE, conf=CONF_THRESH, iou=IOU_THRESH, verbose=False
             )
             for res in results:
                 if res.keypoints is None or res.boxes is None or len(res.boxes) == 0:
@@ -90,10 +101,10 @@ def main():
         valid_idx += 1
 
         if SAVE_VIS:
-            vis_out_path = os.path.join(VIS_VID_DIR, rel_path)
+            vis_out_path = os.path.join(VIS_DIR, rel_path)
             os.makedirs(os.path.dirname(vis_out_path), exist_ok=True)
             h, w = frames[0].shape[:2]
-            writer = cv2.VideoWriter(vis_out_path, cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (w, h))
+            writer = cv2.VideoWriter(vis_out_path, cv2.VideoWriter_fourcc(*"mp4v"), float(TARGET_FPS), (w, h))
             for t, (frm, kpt, lbl) in enumerate(zip(frames, kpts_seq, labels)):
                 writer.write(draw_pose_and_label(frm, kpt, int(lbl), t))
             writer.release()
@@ -103,7 +114,7 @@ def main():
 
     out_npz = os.path.join(PROCESSED_DIR, "stage2_keypoints.npz")
     np.savez_compressed(out_npz, **stage2_dict)
-    print(f"2단계 완료 ({valid_idx}개): 관절 저장({out_npz}) 및 시각화 영상({VIS_VID_DIR}) 생성 완료")
+    print(f"2단계 완료 ({valid_idx}개): 관절 저장 완료 -> {out_npz}")
 
 
 if __name__ == "__main__":

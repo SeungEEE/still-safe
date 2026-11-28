@@ -6,6 +6,7 @@
 __pycache__/
 
 # fall_detection
-data/
+fall/data/
+fall/output
 .vscode/
 *.pt

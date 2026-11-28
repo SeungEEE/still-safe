@@ -8,11 +8,23 @@ import numpy as np
 import onnxruntime as ort
 import traceback
 
-from camera import *
-from config import *
-from process import *
-from mqtt_client import *
-from FallStateTracker import *
+from configs.config import (
+    BASE_DIR,
+    POSE_ONNX_PATH,
+    FALL_ONNX_PATH,
+    WINDOW_SIZE,
+    NUM_FEATURES,
+    IMG_SIZE,
+    TARGET_FPS,
+    BROKER_IP,
+    BROKER_PORT,
+    BROKER_TOPIC,
+)
+from core.preprocess import preprocess_frame, postprocess_pose
+from core.state_tracker import FallStateTracker
+from deploy.camera import init_camera, read_frame
+from deploy.mqtt_client import FallMqttClient
+
 
 class FallDetectionSystem:
     def __init__(self, video_path=None):
@@ -22,47 +34,41 @@ class FallDetectionSystem:
         self.latest_frame_ts = 0.0
 
         if video_path:
-            self.video_path = os.path.join(BASE_DIR, "data", video_path)
-        else:
-            self.video_path = None
-        
-        if self.video_path:
+            self.video_path = (
+                video_path if os.path.isabs(video_path) else os.path.join(BASE_DIR, "data", video_path)
+            )
             self.cap = cv2.VideoCapture(self.video_path)
             if not self.cap.isOpened():
                 raise RuntimeError(f"영상 파일을 열 수 없습니다: {self.video_path}")
-            self.video_fps = self.cap.get(cv2.CAP_PROP_FPS) or 10.0
+            self.video_fps = self.cap.get(cv2.CAP_PROP_FPS) or float(TARGET_FPS)
             print(f"[모드] 테스트 영상 ({self.video_path}, {self.video_fps:.1f} FPS)")
         else:
+            self.video_path = None
             self.picam2 = init_camera(640, 480)
             print("[모드] 실시간 카메라 (Picamera2 640x480)")
 
         so = ort.SessionOptions()
         so.intra_op_num_threads = 2
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self.sess_yolo = ort.InferenceSession(POSE_ONNX, so, providers=["CPUExecutionProvider"])
-        self.sess_fall = ort.InferenceSession(FALL_ONNX, so, providers=["CPUExecutionProvider"])
+        self.sess_yolo = ort.InferenceSession(POSE_ONNX_PATH, so, providers=["CPUExecutionProvider"])
+        self.sess_fall = ort.InferenceSession(FALL_ONNX_PATH, so, providers=["CPUExecutionProvider"])
+        self.fall_in_name = self.sess_fall.get_inputs()[0].name
         self._warmup()
 
         self.mqtt = FallMqttClient(host=BROKER_IP, port=BROKER_PORT, topic=BROKER_TOPIC)
         self.tracker = FallStateTracker()
-        self.dq = deque(maxlen=10)
+        self.dq = deque(maxlen=WINDOW_SIZE)
 
     def _warmup(self):
-        """
-            ONNX 파일들 전부 warmup
-        """
-        dummy_yolo = np.zeros((1, 3, 320, 320), dtype=np.float32)
-        dummy_fall = np.zeros((1, 38, 10), dtype=np.float32)
-        fall_in = self.sess_fall.get_inputs()[0].name
+        """ONNX 세션 초기화 및 예열"""
+        dummy_yolo = np.zeros((1, 3, IMG_SIZE, IMG_SIZE), dtype=np.float32)
+        dummy_fall = np.zeros((1, NUM_FEATURES, WINDOW_SIZE), dtype=np.float32)
         for _ in range(3):
             self.sess_yolo.run(None, {"images": dummy_yolo})
-            self.sess_fall.run(None, {fall_in: dummy_fall})
+            self.sess_fall.run(None, {self.fall_in_name: dummy_fall})
 
     def _camera_worker(self):
-        """
-            frame과 frame_ts 획득
-        """
-
+        """카메라 또는 영상에서 최신 프레임 획득"""
         interval = (1.0 / self.video_fps) if self.video_path else 0.0
 
         try:
@@ -70,8 +76,6 @@ class FallDetectionSystem:
                 if self.video_path:
                     ok, frame = self.cap.read()
                     if not ok:
-                        print("[경고] test.mp4 프레임 읽기 실패 (ok=False)")
-                        time.sleep(0.5)
                         self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                         continue
                     with self.frame_lock:
@@ -87,17 +91,14 @@ class FallDetectionSystem:
                     else:
                         time.sleep(0.005)
         except Exception:
-            print("[에러] _camera_worker 스레드 사망")
+            print("[에러] _camera_worker 스레드 종료")
             traceback.print_exc()
 
     def _inference_worker(self):
-        """
-            10 FPS 주기
-            최신 프레임으로 추론 후 통신
-        """
-        target_interval = 0.1  # 10 FPS
-        lying_start_ts = None
+        """TARGET_FPS(10 FPS) 주기로 전처리 -> YOLO -> ARFDNetLite -> 상태 추적 -> MQTT 전송"""
+        target_interval = 1.0 / TARGET_FPS
         last_processed_ts = 0.0
+        prev_head_y = None
 
         try:
             while not self.stop_event.is_set():
@@ -108,32 +109,32 @@ class FallDetectionSystem:
                     frame_ts = self.latest_frame_ts
 
                 if frame is None or frame_ts == last_processed_ts:
-                    if frame is None: print("[경고] frame is None. _inference_worker")
-                    else: print("[경고] frame_ts == last_processed_ts. _inference_worker")
-
-                    time.sleep(0.01)
+                    time.sleep(0.005)
                     continue
-                
+
                 last_processed_ts = frame_ts
 
-                # 전처리 -> YOLO -> 후처리 -> Fall1DCNN
-
-                _, ratio, (padl, padt), x = preprocess(frame)
+                # 1. 전처리 -> YOLO Pose -> 38차원 피처 & 버퍼 누적
+                _, ratio, (padl, padt), x = preprocess_frame(frame)
                 raw_onnx = self.sess_yolo.run(None, {"images": x})[0]
-                feature, people, pose_conf, geom = postprocess(raw_onnx, padl, padt, ratio, self.dq)
+                feature, people, pose_conf, geom, prev_head_y = postprocess_pose(
+                    raw_onnx, padl, padt, ratio, self.dq, prev_head_y=prev_head_y
+                )
 
-                is_fall = False
+                # 2. ARFDNetLite 3클래스 추론 (0: Normal, 1: Falling, 2: Fallen)
+                pred_cls = 0
                 if feature is not None:
-                    r_onnx = self.sess_fall.run(None, {"input": feature})[0]
+                    r_onnx = self.sess_fall.run(None, {self.fall_in_name: feature})[0]
                     exp_logits = np.exp(r_onnx - np.max(r_onnx, axis=1, keepdims=True))
                     probs = exp_logits / np.sum(exp_logits, axis=1, keepdims=True)
-                    is_fall = bool(probs[0, 1] > 0.5)
+                    pred_cls = int(np.argmax(probs, axis=1)[0])
 
-                is_lying, lying_sec, motion = self.tracker.update(is_fall, geom, frame_ts)
+                # 3. 3-State 상태 머신 업데이트
+                is_lying, lying_sec, motion = self.tracker.update(pred_cls, geom, frame_ts)
 
-                # 추론 시간
+                # 4. MQTT 전송
                 infer_ms = int((time.perf_counter() - t0) * 1000)
-                sig = {"fall": is_fall}
+                sig = {"fall": bool(pred_cls in (1, 2)), "state": self.tracker.state}
 
                 self.mqtt.publish_frame(
                     people=people,
@@ -141,18 +142,21 @@ class FallDetectionSystem:
                     lying_sec=lying_sec,
                     signal=sig,
                     conf=pose_conf,
-                    infer_ms=infer_ms
+                    infer_ms=infer_ms,
                 )
 
-                print("통신 내용")
-                print(f"people: {people}, lying: {is_lying}, lying_sec: {lying_sec}, signal: {sig}, conf: {pose_conf}, infer_ms: {infer_ms}\n")
+                print(
+                    f"[seq={self.mqtt.seq - 1}] state={self.tracker.state} | "
+                    f"people={people} | lying={is_lying} ({lying_sec}s) | "
+                    f"conf={pose_conf} | {infer_ms}ms"
+                )
 
-                # 10 FPS를 맞추기 위한 elapsed
                 elapsed = time.perf_counter() - t0
                 if elapsed < target_interval:
                     time.sleep(target_interval - elapsed)
+
         except Exception:
-            print("[에러] _inference_worker 스레드 사망")
+            print("[에러] _inference_worker 스레드 종료")
             traceback.print_exc()
 
     def run(self):
@@ -162,13 +166,12 @@ class FallDetectionSystem:
         t_inf.start()
         print("=== Pi B (카메라 · 추론 · MQTT) 가동 시작 ===")
 
-        try: # 계속 CPU돌아가게 하기
+        try:
             while not self.stop_event.is_set():
                 time.sleep(0.5)
-                print("asdf")
-        except KeyboardInterrupt: # Ctrl+C 오면 종료
+        except KeyboardInterrupt:
             print("\n종료 신호 수신, 자원 정리 중...")
-        finally: # 종료 과정
+        finally:
             self.stop_event.set()
             t_inf.join(timeout=1.0)
             if self.video_path:
@@ -181,6 +184,7 @@ class FallDetectionSystem:
                     pass
             self.mqtt.close()
             print("=== 안전 종료 완료 ===")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="StillSafe 실시간 낙상 감지 시스템")

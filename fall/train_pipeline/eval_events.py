@@ -7,8 +7,8 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from src.model import Fall1DCNN
-from src.preprocess import extract_math_features
+from model import Fall1DCNN
+from core.preprocess import extract_math_features
 
 STAGE2_PATH = os.path.join(ROOT_DIR, "data", "processed", "stage2_keypoints.npz")
 PT_PATH = os.path.join(ROOT_DIR, "models", "fall_1dcnn.pt")
