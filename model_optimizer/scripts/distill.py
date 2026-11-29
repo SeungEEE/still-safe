@@ -1,26 +1,12 @@
 from ultralytics import YOLO
+import yaml
 
-student = YOLO(
-    "configs/hand/student/yolo11n-seg.pt"
-)
+# 1. 지식 증류 설정 불러오기
+with open("configs/hand/distillation.yaml", "r") as f:
+    config = yaml.safe_load(f)
 
-student.train(
-    data="datasets/hand/processed/data.yaml",
+# 2. Student 모델 불러오기
+model = YOLO(config.pop("model"))
 
-    # Teacher Model
-    distill_model=(
-        "configs/hand/teacher/teacher_best.pt"
-    ),
-
-    # Distillation Loss Weight
-    dis=6.0,
-
-    epochs=100,
-    imgsz=640,
-    batch=2,
-    device=0,
-    amp=True,
-    seed=42,
-    project="results/hand",
-    name="distillation"
-)
+# 3. 지식 증류 학습
+model.train(**config)

@@ -1,8 +1,10 @@
+
 # ==========================================
 # 01. Python Virtual Environment
 # ==========================================
 .venv/
 venv/
+venv*/
 env/
 
 
@@ -39,14 +41,34 @@ credentials.json
 
 
 # ==========================================
-# 05. Datasets
+# 05. Datasets & Symbolic Links
 # ==========================================
-datasets/
+
+# Raw datasets
+/datasets/hand/raw/
+/datasets/fall/raw/
+
+# Hand datasets and symbolic links
+/datasets/hand/processed/dataset_*
+
+# Fall datasets and symbolic links
+/datasets/fall/processed/dataset_*
+
+# Additional dataset directories
 data/raw/
 data/processed/
 
+# Dataset archives
 *.zip
 *.tar.gz
+
+# Dataset cache
+*.cache
+*.npy
+
+# Keep dataset configurations
+!/datasets/hand/processed/data.yaml
+!/datasets/fall/processed/data.yaml
 
 
 # ==========================================
@@ -80,6 +102,7 @@ checkpoints/
 # ==========================================
 runs/
 outputs/
+results/
 wandb/
 mlruns/
 logs/
@@ -106,3 +129,11 @@ Thumbs.db
 # YAML configuration files
 # Experiment reports
 # Benchmark CSV files
+
+# Ignore dataset directories and symbolic links
+/datasets/hand/processed/dataset_*
+/datasets/fall/processed/dataset_*
+
+# Keep dataset configurations
+!/datasets/hand/processed/*.yaml
+!/datasets/fall/processed/*.yaml
