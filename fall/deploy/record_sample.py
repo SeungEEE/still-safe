@@ -96,7 +96,7 @@ def draw_multi_hud(
 
         # 개별 ID 라벨
         zone_tag = "IN" if tr.in_zone else "OUT"
-        label = f"ID{tr.track_id} {st} {tr.lying_sec:.1f}s [{zone_tag}]"
+        label = f"ID{tr.track_id} {st} Fn:{tr.probs[2]:.2f} D:{tr.torso_deg:.0f} R:{tr.aspect_ratio:.2f}"
         ty = max(18, y1 - 6)
         (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
         cv2.rectangle(canvas, (x1, ty - th - 4), (x1 + tw + 6, ty + 3), (20, 20, 20), -1)
@@ -241,16 +241,21 @@ def main():
             )
             writer.send(cv2.cvtColor(vis_frame, cv2.COLOR_BGR2RGB))
 
-            if proc_idx % 10 == 0 or res["lying"] or res["fall_confirmed"]:
-                tracks_txt = ", ".join(
-                    f"ID{t.track_id}:{t.tracker.state}({t.lying_sec:.1f}s)"
-                    for t in res["active_tracks"]
-                )
+            if proc_idx % 5 == 0 or res["lying"] or res["fall_confirmed"]:
                 print(
                     f"F{proc_idx:04d} ({sim_sec:4.1f}s) | P={res['people']} | "
-                    f"lying={res['lying']}({res['lying_sec']:.2f}s) | "
-                    f"gpio_low={res['fall_confirmed']} | {infer_ms}ms | [{tracks_txt}]"
+                    f"lying={res['lying']}({res['lying_sec']:.2f}s) | gpio_low={res['fall_confirmed']}"
                 )
+                for t in res["active_tracks"]:
+                    if t.missed > 0:
+                        continue
+                    p = t.probs
+                    print(
+                        f"   ID{t.track_id} [{t.tracker.state:7s}] "
+                        f"probs=[N:{p[0]:.2f}, Fg:{p[1]:.2f}, Fn:{p[2]:.2f}] | "
+                        f"deg={t.torso_deg:5.1f} | H/W={t.aspect_ratio:4.2f} | "
+                        f"mot={t.motion:.3f} | conf={t.pose_conf:.2f}"
+                    )
 
             proc_idx += 1
     finally:
@@ -267,5 +272,6 @@ python -m deploy.record_sample -v 1-1.mp4
 python -m deploy.record_sample -v 2-1.mp4
 python -m deploy.record_sample -v 3-1.mp4
 python -m deploy.record_sample -v 4-1.mp4
+python -m deploy.record_sample -v 1-1_two.mp4
 
 """
