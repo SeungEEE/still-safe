@@ -11,3 +11,4 @@ fall/output
 .vscode/
 *.pt
 *.pth
+*.onnx
