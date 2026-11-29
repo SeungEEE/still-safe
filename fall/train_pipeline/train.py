@@ -17,11 +17,11 @@ from train_pipeline.model import ARFDNetLite
 from train_pipeline.export_onnx import export_all
 
 
-def compute_class_weights(y_train: np.ndarray, max_weight: float = 10.0) -> torch.Tensor:
+def compute_class_weights(y_train: np.ndarray, max_weight: float = 4.0) -> torch.Tensor:
     counts = np.bincount(y_train, minlength=NUM_CLASSES).astype(np.float32)
     raw_weights = counts.sum() / (NUM_CLASSES * np.maximum(counts, 1.0))
-    # normal(0) 기준으로 정규화 후 과도한 오탐 방지를 위해 상한 제한
-    norm_weights = np.clip(raw_weights / raw_weights[0], 1.0, max_weight)
+    soft_weights = np.sqrt(raw_weights / raw_weights[0])
+    norm_weights = np.clip(soft_weights, 1.0, max_weight)
     return torch.tensor(norm_weights, dtype=torch.float32)
 
 
