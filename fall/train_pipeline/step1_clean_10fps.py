@@ -7,9 +7,11 @@ import numpy as np
 import imageio_ffmpeg
 from tqdm import tqdm
 
-from configs.config import DATA_DIR, CLEAN_DIR, PROCESSED_DIR, TARGET_FPS
+from configs.config import BASE_DIR, PROCESSED_DIR, TARGET_FPS
 
 FFMPEG_EXE = imageio_ffmpeg.get_ffmpeg_exe()
+LE2I_DIR = os.path.join(BASE_DIR, "data", "raw_le2i")
+CLEAN_DIR = os.path.join(BASE_DIR, "data", "1_clean_10fps")
 os.makedirs(CLEAN_DIR, exist_ok=True)
 os.makedirs(PROCESSED_DIR, exist_ok=True)
 
@@ -43,10 +45,10 @@ def get_fall_range(vid_path: str) -> tuple[int, int]:
 
 
 def main():
-    if not os.path.exists(DATA_DIR):
-        raise FileNotFoundError(f"데이터 폴더가 없습니다: {DATA_DIR}")
+    if not os.path.exists(LE2I_DIR):
+        raise FileNotFoundError(f"데이터 폴더가 없습니다: {LE2I_DIR}")
 
-    vid_files = sorted(glob.glob(os.path.join(DATA_DIR, "**", "*.avi"), recursive=True))
+    vid_files = sorted(glob.glob(os.path.join(LE2I_DIR, "**", "*.avi"), recursive=True))
     print(f"원본 영상 발견: {len(vid_files)}개")
 
     stage1_dict = {}
@@ -59,7 +61,7 @@ def main():
         if orig_fps <= 0:
             continue
 
-        rel_path = os.path.relpath(vid_path, DATA_DIR).replace(".avi", ".mp4")
+        rel_path = os.path.relpath(vid_path, LE2I_DIR).replace(".avi", ".mp4")
         out_path = os.path.join(CLEAN_DIR, rel_path)
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
 

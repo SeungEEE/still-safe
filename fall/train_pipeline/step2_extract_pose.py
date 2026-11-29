@@ -5,7 +5,7 @@ from tqdm import tqdm
 from ultralytics import YOLO
 
 from configs.config import (
-    VIS_DIR,
+    BASE_DIR,
     PROCESSED_DIR,
     POSE_PT_PATH,
     IMG_SIZE,
@@ -15,6 +15,7 @@ from configs.config import (
     CLASS_NAMES,
 )
 
+VIS_DIR = os.path.join(BASE_DIR, "data", "2_pose_vis")
 os.makedirs(VIS_DIR, exist_ok=True)
 SAVE_VIS = False  # 빠르게 관절 추출부터 하려면 False, 시각화 영상도 만들려면 True
 
