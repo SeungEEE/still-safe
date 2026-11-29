@@ -3,7 +3,6 @@ import cv2
 import argparse
 import time
 import threading
-from collections import deque
 import numpy as np
 import onnxruntime as ort
 import traceback
@@ -16,14 +15,44 @@ from configs.config import (
     NUM_FEATURES,
     IMG_SIZE,
     TARGET_FPS,
-    BROKER_IP,
-    BROKER_PORT,
-    BROKER_TOPIC,
+    MQTT_HOST,
+    MQTT_PORT,
+    TOPIC_FALL,
+    TOPIC_STATUS,
+    GPIO_FALL_PIN,
 )
-from core.preprocess import preprocess_frame, postprocess_pose
-from core.state_tracker import FallStateTracker
+from core.preprocess import preprocess_frame, decode_all_people, extract_person_step
+from core.multi_tracker import MultiPersonFallManager
 from deploy.camera import init_camera, read_frame
 from deploy.mqtt_client import FallMqttClient
+
+
+class FallGpioOutput:
+    """Pi B GPIO17 출력 제어 (안전=HIGH, 5초 쓰러짐 확정=LOW). 비-라즈베리파이 환경에서는 자동 폴백."""
+
+    def __init__(self, pin: int):
+        self.pin = pin
+        self.dev = None
+        self.is_safe_high = False
+        try:
+            from gpiozero import DigitalOutputDevice
+            self.dev = DigitalOutputDevice(pin, active_high=True, initial_value=False)
+            print(f"[GPIO] GPIO{pin} 초기화 완료 (초기 LOW -> 탐지 시작 시 HIGH)")
+        except Exception as e:
+            print(f"[GPIO] 비활성 모드 (로컬 PC 테스트 환경): {e}")
+
+    def set_safe(self, safe: bool):
+        self.is_safe_high = bool(safe)
+        if self.dev is not None:
+            self.dev.value = 1 if self.is_safe_high else 0
+
+    def close(self):
+        if self.dev is not None:
+            try:
+                self.dev.value = 0
+                self.dev.close()
+            except Exception:
+                pass
 
 
 class FallDetectionSystem:
@@ -55,9 +84,18 @@ class FallDetectionSystem:
         self.fall_in_name = self.sess_fall.get_inputs()[0].name
         self._warmup()
 
-        self.mqtt = FallMqttClient(host=BROKER_IP, port=BROKER_PORT, topic=BROKER_TOPIC)
-        self.tracker = FallStateTracker()
-        self.dq = deque(maxlen=WINDOW_SIZE)
+        self.gpio = FallGpioOutput(pin=GPIO_FALL_PIN)
+        self.mqtt = FallMqttClient(
+            host=MQTT_HOST,
+            port=MQTT_PORT,
+            topic=TOPIC_FALL,
+            status_topic=TOPIC_STATUS,
+        )
+        self.multi_manager = MultiPersonFallManager(
+            sess_fall=self.sess_fall,
+            fall_in_name=self.fall_in_name,
+            feature_fn=extract_person_step,
+        )
 
     def _warmup(self):
         """ONNX 세션 초기화 및 예열"""
@@ -95,10 +133,10 @@ class FallDetectionSystem:
             traceback.print_exc()
 
     def _inference_worker(self):
-        """TARGET_FPS(10 FPS) 주기로 전처리 -> YOLO -> ARFDNetLite -> 상태 추적 -> MQTT 전송"""
+        """TARGET_FPS(10 FPS) 주기로 전처리 -> YOLO -> 다중 트래커(ARFDNetLite + 상태머신) -> GPIO & MQTT 전송"""
         target_interval = 1.0 / TARGET_FPS
         last_processed_ts = 0.0
-        prev_head_y = None
+        started_safe_high = False
 
         try:
             while not self.stop_event.is_set():
@@ -114,41 +152,47 @@ class FallDetectionSystem:
 
                 last_processed_ts = frame_ts
 
-                # 1. 전처리 -> YOLO Pose -> 38차원 피처 & 버퍼 누적
+                # 탐지가 실제로 돌기 시작한 첫 프레임에 GPIO17을 안전(HIGH)으로 올림
+                if not started_safe_high:
+                    self.gpio.set_safe(True)
+                    started_safe_high = True
+
+                # 1. 전처리 -> YOLO Pose -> 전체 인원 복원
                 _, ratio, (padl, padt), x = preprocess_frame(frame)
                 raw_onnx = self.sess_yolo.run(None, {"images": x})[0]
-                feature, people, pose_conf, geom, prev_head_y = postprocess_pose(
-                    raw_onnx, padl, padt, ratio, self.dq, prev_head_y=prev_head_y
+                boxes, scores, kpts_all = decode_all_people(raw_onnx, padl, padt, ratio)
+
+                # 2. 다중 인원 추적 + 각 인원별 ARFDNetLite & 상태머신 업데이트
+                res = self.multi_manager.update(
+                    boxes=boxes,
+                    scores=scores,
+                    kpts_all=kpts_all,
+                    frame_shape=frame.shape[:2],
+                    frame_ts=frame_ts,
                 )
 
-                # 2. ARFDNetLite 3클래스 추론 (0: Normal, 1: Falling, 2: Fallen)
-                pred_cls = 0
-                if feature is not None:
-                    r_onnx = self.sess_fall.run(None, {self.fall_in_name: feature})[0]
-                    exp_logits = np.exp(r_onnx - np.max(r_onnx, axis=1, keepdims=True))
-                    probs = exp_logits / np.sum(exp_logits, axis=1, keepdims=True)
-                    pred_cls = int(np.argmax(probs, axis=1)[0])
-
-                # 3. 3-State 상태 머신 업데이트
-                is_lying, lying_sec, motion = self.tracker.update(pred_cls, geom, frame_ts)
-
-                # 4. MQTT 전송
+                # 3. 5초 쓰러짐 확정 판정 -> GPIO17(안전=HIGH, 위험=LOW) & MQTT 동기화
+                self.gpio.set_safe(not res["fall_confirmed"])
                 infer_ms = int((time.perf_counter() - t0) * 1000)
-                sig = {"fall": bool(pred_cls in (1, 2)), "state": self.tracker.state}
 
                 self.mqtt.publish_frame(
-                    people=people,
-                    lying=is_lying,
-                    lying_sec=lying_sec,
-                    signal=sig,
-                    conf=pose_conf,
+                    people=res["people"],
+                    lying=res["lying"],
+                    lying_sec=res["lying_sec"],
+                    fall_confirmed=res["fall_confirmed"],
+                    conf=res["conf"],
                     infer_ms=infer_ms,
+                    frame_ts=frame_ts,
                 )
 
+                track_summary = ", ".join(
+                    f"ID{t.track_id}:{t.tracker.state}({t.lying_sec:.1f}s)"
+                    for t in res["active_tracks"]
+                )
                 print(
-                    f"[seq={self.mqtt.seq - 1}] state={self.tracker.state} | "
-                    f"people={people} | lying={is_lying} ({lying_sec}s) | "
-                    f"conf={pose_conf} | {infer_ms}ms"
+                    f"[seq={self.mqtt.seq - 1}] people={res['people']} | "
+                    f"lying={res['lying']} ({res['lying_sec']:.2f}s) | "
+                    f"fall_gpio_low={res['fall_confirmed']} | {infer_ms}ms | [{track_summary}]"
                 )
 
                 elapsed = time.perf_counter() - t0
@@ -157,6 +201,7 @@ class FallDetectionSystem:
 
         except Exception:
             print("[에러] _inference_worker 스레드 종료")
+            self.gpio.set_safe(False)
             traceback.print_exc()
 
     def run(self):
@@ -164,7 +209,7 @@ class FallDetectionSystem:
         t_inf = threading.Thread(target=self._inference_worker, daemon=True)
         t_cam.start()
         t_inf.start()
-        print("=== Pi B (카메라 · 추론 · MQTT) 가동 시작 ===")
+        print("=== Pi B (카메라 · 다중 추론 · GPIO17 · MQTT) 가동 시작 ===")
 
         try:
             while not self.stop_event.is_set():
@@ -182,12 +227,13 @@ class FallDetectionSystem:
                     self.picam2.stop()
                 except Exception:
                     pass
+            self.gpio.close()
             self.mqtt.close()
             print("=== 안전 종료 완료 ===")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="StillSafe 실시간 낙상 감지 시스템")
+    parser = argparse.ArgumentParser(description="StillSafe 실시간 다중 인원 낙상 감지 시스템 (Pi B)")
     parser.add_argument("-v", "--video", type=str, default=None, help="테스트용 영상 파일 경로 (미지정 시 실시간 카메라)")
     args = parser.parse_args()
 

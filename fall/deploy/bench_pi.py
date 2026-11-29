@@ -223,20 +223,23 @@ def run_sweep(threads_list: list[int], levels: list[str], warmup: int, runs: int
 
 
 def run_batch_bench(batches: list[int], threads: int, level: str, warmup: int, runs: int, csv_path: str):
-    """배치 크기별 latency vs imgs/s 처리량 측정"""
+    """배치 크기별 latency vs imgs/s 처리량 측정 (실시간 단일 스트림은 batch=1 기준)"""
     print(f"\n[Batch 벤치마크 시작] batches={batches}, threads={threads}, level={level}, runs={runs}")
+    sess_y_tmp = make_session(POSE_ONNX_PATH, threads, level, profile=False)
+    y_b_dim = sess_y_tmp.get_inputs()[0].shape[0]
+
     for b in batches:
-        dummy_yolo = np.random.rand(b, 3, IMG_SIZE, IMG_SIZE).astype(np.float32)
         dummy_fall = np.random.randn(b, NUM_FEATURES, WINDOW_SIZE).astype(np.float32)
-        sess_y_tmp = make_session(POSE_ONNX_PATH, threads, level, profile=False)
-        y_b_dim = sess_y_tmp.get_inputs()[0].shape[0]
-        if isinstance(y_b_dim, int) and y_b_dim != b:
-            print(f"  batch={b:2d} | YOLO 고정배치({y_b_dim}) 미지원으로 스킵 | FALL lat={r_fall['mean_ms']:5.2f}ms -> {r_fall['imgs_per_s']:7.1f} seq/s")
-            continue
-        r_yolo = bench_model(POSE_ONNX_PATH, dummy_yolo, threads, level, warmup, runs, mode="batch")
         r_fall = bench_model(FALL_ONNX_PATH, dummy_fall, threads, level, warmup, runs, mode="batch")
-        append_csv(csv_path, r_yolo)
         append_csv(csv_path, r_fall)
+
+        if isinstance(y_b_dim, int) and y_b_dim != b:
+            print(f"  batch={b:2d} | YOLO 고정배치({y_b_dim}) 스킵 | FALL lat={r_fall['mean_ms']:5.2f}ms -> {r_fall['imgs_per_s']:7.1f} seq/s")
+            continue
+
+        dummy_yolo = np.random.rand(b, 3, IMG_SIZE, IMG_SIZE).astype(np.float32)
+        r_yolo = bench_model(POSE_ONNX_PATH, dummy_yolo, threads, level, warmup, runs, mode="batch")
+        append_csv(csv_path, r_yolo)
         print(
             f"  batch={b:2d} | "
             f"YOLO lat={r_yolo['mean_ms']:6.2f}ms (p95={r_yolo['p95_ms']:6.2f}ms) -> {r_yolo['imgs_per_s']:6.1f} img/s | "

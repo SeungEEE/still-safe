@@ -1,20 +1,16 @@
 import cv2
 import numpy as np
-from configs.config import WINDOW_SIZE, CONF_THRESH, IOU_THRESH, IMG_SIZE
+from configs.config import WINDOW_SIZE, CONF_THRESH, PERSON_CONF_THRESH, IOU_THRESH, IMG_SIZE
 from collections import deque
 
 
 def get_joint_center(
-        xy: np.ndarray,             # 사람 한명 17개 관절 좌표 배열 (17, 2)
-        conf: np.ndarray,           # 17개 관절 검출 신뢰도 배열 (17, )
-        i1: int,                    # 중점을 구할 첫 번째 관절 인덱스
-        i2: int,                    # 중점을 구할 두 번째 관절 인덱스
-        thr: float = CONF_THRESH    # 관절이 유효하다 인정할 최소 신뢰도 임계값 (CONF_THRESH == 0.3)
-        ): 
-    """
-        양쪽 관절이 모두 보이면 중점, 한쪽만 보이면 해당 관절 좌표 반환
-        척추, 양발 중심을 잡을때만 이용
-    """
+        xy: np.ndarray,
+        conf: np.ndarray,
+        i1: int,
+        i2: int,
+        thr: float = CONF_THRESH
+        ):
     v1, v2 = conf[i1] > thr, conf[i2] > thr
     if v1 and v2:
         return (xy[i1] + xy[i2]) * 0.5, True
@@ -26,14 +22,10 @@ def get_joint_center(
 
 
 def extract_math_features(
-        kpts_seq: np.ndarray,       # 연속된 T프레임 동안 추출된 17개 관절 [x, y, 신뢰도] 배열 (T, 17, 3)
-        prev_head_y=None,           # 직전 프레임 머리 y 좌표
-        return_state: bool = False  # 피처 행렬만 반환할지(False, 학습), 다음 프레임으로 넘길 prev_head_y도 반환할지(True, 실시간 추론)
+        kpts_seq: np.ndarray,
+        prev_head_y=None,
+        return_state: bool = False
         ):
-    """
-        [PC 학습 & 라즈베리파이 실시간 추론 100% 공용]
-        YOLO가 뽑은 픽셀 관절 좌표를 ARFDNet에 넣을 (T, 38)의 피처로 변환
-    """
     T = len(kpts_seq)
     feats = np.zeros((T, 38), dtype=np.float32)
 
@@ -59,12 +51,10 @@ def extract_math_features(
             prev_head_y = None
             continue
 
-        # [0:34] 골반 중심 & 척추 길이 정규화 좌표 (미검출 관절 0 마스킹 + 이상치 클리핑)
         norm_xy = (xy - hip) / torso_len
         norm_xy[conf <= CONF_THRESH] = 0.0
         feats[t, :34] = np.clip(norm_xy, -5.0, 5.0).flatten()
 
-        # [34:38] 몸통 각도, 종횡비(H/W), 하강 속도(vy), 상대 높이 비율
         dx, dy = float(torso_vec[0]), float(torso_vec[1])
         torso_angle = float(np.arctan2(abs(dx), max(-dy, 1e-3)))
 
@@ -85,14 +75,7 @@ def extract_math_features(
     return feats
 
 
-# -------------------------------------------------------------------------
-# Stage 1 (YOLOv11n-pose ONNX) 입출력 전·후처리
-# -------------------------------------------------------------------------
-
-def iou(
-        box: np.ndarray, 
-        boxes: np.ndarray
-        ):
+def iou(box: np.ndarray, boxes: np.ndarray):
     box = np.asarray(box, float)
     boxes = np.asarray(boxes, float).reshape(-1, 4)
     x1 = np.maximum(box[0], boxes[:, 0])
@@ -104,11 +87,7 @@ def iou(
     return inter / (area(box) + area(boxes) - inter + 1e-6)
 
 
-def nms(
-        boxes: np.ndarray, 
-        scores: np.ndarray, 
-        iou_thr: float = IOU_THRESH
-        ):
+def nms(boxes: np.ndarray, scores: np.ndarray, iou_thr: float = IOU_THRESH):
     boxes = np.asarray(boxes, float)
     scores = np.asarray(scores, float)
     order = np.argsort(-scores)
@@ -121,14 +100,7 @@ def nms(
     return np.array(keep, dtype=int)
 
 
-def decode_pose_yolo(
-        out: np.ndarray,                # YOLO가 뱉어낸 날것의 추론 배열 (1, 56, 2100) (2,100개 후보 칸 각각의 박스 4개 + 사람 점수 1개 + 17개 관절×3 값)
-        conf_thr: float = CONF_THRESH,  # '진짜 사람이다'라 인정할 최소 신뢰도 기준 (CONF_THRESH == 0.3)
-        iou_thr: float = IOU_THRESH     # 겹쳐서 잡힌 중복 박스들 지울때 사용할 겹침 허용 비율 기준 (IOU_THRESH == 0.7)
-        ):
-    """
-        YOLO가 뱉어낸 날것의 추론 배열을 사람별 [박스 좌표, 신뢰도 점수, 17개 관절 좌표]로 반환
-    """
+def decode_pose_yolo(out: np.ndarray, conf_thr: float = CONF_THRESH, iou_thr: float = IOU_THRESH):
     p = np.asarray(out)[0].T  # (2100, 56)
     boxes_c = p[:, :4]
     conf = p[:, 4]
@@ -144,14 +116,7 @@ def decode_pose_yolo(
     return boxes[keep], conf[m][keep], kpts[m][keep]
 
 
-def letterbox(
-        img: np.ndarray,        # 영상에서 읽어온 BGR 이미지 (H, W, 3)
-        size: int = IMG_SIZE,   # 맞출 정사각형 한변 길이 (IMG_SIZE = 320)
-        color: int = 114        # 비율 유지하고 남는 여백 채울 회색 픽셀 값 (114 = YOLO 학습 표준 회색)
-        ):
-    """
-        원본 이미지를 한변이 size길이인 이미지로 반환
-    """
+def letterbox(img: np.ndarray, size: int = IMG_SIZE, color: int = 114):
     h, w = img.shape[:2]
     r = min(size / h, size / w)
     nw, nh = round(w * r), round(h * r)
@@ -162,30 +127,41 @@ def letterbox(
     return out, r, (left, top)
 
 
-def preprocess_frame(
-        frame: np.ndarray,      # 영상에서 읽어온 BGR 이미지 (H, W, 3)
-        size: int = IMG_SIZE    # 맞출 정사각형 한변 길이 (IMG_SIZE = 320)
-        ):
-    """
-        BGR이미지를 한변이 size길이인 정사각형 크기로 바꾸고 정규화 및 RGB이미지로 변환해 반환
-    """
+def preprocess_frame(frame: np.ndarray, size: int = IMG_SIZE):
     lb, ratio, (padl, padt) = letterbox(frame, size=size)
     x = (lb[..., ::-1].transpose(2, 0, 1)[None] / 255.0).astype(np.float32)
     return lb, ratio, (padl, padt), x
 
 
+def extract_person_step(kpts: np.ndarray, prev_head_y: float | None = None):
+    """단일 인원 관절 (17, 3) -> (feat_38, geom, next_head_y) 변환 (다중 트래커 공용)"""
+    feats, next_head_y = extract_math_features(
+        kpts[None, ...], prev_head_y=prev_head_y, return_state=True
+    )
+    feat_38 = feats[0]
+    valid_joints = kpts[:, 2] > CONF_THRESH
+    is_valid_geom = float(np.sum(feat_38 != 0)) > 0
+
+    geom = {
+        "valid": is_valid_geom,
+        "valid_joints": valid_joints,
+        "norm_xy": feat_38[:34].reshape(17, 2),
+        "torso_deg": float(np.degrees(feat_38[34])),
+        "aspect_ratio": float(feat_38[35]),
+    }
+    return feat_38, geom, next_head_y
+
+
 def postprocess_pose(
-        raw_onnx: np.ndarray,           # YOLO가 뱉어낸 날것의 추론 배열 (1, 56, 2100)
-        padl: int,                      # letterbox에서 이미지 왼쪽에 채운 회색 패딩 픽셀 수
-        padt: int,                      # letterbox에서 이미지 위쪽에 채운 회색 패딩 픽셀 수
-        ratio: float,                   # letterbox에서 원본 이미지 축소한 비율
-        dq: deque,                      # 슬라이딩 윈도우 버퍼
-        prev_head_y: float = None,      # 직전 프레임 머리 y좌표
-        window_size: int = WINDOW_SIZE  # ARFDNet에 넣기 위한 최소 프레임 수
+        raw_onnx: np.ndarray,
+        padl: int,
+        padt: int,
+        ratio: float,
+        dq: deque,
+        prev_head_y: float = None,
+        window_size: int = WINDOW_SIZE
         ):
-    """
-        YOLO가 뱉어낸 날것의 추론 배열을 ARFDNet에 넣을 (1, 38, 20) 텐서로 변환해 반환
-    """
+    """단일 인원 기준 후처리 (bench_pi.py 호환 유지)"""
     boxes, scores, kpts = decode_pose_yolo(raw_onnx)
     people = int(len(boxes))
 
@@ -199,31 +175,35 @@ def postprocess_pose(
         best_kpts = np.zeros((17, 3), dtype=np.float32)
         pose_conf = 0.0
 
-    feats, next_head_y = extract_math_features(
-        best_kpts[None, ...], prev_head_y=prev_head_y, return_state=True
-    )
-    feat_38 = feats[0]
+    feat_38, geom, next_head_y = extract_person_step(best_kpts, prev_head_y=prev_head_y)
+    if people == 0:
+        geom["valid"] = False
+        geom["valid_joints"] = np.zeros(17, dtype=bool)
 
-    valid_joints = (best_kpts[:, 2] > CONF_THRESH) if people > 0 else np.zeros(17, dtype=bool)
-    is_valid_geom = people > 0 and float(np.sum(feat_38 != 0)) > 0
-
-    # 첫 유효 프레임 유입 시 버퍼가 비어 있으면 초기 패딩 (초반 2초 블라인드 구간 제거)
-    if len(dq) == 0 and is_valid_geom:
+    if len(dq) == 0 and geom["valid"]:
         for _ in range(window_size):
             dq.append(feat_38)
     else:
         dq.append(feat_38)
 
-    geom = {
-        "valid": is_valid_geom,
-        "valid_joints": valid_joints,
-        "norm_xy": feat_38[:34].reshape(17, 2),
-        "torso_deg": float(np.degrees(feat_38[34])),
-        "aspect_ratio": float(feat_38[35]),
-    }
-
     if len(dq) < window_size:
         return None, people, pose_conf, geom, next_head_y
 
-    feature = np.array(dq, dtype=np.float32).T[None, ...]  # (1, 38, window_size)
+    feature = np.array(dq, dtype=np.float32).T[None, ...]
     return feature, people, pose_conf, geom, next_head_y
+
+
+def decode_all_people(raw_onnx: np.ndarray, padl: float, padt: float, ratio: float):
+    """YOLO Pose 원시 출력에서 NMS 통과한 모든 사람의 (boxes, scores, kpts)를 원본 프레임 좌표로 복원"""
+    boxes, scores, kpts = decode_pose_yolo(raw_onnx, conf_thr=PERSON_CONF_THRESH, iou_thr=IOU_THRESH)
+    if len(boxes) == 0:
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0, 17, 3), dtype=np.float32),
+        )
+    boxes = (boxes - np.array([padl, padt, padl, padt], dtype=np.float32)) / ratio
+    kpts = kpts.copy()
+    kpts[..., 0] = (kpts[..., 0] - padl) / ratio
+    kpts[..., 1] = (kpts[..., 1] - padt) / ratio
+    return boxes, scores, kpts
