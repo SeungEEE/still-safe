@@ -65,6 +65,7 @@ class FallStateTracker:
         is_lying_pose = geom["valid"] and (
             (geom["torso_deg"] >= LYING_TORSO_DEG)
             or (geom["torso_deg"] >= 38.0 and geom["aspect_ratio"] < LYING_ASPECT_RATIO)
+            or (pred_cls == 2 and geom["torso_deg"] >= 35.0)
         )
         is_settled_lying = is_lying_pose and (motion < LYING_SETTLE_MOTION)
         is_standing_pose = geom["valid"] and (

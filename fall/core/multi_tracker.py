@@ -79,6 +79,10 @@ class PersonTrack:
     is_lying: bool = False
     lying_sec: float = 0.0
     motion: float = 0.0
+    probs: np.ndarray = field(default_factory=lambda: np.array([1.0, 0.0, 0.0], dtype=np.float32))
+    pred_cls: int = 0
+    torso_deg: float = 0.0
+    aspect_ratio: float = 0.0
 
 
 class MultiPersonFallManager:
@@ -93,12 +97,14 @@ class MultiPersonFallManager:
         self.tracks: dict[int, PersonTrack] = {}
         self.next_id = 1
 
-    def _predict_fall_class(self, dq: deque) -> int:
+    def _predict_fall(self, dq: deque) -> tuple[int, np.ndarray]:
         if len(dq) < WINDOW_SIZE:
-            return 0
+            return 0, np.array([1.0, 0.0, 0.0], dtype=np.float32)
         x_seq = np.ascontiguousarray(np.asarray(dq, dtype=np.float32).T[None, ...])  # (1, 38, 20)
         logits = self.sess_fall.run(None, {self.fall_in_name: x_seq})[0]
-        return int(np.argmax(logits, axis=1)[0])
+        exp_l = np.exp(logits - np.max(logits, axis=1, keepdims=True))
+        probs = (exp_l / np.sum(exp_l, axis=1, keepdims=True))[0]
+        return int(np.argmax(probs)), probs
 
     def update(
         self,
@@ -221,13 +227,21 @@ class MultiPersonFallManager:
         tr.hits += 1
 
         feat_38, geom, tr.prev_head_y = self.feature_fn(d_kpts, tr.prev_head_y)
-        if len(tr.dq) == 0 and geom["valid"]:
-            tr.dq.extend([feat_38] * WINDOW_SIZE)
+        if geom["valid"]:
+            if len(tr.dq) == 0:
+                tr.dq.extend([feat_38] * WINDOW_SIZE)
+            else:
+                tr.dq.append(feat_38)
+            pred_cls, probs = self._predict_fall(tr.dq)
         else:
-            tr.dq.append(feat_38)
+            pred_cls, probs = 0, np.array([1.0, 0.0, 0.0], dtype=np.float32)
 
-        pred_cls = self._predict_fall_class(tr.dq)
+        pred_cls, probs = self._predict_fall(tr.dq)
         is_lying, lying_sec, motion = tr.tracker.update(pred_cls, geom, frame_ts)
         tr.is_lying = is_lying
         tr.lying_sec = lying_sec
         tr.motion = motion
+        tr.pred_cls = pred_cls
+        tr.probs = probs
+        tr.torso_deg = float(geom.get("torso_deg", 0.0))
+        tr.aspect_ratio = float(geom.get("aspect_ratio", 0.0))
