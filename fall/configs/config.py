@@ -4,12 +4,8 @@ import os
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 2. 데이터 경로 (PC 학습 파이프라인용)
-DATA_DIR = os.path.join(BASE_DIR, "data", "raw_le2i")
-CLEAN_DIR = os.path.join(BASE_DIR, "data", "1_clean_10fps")
-VIS_DIR = os.path.join(BASE_DIR, "data", "2_pose_vis")
 PROCESSED_DIR = os.path.join(BASE_DIR, "data", "processed")
 PROCESSED_PATH = os.path.join(PROCESSED_DIR, "stage3_dataset.npz")
-TEST_DATA = os.path.join(BASE_DIR, "data", "video (1).mp4")
 
 # 3. 모델 경로 (PC 원본 가중치 vs Pi 4 배포용 ONNX 분리)
 TRAIN_MODEL_DIR = os.path.join(BASE_DIR, "train_pipeline", "weights")
