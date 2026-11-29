@@ -10,3 +10,4 @@ fall/data/
 fall/output
 .vscode/
 *.pt
+*.pth
