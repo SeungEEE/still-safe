@@ -56,11 +56,33 @@ class FallGpioOutput:
 
 
 class FallDetectionSystem:
-    def __init__(self, video_path=None):
+    def __init__(self, video_path=None, save_vis=None, save_fps=6.0):
         self.stop_event = threading.Event()
         self.frame_lock = threading.Lock()
         self.latest_frame = None
         self.latest_frame_ts = 0.0
+
+        # 실시간 시각화 MP4 저장 설정
+        self.save_vis_path = None
+        self.save_fps = float(save_fps)
+        self.writer = None
+        self.saved_frames = 0
+        self.draw_hud_fn = None
+
+        if save_vis:
+            output_dir = os.path.join(BASE_DIR, "output")
+            if save_vis == "AUTO":
+                ts_str = time.strftime("%Y%m%d_%H%M%S")
+                self.save_vis_path = os.path.join(output_dir, f"live_{ts_str}_vis.mp4")
+            elif os.path.isabs(save_vis):
+                self.save_vis_path = save_vis
+            else:
+                self.save_vis_path = os.path.join(output_dir, save_vis)
+
+            os.makedirs(os.path.dirname(os.path.abspath(self.save_vis_path)), exist_ok=True)
+            from deploy.record_sample import draw_multi_hud
+            self.draw_hud_fn = draw_multi_hud
+            print(f"[녹화] 실시간 시각화 저장 활성화 ({self.save_fps:.1f} FPS) -> {self.save_vis_path}")
 
         if video_path:
             self.video_path = (
@@ -105,6 +127,22 @@ class FallDetectionSystem:
             self.sess_yolo.run(None, {"images": dummy_yolo})
             self.sess_fall.run(None, {self.fall_in_name: dummy_fall})
 
+    def _init_writer_if_needed(self, frame: np.ndarray):
+        """첫 추론 프레임 해상도에 맞춰 H.264 MP4 라이터 초기화"""
+        if self.save_vis_path is None or self.writer is not None:
+            return
+        import imageio_ffmpeg
+
+        h, w = frame.shape[:2]
+        self.writer = imageio_ffmpeg.write_frames(
+            self.save_vis_path,
+            size=(w, h),
+            fps=self.save_fps,
+            codec="libx264",
+            pix_fmt_out="yuv420p",
+        )
+        self.writer.send(None)
+
     def _camera_worker(self):
         """카메라 또는 영상에서 최신 프레임 획득"""
         interval = (1.0 / self.video_fps) if self.video_path else 0.0
@@ -137,6 +175,7 @@ class FallDetectionSystem:
         target_interval = 1.0 / TARGET_FPS
         last_processed_ts = 0.0
         started_safe_high = False
+        first_frame_ts = None
 
         try:
             while not self.stop_event.is_set():
@@ -151,6 +190,8 @@ class FallDetectionSystem:
                     continue
 
                 last_processed_ts = frame_ts
+                if first_frame_ts is None:
+                    first_frame_ts = frame_ts
 
                 # 탐지가 실제로 돌기 시작한 첫 프레임에 GPIO17을 안전(HIGH)으로 올림
                 if not started_safe_high:
@@ -185,6 +226,21 @@ class FallDetectionSystem:
                     frame_ts=frame_ts,
                 )
 
+                # 4. 옵션 활성화 시 실시간 HUD 시각화 프레임 저장
+                if self.save_vis_path is not None:
+                    self._init_writer_if_needed(frame)
+                    vis_frame = self.draw_hud_fn(
+                        frame=frame,
+                        res=res,
+                        boxes=boxes,
+                        kpts_all=kpts_all,
+                        frame_idx=self.saved_frames,
+                        sim_sec=frame_ts - first_frame_ts,
+                        infer_ms=infer_ms,
+                    )
+                    self.writer.send(cv2.cvtColor(vis_frame, cv2.COLOR_BGR2RGB))
+                    self.saved_frames += 1
+
                 track_summary = ", ".join(
                     f"ID{t.track_id}:{t.tracker.state}({t.lying_sec:.1f}s)"
                     for t in res["active_tracks"]
@@ -218,7 +274,13 @@ class FallDetectionSystem:
             print("\n종료 신호 수신, 자원 정리 중...")
         finally:
             self.stop_event.set()
-            t_inf.join(timeout=1.0)
+            t_inf.join(timeout=2.0)
+            if self.writer is not None:
+                try:
+                    self.writer.close()
+                    print(f"[녹화 완료] 총 {self.saved_frames}프레임 저장됨 -> {self.save_vis_path}")
+                except Exception as e:
+                    print(f"[녹화 종료 오류] {e}")
             if self.video_path:
                 self.cap.release()
             else:
@@ -235,7 +297,24 @@ class FallDetectionSystem:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="StillSafe 실시간 다중 인원 낙상 감지 시스템 (Pi B)")
     parser.add_argument("-v", "--video", type=str, default=None, help="테스트용 영상 파일 경로 (미지정 시 실시간 카메라)")
+    parser.add_argument(
+        "--save-vis",
+        nargs="?",
+        const="AUTO",
+        default=None,
+        help="실시간 HUD 시각화 MP4 저장 (값 생략 시 output/live_YYYYMMDD_HHMMSS_vis.mp4 자동 생성)",
+    )
+    parser.add_argument(
+        "--save-fps",
+        type=float,
+        default=6.0,
+        help="저장 영상 재생 FPS (현재 라즈베리파이 실측 ~5.5FPS 기준 기본 6.0)",
+    )
     args = parser.parse_args()
 
-    app = FallDetectionSystem(video_path=args.video)
+    app = FallDetectionSystem(
+        video_path=args.video,
+        save_vis=args.save_vis,
+        save_fps=args.save_fps,
+    )
     app.run()
