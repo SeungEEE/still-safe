@@ -38,7 +38,7 @@ from core.preprocess import preprocess_frame, decode_all_people, extract_person_
 from core.multi_tracker import MultiPersonFallManager
 from deploy.camera import init_camera, read_frame
 from deploy.mqtt_client import FallMqttClient
-from deploy.record_sample import draw_multi_hud
+from deploy.record_sample import draw_multi_hud, draw_control_hud
 
 
 class FallGpioOutput:
@@ -239,20 +239,26 @@ class FallDetectionSystem:
                 )
 
                 # 4. 웹 MJPEG 스트리밍 및 녹화(--save-vis)용 HUD 프레임 생성
-                vis_frame = draw_multi_hud(
+                self.view_frame = draw_control_hud(
                     frame=frame,
                     res=res,
                     boxes=boxes,
                     kpts_all=kpts_all,
-                    frame_idx=self.saved_frames,
-                    sim_sec=frame_ts - first_frame_ts,
-                    infer_ms=infer_ms,
                 )
-                self.view_frame = vis_frame
 
+                # 4-2. 로컬 디버깅 녹화(--save-vis)가 켜진 경우에만 기존 상세 HUD 기록
                 if self.save_vis_path is not None:
+                    debug_frame = draw_multi_hud(
+                        frame=frame,
+                        res=res,
+                        boxes=boxes,
+                        kpts_all=kpts_all,
+                        frame_idx=self.saved_frames,
+                        sim_sec=frame_ts - first_frame_ts,
+                        infer_ms=infer_ms,
+                    )
                     self._init_writer_if_needed(frame)
-                    self.writer.send(cv2.cvtColor(vis_frame, cv2.COLOR_BGR2RGB))
+                    self.writer.send(cv2.cvtColor(debug_frame, cv2.COLOR_BGR2RGB))
                 self.saved_frames += 1
 
                 track_summary = ", ".join(
