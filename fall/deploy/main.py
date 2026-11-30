@@ -7,6 +7,19 @@ import numpy as np
 import onnxruntime as ort
 import traceback
 
+# --- common 폴더 넣기 ---
+import pathlib
+import sys
+
+# fall/deploy/main.py 기준 -> parents[0]=deploy, parents[1]=fall, parents[2]=still-safe
+REPO_ROOT = str(pathlib.Path(__file__).resolve().parents[2])
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from common.messages import SCHEMA, check
+from common.mjpeg import start_mjpeg_server
+# ---
+
 from configs.config import (
     BASE_DIR,
     POSE_ONNX_PATH,
@@ -25,6 +38,7 @@ from core.preprocess import preprocess_frame, decode_all_people, extract_person_
 from core.multi_tracker import MultiPersonFallManager
 from deploy.camera import init_camera, read_frame
 from deploy.mqtt_client import FallMqttClient
+from deploy.record_sample import draw_multi_hud
 
 
 class FallGpioOutput:
@@ -56,19 +70,18 @@ class FallGpioOutput:
 
 
 class FallDetectionSystem:
-    def __init__(self, video_path=None, save_vis=None, save_fps=10.0, stream_port=None):
+    def __init__(self, video_path=None, save_vis=None, save_fps=10.0):
         self.stop_event = threading.Event()
         self.frame_lock = threading.Lock()
         self.latest_frame = None
         self.latest_frame_ts = 0.0
+        self.view_frame = None  # MJPEG 웹 송출용 HUD 프레임
 
-        # 실시간 시각화 MP4 저장 및 웹 스트리밍 설정
+        # 실시간 시각화 MP4 저장 설정
         self.save_vis_path = None
         self.save_fps = float(save_fps)
         self.writer = None
         self.saved_frames = 0
-        self.draw_hud_fn = None
-        self.streamer = None
 
         if save_vis:
             output_dir = os.path.join(BASE_DIR, "output")
@@ -82,15 +95,6 @@ class FallDetectionSystem:
 
             os.makedirs(os.path.dirname(os.path.abspath(self.save_vis_path)), exist_ok=True)
             print(f"[녹화] 실시간 시각화 저장 활성화 ({self.save_fps:.1f} FPS) -> {self.save_vis_path}")
-
-        if stream_port is not None:
-            from deploy.stream import LiveStreamServer
-            self.streamer = LiveStreamServer(port=int(stream_port))
-            self.streamer.start()
-
-        if self.save_vis_path is not None or self.streamer is not None:
-            from deploy.record_sample import draw_multi_hud
-            self.draw_hud_fn = draw_multi_hud
 
         if video_path:
             self.video_path = (
@@ -234,23 +238,22 @@ class FallDetectionSystem:
                     frame_ts=frame_ts,
                 )
 
-                # 4. 녹화(--save-vis) 또는 웹 스트리밍(--stream) 활성 시 HUD 시각화 생성
-                if self.draw_hud_fn is not None:
-                    vis_frame = self.draw_hud_fn(
-                        frame=frame,
-                        res=res,
-                        boxes=boxes,
-                        kpts_all=kpts_all,
-                        frame_idx=self.saved_frames,
-                        sim_sec=frame_ts - first_frame_ts,
-                        infer_ms=infer_ms,
-                    )
-                    if self.streamer is not None:
-                        self.streamer.update(vis_frame)
-                    if self.save_vis_path is not None:
-                        self._init_writer_if_needed(frame)
-                        self.writer.send(cv2.cvtColor(vis_frame, cv2.COLOR_BGR2RGB))
-                    self.saved_frames += 1
+                # 4. 웹 MJPEG 스트리밍 및 녹화(--save-vis)용 HUD 프레임 생성
+                vis_frame = draw_multi_hud(
+                    frame=frame,
+                    res=res,
+                    boxes=boxes,
+                    kpts_all=kpts_all,
+                    frame_idx=self.saved_frames,
+                    sim_sec=frame_ts - first_frame_ts,
+                    infer_ms=infer_ms,
+                )
+                self.view_frame = vis_frame
+
+                if self.save_vis_path is not None:
+                    self._init_writer_if_needed(frame)
+                    self.writer.send(cv2.cvtColor(vis_frame, cv2.COLOR_BGR2RGB))
+                self.saved_frames += 1
 
                 track_summary = ", ".join(
                     f"ID{t.track_id}:{t.tracker.state}({t.lying_sec:.1f}s)"
@@ -276,7 +279,11 @@ class FallDetectionSystem:
         t_inf = threading.Thread(target=self._inference_worker, daemon=True)
         t_cam.start()
         t_inf.start()
-        print("=== Pi B (카메라 · 다중 추론 · GPIO17 · MQTT) 가동 시작 ===")
+
+        # 공용 MJPEG 영상 서버 시작 (원본 카메라만 보내려면 lambda: self.latest_frame 사용)
+        start_mjpeg_server(lambda: self.view_frame if self.view_frame is not None else self.latest_frame)
+
+        print("=== Pi B (카메라 · 다중 추론 · GPIO17 · MQTT · MJPEG) 가동 시작 ===")
 
         try:
             while not self.stop_event.is_set():
@@ -286,8 +293,6 @@ class FallDetectionSystem:
         finally:
             self.stop_event.set()
             t_inf.join(timeout=2.0)
-            if self.streamer is not None:
-                self.streamer.stop()
             if self.writer is not None:
                 try:
                     self.writer.close()
@@ -323,20 +328,11 @@ if __name__ == "__main__":
         default=10.0,
         help="저장 영상 재생 FPS (기본 10.0)",
     )
-    parser.add_argument(
-        "--stream",
-        nargs="?",
-        const=8000,
-        type=int,
-        default=None,
-        help="브라우저 실시간 MJPEG 스트리밍 포트 활성화 (기본 8000)",
-    )
     args = parser.parse_args()
 
     app = FallDetectionSystem(
         video_path=args.video,
         save_vis=args.save_vis,
         save_fps=args.save_fps,
-        stream_port=args.stream,
     )
     app.run()

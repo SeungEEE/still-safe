@@ -12,3 +12,13 @@ fall/output
 *.pt
 *.pth
 *.onnx
+
+# Arduino (VS Code Arduino Maker Workshop)
+firmware/**/build/
+arduino.json
+c_cpp_properties.json
+
+# Web (Vite)
+node_modules/
+web/dist/
+.env

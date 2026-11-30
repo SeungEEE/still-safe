@@ -1,0 +1,18 @@
+# Pi C 에서 모니터링 웹(web/dist)을 8080 포트로 부팅 때 자동으로 제공한다.
+# 먼저 빌드: cd web && npm ci && npm run build
+# 설치: sudo cp deploy/stillsafe-web.service /etc/systemd/system/ && sudo systemctl enable --now stillsafe-web
+
+[Unit]
+Description=Still Safe 모니터링 웹 (web/dist, 8080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=linux
+WorkingDirectory=/home/linux/still-safe/still-safe
+ExecStart=/usr/bin/python3 -m http.server 8080 -d web/dist
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
