@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2f4f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17171c" media="(prefers-color-scheme: dark)">
+  <title>Still Safe 모니터링</title>
+</head>
+<body>
+  <!-- 아이콘 모음 (선 아이콘, 색은 글자색을 따름) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+      <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+      <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></symbol>
+      <symbol id="i-bed" viewBox="0 0 24 24"><path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/></symbol>
+      <symbol id="i-motor" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+      <symbol id="i-cam" viewBox="0 0 24 24"><path d="m16 13 5.22 3.48a.5.5 0 0 0 .78-.42V7.89a.5.5 0 0 0-.75-.43L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></symbol>
+      <symbol id="i-chip" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></symbol>
+      <symbol id="i-server" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="shell">
+    <div class="page" id="top">
+      <header class="page-head">
+        <div>
+          <div class="brand">Still Safe</div>
+          <h1 class="page-title">실시간 모니터링</h1>
+        </div>
+        <div class="head-right">
+          <span class="clock" id="clock">--:--:--</span>
+          <span id="conn" class="live">연결 중</span>
+        </div>
+      </header>
+
+      <!-- 상태 배너 -->
+      <section id="banner" class="banner" aria-live="polite">
+        <div class="banner-icon"><svg class="ic"><use id="banner-ic" href="#i-shield"/></svg></div>
+        <div class="banner-text">
+          <h2 id="banner-title">상태를 불러오고 있어요</h2>
+          <p id="banner-reason">중앙에 연결하는 중이에요</p>
+        </div>
+        <ol class="steps" aria-label="위험 단계">
+          <li data-step="0"><span></span>안전</li>
+          <li data-step="1"><span></span>주의</li>
+          <li data-step="2"><span></span>경고</li>
+          <li data-step="3"><span></span>위험</li>
+        </ol>
+      </section>
+
+      <!-- 숫자 카드 -->
+      <section class="kpis" aria-label="현장 요약">
+        <article class="kpi" id="kpi-people">
+          <div class="kpi-head"><span class="kpi-icon"><svg class="ic"><use href="#i-users"/></svg></span>작업 인원</div>
+          <div class="kpi-value"><b>-</b><small></small></div>
+          <div class="kpi-sub">Pi B 기다리는 중</div>
+        </article>
+        <article class="kpi" id="kpi-hand">
+          <div class="kpi-head"><span class="kpi-icon"><svg class="ic"><use href="#i-hand"/></svg></span>손 위치</div>
+          <div class="kpi-value"><b>-</b><small></small></div>
+          <div class="kpi-sub">Pi A 기다리는 중</div>
+        </article>
+        <article class="kpi" id="kpi-fall">
+          <div class="kpi-head"><span class="kpi-icon"><svg class="ic"><use href="#i-bed"/></svg></span>쓰러짐</div>
+          <div class="kpi-value"><b>-</b><small></small></div>
+          <div class="kpi-sub">Pi B 기다리는 중</div>
+        </article>
+        <article class="kpi" id="kpi-machine">
+          <div class="kpi-head"><span class="kpi-icon"><svg class="ic"><use href="#i-motor"/></svg></span>기계</div>
+          <div class="kpi-value"><b>-</b><small></small></div>
+          <div class="kpi-sub">ESP32 기다리는 중</div>
+        </article>
+      </section>
+
+      <div class="split">
+        <!-- 카메라 -->
+        <section class="panel" id="cams">
+          <div class="panel-head">
+            <h3>카메라</h3>
+            <span class="panel-aside">2대</span>
+          </div>
+          <div class="cam-grid">
+            <figure class="cam" id="cam-a-item">
+              <div class="cam-box">
+                <img id="cam-a" alt="손 감지 카메라 영상">
+                <span id="cam-a-msg" class="cam-msg">카메라 주소가 설정되지 않았어요</span>
+                <span class="cam-tag"><i id="cam-a-dot" class="dot"></i>손 감지 · Pi A</span>
+                <button type="button" class="cam-btn" aria-label="손 감지 카메라 크게 보기"><svg class="ic"><use href="#i-expand"/></svg></button>
+              </div>
+            </figure>
+            <figure class="cam" id="cam-b-item">
+              <div class="cam-box">
+                <img id="cam-b" alt="쓰러짐 감지 카메라 영상">
+                <span id="cam-b-msg" class="cam-msg">카메라 주소가 설정되지 않았어요</span>
+                <span class="cam-tag"><i id="cam-b-dot" class="dot"></i>쓰러짐 감지 · Pi B</span>
+                <button type="button" class="cam-btn" aria-label="쓰러짐 감지 카메라 크게 보기"><svg class="ic"><use href="#i-expand"/></svg></button>
+              </div>
+            </figure>
+          </div>
+        </section>
+
+        <!-- 장치 -->
+        <section class="panel" id="devices">
+          <div class="panel-head"><h3>장치 상태</h3></div>
+          <ul class="rows">
+            <li>
+              <span class="row-icon"><svg class="ic"><use href="#i-server"/></svg></span>
+              <span class="row-main"><b>중앙</b><small id="sub-central">Pi C · 판단, 브로커</small></span>
+              <span class="row-value" id="dev-central">확인 중</span>
+            </li>
+            <li>
+              <span class="row-icon"><svg class="ic"><use href="#i-hand"/></svg></span>
+              <span class="row-main"><b>손 감지</b><small id="sub-hand">Pi A</small></span>
+              <span class="row-value" id="dev-hand">확인 중</span>
+            </li>
+            <li>
+              <span class="row-icon"><svg class="ic"><use href="#i-users"/></svg></span>
+              <span class="row-main"><b>쓰러짐 감지</b><small id="sub-fall">Pi B</small></span>
+              <span class="row-value" id="dev-fall">확인 중</span>
+            </li>
+            <li>
+              <span class="row-icon"><svg class="ic"><use href="#i-chip"/></svg></span>
+              <span class="row-main"><b>기계 제어</b><small>ESP32</small></span>
+              <span class="row-value" id="dev-esp32">확인 중</span>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <!-- 기록 -->
+      <section class="panel" id="log">
+        <div class="panel-head">
+          <h3>기록</h3>
+          <span class="panel-aside">이 화면을 연 뒤의 단계 변화</span>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>시각</th><th>단계</th><th>내용</th></tr></thead>
+            <tbody id="log-body"><tr class="empty"><td colspan="3">아직 변화가 없어요</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div id="stale" class="dim" hidden>
+    <div class="dialog" role="alertdialog" aria-labelledby="stale-title" aria-describedby="stale-text">
+      <span class="dialog-icon"><svg class="ic"><use href="#i-alert"/></svg></span>
+      <h2 id="stale-title">중앙 응답이 없어요</h2>
+      <p id="stale-text">3초 넘게 상태를 받지 못했어요. 화면에 보이는 건 마지막 상태예요.</p>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
