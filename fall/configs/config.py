@@ -9,7 +9,7 @@ PROCESSED_PATH = os.path.join(PROCESSED_DIR, "stage3_dataset.npz")
 
 # 3. 모델 경로 (PC 원본 가중치 vs Pi 4 배포용 ONNX 분리)
 TRAIN_MODEL_DIR = os.path.join(BASE_DIR, "train_pipeline", "weights")
-POSE_PT_PATH = os.path.join(TRAIN_MODEL_DIR, "yolo11n-pose.pt")
+POSE_PT_PATH = os.path.join(TRAIN_MODEL_DIR, "yolo11n-pose_int8.pt")
 FALL_PTH_PATH = os.path.join(TRAIN_MODEL_DIR, "fall_arfdnet.pth")
 
 DEPLOY_MODEL_DIR = os.path.join(BASE_DIR, "deploy", "models")
