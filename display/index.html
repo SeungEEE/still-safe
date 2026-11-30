@@ -138,7 +138,7 @@
 <script src="mqtt.min.js"></script>
 <script>
   // ---- 설정 ----
-  // 주소창에 ?host=192.168.20.18 처럼 주면 그 브로커로 접속한다.
+  // 주소창에 ?host=<Pi C 주소> 처럼 주면 그 브로커로 접속한다.
   // 없으면 이 페이지를 연 주소, 파일로 열었으면 localhost.
   const params = new URLSearchParams(location.search);
   const HOST = params.get("host") || location.hostname || "localhost";
