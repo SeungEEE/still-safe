@@ -5,6 +5,14 @@
 .venv/
 __pycache__/
 
+# fall_detection
+fall/data/
+fall/output
+.vscode/
+*.pt
+*.pth
+*.onnx
+
 # Arduino (VS Code Arduino Maker Workshop)
 firmware/**/build/
 arduino.json

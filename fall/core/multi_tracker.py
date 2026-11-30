@@ -1,0 +1,247 @@
+from collections import deque
+from dataclasses import dataclass, field
+import numpy as np
+
+from configs.config import (
+    WINDOW_SIZE,
+    CONF_THRESH,
+    LOST_GRACE_FRAMES,
+    FALL_CONFIRM_SEC,
+    WORK_ZONE_ROI,
+    MIN_BOX_AREA_RATIO,
+    TRACK_MATCH_THRESH,
+    TRACK_MAX_MISSED,
+)
+from core.state_tracker import FallStateTracker
+
+
+def _compute_iou(box_a: np.ndarray, box_b: np.ndarray) -> float:
+    x1 = max(float(box_a[0]), float(box_b[0]))
+    y1 = max(float(box_a[1]), float(box_b[1]))
+    x2 = min(float(box_a[2]), float(box_b[2]))
+    y2 = min(float(box_a[3]), float(box_b[3]))
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, float(box_a[2] - box_a[0])) * max(0.0, float(box_a[3] - box_a[1]))
+    area_b = max(0.0, float(box_b[2] - box_b[0])) * max(0.0, float(box_b[3] - box_b[1]))
+    union = area_a + area_b - inter
+    return inter / union if union > 0.0 else 0.0
+
+
+def _match_score(box_a: np.ndarray, box_b: np.ndarray, frame_diag: float) -> float:
+    iou = _compute_iou(box_a, box_b)
+    ca_x, ca_y = 0.5 * (box_a[0] + box_a[2]), 0.5 * (box_a[1] + box_a[3])
+    cb_x, cb_y = 0.5 * (box_b[0] + box_b[2]), 0.5 * (box_b[1] + box_b[3])
+    dist = float(np.hypot(ca_x - cb_x, ca_y - cb_y))
+    dist_score = max(0.0, 1.0 - dist / max(frame_diag * 0.35, 1.0))
+    return 0.5 * iou + 0.5 * dist_score
+
+
+def get_foot_point(box: np.ndarray, kpts: np.ndarray, conf_thresh: float = CONF_THRESH) -> tuple[float, float]:
+    """발목 관절(15, 16)이 유효하면 발 위치, 아니면 박스 하단 중앙 반환"""
+    l_ok = kpts[15, 2] >= conf_thresh
+    r_ok = kpts[16, 2] >= conf_thresh
+    if l_ok and r_ok:
+        return float(0.5 * (kpts[15, 0] + kpts[16, 0])), float(0.5 * (kpts[15, 1] + kpts[16, 1]))
+    if l_ok:
+        return float(kpts[15, 0]), float(kpts[15, 1])
+    if r_ok:
+        return float(kpts[16, 0]), float(kpts[16, 1])
+    return float(0.5 * (box[0] + box[2])), float(box[3])
+
+
+def is_in_work_zone(
+    box: np.ndarray,
+    kpts: np.ndarray,
+    frame_w: int,
+    frame_h: int,
+    roi: tuple[float, float, float, float] = WORK_ZONE_ROI,
+) -> bool:
+    fx, fy = get_foot_point(box, kpts)
+    nx = fx / max(frame_w, 1)
+    ny = fy / max(frame_h, 1)
+    xmin, ymin, xmax, ymax = roi
+    return (xmin <= nx <= xmax) and (ymin <= ny <= ymax)
+
+
+@dataclass
+class PersonTrack:
+    track_id: int
+    box: np.ndarray
+    dq: deque = field(default_factory=lambda: deque(maxlen=WINDOW_SIZE))
+    tracker: FallStateTracker = field(default_factory=FallStateTracker)
+    prev_head_y: float | None = None
+    missed: int = 0
+    hits: int = 1
+    pose_conf: float = 0.0
+    in_zone: bool = True
+    is_lying: bool = False
+    lying_sec: float = 0.0
+    motion: float = 0.0
+    probs: np.ndarray = field(default_factory=lambda: np.array([1.0, 0.0, 0.0], dtype=np.float32))
+    pred_cls: int = 0
+    torso_deg: float = 0.0
+    aspect_ratio: float = 0.0
+
+
+class MultiPersonFallManager:
+    """
+    다중 인원(2인 1조) 독립 추적 + ARFDNetLite/FallStateTracker 실행 + 최위험 요약 집계
+    """
+
+    def __init__(self, sess_fall, fall_in_name: str, feature_fn):
+        self.sess_fall = sess_fall
+        self.fall_in_name = fall_in_name
+        self.feature_fn = feature_fn
+        self.tracks: dict[int, PersonTrack] = {}
+        self.next_id = 1
+
+    def _predict_fall(self, dq: deque) -> tuple[int, np.ndarray]:
+        if len(dq) < WINDOW_SIZE:
+            return 0, np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        x_seq = np.ascontiguousarray(np.asarray(dq, dtype=np.float32).T[None, ...])  # (1, 38, 20)
+        logits = self.sess_fall.run(None, {self.fall_in_name: x_seq})[0]
+        exp_l = np.exp(logits - np.max(logits, axis=1, keepdims=True))
+        probs = (exp_l / np.sum(exp_l, axis=1, keepdims=True))[0]
+        return int(np.argmax(probs)), probs
+
+    def update(
+        self,
+        boxes: np.ndarray,
+        scores: np.ndarray,
+        kpts_all: np.ndarray,
+        frame_shape: tuple[int, int],
+        frame_ts: float,
+    ) -> dict:
+        frame_h, frame_w = frame_shape
+        frame_area = float(max(frame_w * frame_h, 1))
+        frame_diag = float(np.hypot(frame_w, frame_h))
+
+        # 1. 극소 노이즈 박스 제거 및 작업 구역 판정
+        dets = []
+        for i in range(len(boxes)):
+            b = boxes[i]
+            area = max(0.0, float(b[2] - b[0])) * max(0.0, float(b[3] - b[1]))
+            if (area / frame_area) < MIN_BOX_AREA_RATIO:
+                continue
+            in_zone = is_in_work_zone(b, kpts_all[i], frame_w, frame_h)
+            dets.append((b, float(scores[i]), kpts_all[i], in_zone))
+
+        people_in_zone = sum(
+            1 for t in self.tracks.values()
+            if t.in_zone and t.missed == 0 and t.hits >= 2
+        )
+
+        # 2. 기존 트랙과 현재 검출 간 Greedy 매칭 (IoU + 중심점 거리)
+        track_ids = list(self.tracks.keys())
+        pairs = []
+        for tid in track_ids:
+            t_box = self.tracks[tid].box
+            for di, (d_box, _, _, _) in enumerate(dets):
+                sc = _match_score(t_box, d_box, frame_diag)
+                if sc >= TRACK_MATCH_THRESH:
+                    pairs.append((sc, tid, di))
+        pairs.sort(key=lambda x: x[0], reverse=True)
+
+        matched_tracks = set()
+        matched_dets = set()
+        for _, tid, di in pairs:
+            if tid in matched_tracks or di in matched_dets:
+                continue
+            matched_tracks.add(tid)
+            matched_dets.add(di)
+            self._step_matched_track(self.tracks[tid], dets[di], frame_ts)
+
+        # 3. 미매칭 기존 트랙 유예 업데이트 및 만료 삭제
+        empty_geom = {
+            "valid": False,
+            "valid_joints": np.zeros(17, dtype=bool),
+            "norm_xy": np.zeros((17, 2), dtype=np.float32),
+            "torso_deg": 0.0,
+            "aspect_ratio": 0.0,
+        }
+        to_delete = []
+        for tid in track_ids:
+            if tid in matched_tracks:
+                continue
+            tr = self.tracks[tid]
+            tr.missed += 1
+            is_lying, lying_sec, motion = tr.tracker.update(0, empty_geom, frame_ts)
+            tr.is_lying = is_lying
+            tr.lying_sec = lying_sec
+            tr.motion = motion
+
+            max_miss = (LOST_GRACE_FRAMES + 5) if tr.tracker.state == "FALLEN" else TRACK_MAX_MISSED
+            if tr.missed > max_miss:
+                to_delete.append(tid)
+
+        for tid in to_delete:
+            del self.tracks[tid]
+
+        # 4. 미매칭 신규 검출 -> 새 트랙 생성
+        for di, det in enumerate(dets):
+            if di in matched_dets:
+                continue
+            d_box, _, _, _ = det
+            tr = PersonTrack(track_id=self.next_id, box=d_box.copy())
+            self.tracks[self.next_id] = tr
+            self.next_id += 1
+            self._step_matched_track(tr, det, frame_ts)
+
+        # 5. Pi C 전송용 요약 집계 (가장 위험한 작업자 1명 기준)
+        lying_tracks = [t for t in self.tracks.values() if t.is_lying]
+        if lying_tracks:
+            worst = max(lying_tracks, key=lambda t: t.lying_sec)
+            any_lying = True
+            max_lying_sec = worst.lying_sec
+            rep_conf = worst.pose_conf
+            rep_state = worst.tracker.state
+            worst_id = worst.track_id
+        else:
+            any_lying = False
+            max_lying_sec = 0.0
+            rep_conf = 0.0
+            rep_state = "NORMAL"
+            worst_id = None
+
+        fall_confirmed = bool(any_lying and max_lying_sec >= FALL_CONFIRM_SEC)
+
+        return {
+            "people": int(people_in_zone),
+            "lying": any_lying,
+            "lying_sec": round(float(max_lying_sec), 3),
+            "fall_confirmed": fall_confirmed,
+            "conf": round(float(rep_conf), 3),
+            "state": rep_state,
+            "worst_id": worst_id,
+            "active_tracks": list(self.tracks.values()),
+        }
+
+    def _step_matched_track(self, tr: PersonTrack, det: tuple, frame_ts: float):
+        d_box, d_score, d_kpts, d_in_zone = det
+        tr.box = d_box.copy()
+        tr.pose_conf = d_score
+        tr.in_zone = d_in_zone
+        tr.missed = 0
+        tr.hits += 1
+
+        feat_38, geom, tr.prev_head_y = self.feature_fn(d_kpts, tr.prev_head_y)
+        if geom["valid"]:
+            if len(tr.dq) == 0:
+                tr.dq.extend([feat_38] * WINDOW_SIZE)
+            else:
+                tr.dq.append(feat_38)
+            pred_cls, probs = self._predict_fall(tr.dq)
+        else:
+            pred_cls, probs = 0, np.array([1.0, 0.0, 0.0], dtype=np.float32)
+
+        pred_cls, probs = self._predict_fall(tr.dq)
+        is_lying, lying_sec, motion = tr.tracker.update(pred_cls, geom, frame_ts)
+        tr.is_lying = is_lying
+        tr.lying_sec = lying_sec
+        tr.motion = motion
+        tr.pred_cls = pred_cls
+        tr.probs = probs
+        tr.torso_deg = float(geom.get("torso_deg", 0.0))
+        tr.aspect_ratio = float(geom.get("aspect_ratio", 0.0))

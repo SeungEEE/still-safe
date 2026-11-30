@@ -1,0 +1,277 @@
+import os
+import time
+import argparse
+import cv2
+import numpy as np
+import onnxruntime as ort
+import imageio_ffmpeg
+
+from configs.config import (
+    BASE_DIR,
+    POSE_ONNX_PATH,
+    FALL_ONNX_PATH,
+    IMG_SIZE,
+    WINDOW_SIZE,
+    NUM_FEATURES,
+    TARGET_FPS,
+    CONF_THRESH,
+    STATE_NORMAL,
+    STATE_FALLING,
+    STATE_FALLEN,
+    WORK_ZONE_ROI,
+)
+import core.preprocess as proc
+from core.multi_tracker import MultiPersonFallManager, get_foot_point
+
+OUTPUT_DIR = os.path.join(BASE_DIR, "output")
+
+SKELETON = [
+    (0, 1), (0, 2), (1, 3), (2, 4),
+    (5, 6), (5, 7), (7, 9), (6, 8), (8, 10),
+    (5, 11), (6, 12), (11, 12),
+    (11, 13), (13, 15), (12, 14), (14, 16),
+]
+
+STATE_COLORS = {
+    STATE_NORMAL: (0, 220, 0),     # 초록
+    STATE_FALLING: (0, 140, 255),  # 주황
+    STATE_FALLEN: (0, 0, 255),     # 빨강
+}
+
+
+def _find_track_kpts(track_box: np.ndarray, boxes: np.ndarray, kpts_all: np.ndarray):
+    """현재 프레임에서 트랙 박스와 일치하는 관절 (17, 3) 반환"""
+    for i in range(len(boxes)):
+        if np.allclose(track_box, boxes[i], atol=1e-2):
+            return kpts_all[i]
+    return None
+
+
+def draw_multi_hud(
+    frame: np.ndarray,
+    res: dict,
+    boxes: np.ndarray,
+    kpts_all: np.ndarray,
+    frame_idx: int,
+    sim_sec: float,
+    infer_ms: int,
+) -> np.ndarray:
+    canvas = frame.copy()
+    h, w = canvas.shape[:2]
+
+    # 1. 작업 구역 ROI 경계선 표시
+    xmin, ymin, xmax, ymax = WORK_ZONE_ROI
+    rx1, ry1 = int(round(xmin * w)), int(round(ymin * h))
+    rx2, ry2 = int(round(xmax * w)), int(round(ymax * h))
+    cv2.rectangle(canvas, (rx1, ry1), (rx2, ry2), (255, 220, 0), 1)
+
+    # 2. 각 활성 트랙별 박스 · 스켈레톤 · 발 위치 · ID/상태 태그 그리기
+    for tr in res["active_tracks"]:
+        if tr.missed > 0:
+            continue
+
+        st = tr.tracker.state
+        color = STATE_COLORS.get(st, (0, 220, 0))
+        x1, y1, x2, y2 = [int(round(v)) for v in tr.box]
+
+        # 바운딩 박스 (작업 구역 밖이면 얇게)
+        thick = 2 if tr.in_zone else 1
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, thick)
+
+        # 스켈레톤 & 발 기준점
+        kpts = _find_track_kpts(tr.box, boxes, kpts_all)
+        if kpts is not None:
+            for i, j in SKELETON:
+                if kpts[i, 2] > CONF_THRESH and kpts[j, 2] > CONF_THRESH:
+                    p1 = (int(round(kpts[i, 0])), int(round(kpts[i, 1])))
+                    p2 = (int(round(kpts[j, 0])), int(round(kpts[j, 1])))
+                    cv2.line(canvas, p1, p2, color, 2)
+            for k in range(17):
+                if kpts[k, 2] > CONF_THRESH:
+                    kx, ky = int(round(kpts[k, 0])), int(round(kpts[k, 1]))
+                    cv2.circle(canvas, (kx, ky), 3, (0, 255, 255), -1)
+
+            fx, fy = get_foot_point(tr.box, kpts)
+            cv2.circle(canvas, (int(round(fx)), int(round(fy))), 4, (255, 220, 0), -1)
+
+        # 개별 ID 라벨
+        zone_tag = "IN" if tr.in_zone else "OUT"
+        label = f"ID{tr.track_id} {st} Fn:{tr.probs[2]:.2f} D:{tr.torso_deg:.0f} R:{tr.aspect_ratio:.2f}"
+        ty = max(18, y1 - 6)
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+        cv2.rectangle(canvas, (x1, ty - th - 4), (x1 + tw + 6, ty + 3), (20, 20, 20), -1)
+        cv2.putText(canvas, label, (x1 + 3, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+
+    # 3. 좌측 상단 Pi B 요약 HUD (Pi C로 전송되는 값 기준)
+    rep_state = res["state"]
+    state_color = STATE_COLORS.get(rep_state, (0, 220, 0))
+    gpio_str = "LOW (DANGER)" if res["fall_confirmed"] else "HIGH (SAFE)"
+    gpio_color = (0, 0, 255) if res["fall_confirmed"] else (0, 220, 0)
+
+    track_str = ", ".join(
+        f"ID{t.track_id}:{t.tracker.state}({t.lying_sec:.1f}s)"
+        for t in res["active_tracks"]
+        if t.missed == 0
+    ) or "None"
+
+    panel_w = min(w - 12, 410)
+    panel_h = 114
+    overlay = canvas.copy()
+    cv2.rectangle(overlay, (6, 6), (6 + panel_w, 6 + panel_h), (15, 15, 15), -1)
+    cv2.addWeighted(overlay, 0.72, canvas, 0.28, 0, canvas)
+    cv2.rectangle(canvas, (6, 6), (6 + panel_w, 6 + panel_h), state_color, 1)
+
+    lines = [
+        (f"[{rep_state}] lying_sec: {res['lying_sec']:5.2f}s | conf: {res['conf']:.2f}", state_color, 0.50, 2),
+        (f"GPIO17: {gpio_str} | People(Zone): {res['people']}", gpio_color, 0.46, 1),
+        (f"F:{frame_idx:04d} ({sim_sec:4.1f}s) | Active:{len(res['active_tracks'])} | {infer_ms}ms", (235, 235, 235), 0.43, 1),
+        (f"Tracks -> {track_str}", (210, 230, 255), 0.41, 1),
+    ]
+
+    y_pos = 24
+    for text, color, scale, thick in lines:
+        cv2.putText(canvas, text, (14, y_pos), cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
+        y_pos += 23
+
+    return canvas
+
+
+def main():
+    parser = argparse.ArgumentParser(description="다중 인원 ARFDNetLite + 좌측 상단 HUD 시각화 영상 생성기")
+    parser.add_argument("-v", "--video", type=str, required=True, help="입력 영상 파일명(BASE_DIR/data 기준) 또는 경로")
+    parser.add_argument("-o", "--output", type=str, default=None, help="저장할 결과 파일명(미지정 시 fall/output/입력파일명_vis.mp4)")
+    parser.add_argument("--fps", type=float, default=float(TARGET_FPS), help="출력 영상 FPS 기준 (기본 10.0)")
+    args = parser.parse_args()
+
+    vid_path = args.video if os.path.isabs(args.video) else os.path.join(BASE_DIR, "data", args.video)
+    if not os.path.exists(vid_path) and os.path.exists(args.video):
+        vid_path = args.video
+
+    if args.output:
+        out_path = args.output if os.path.isabs(args.output) else os.path.join(OUTPUT_DIR, args.output)
+    else:
+        stem = os.path.splitext(os.path.basename(vid_path))[0]
+        out_path = os.path.join(OUTPUT_DIR, f"{stem}_vis.mp4")
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+
+    cap = cv2.VideoCapture(vid_path)
+    if not cap.isOpened():
+        raise RuntimeError(f"영상을 열 수 없습니다: {vid_path}")
+
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    raw_fps = cap.get(cv2.CAP_PROP_FPS)
+    src_fps = float(raw_fps) if (raw_fps and raw_fps > 0) else float(args.fps)
+    out_fps = float(args.fps)
+    dt = 1.0 / out_fps
+    next_sample_sec = 0.0
+
+    writer = imageio_ffmpeg.write_frames(
+        out_path,
+        size=(w, h),
+        fps=out_fps,
+        codec="libx264",
+        pix_fmt_out="yuv420p",
+    )
+    writer.send(None)
+
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = 2
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    sess_yolo = ort.InferenceSession(POSE_ONNX_PATH, so, providers=["CPUExecutionProvider"])
+    sess_fall = ort.InferenceSession(FALL_ONNX_PATH, so, providers=["CPUExecutionProvider"])
+
+    yolo_in = sess_yolo.get_inputs()[0].name
+    fall_in = sess_fall.get_inputs()[0].name
+
+    for _ in range(3):
+        sess_yolo.run(None, {yolo_in: np.zeros((1, 3, IMG_SIZE, IMG_SIZE), dtype=np.float32)})
+        sess_fall.run(None, {fall_in: np.zeros((1, NUM_FEATURES, WINDOW_SIZE), dtype=np.float32)})
+
+    multi_manager = MultiPersonFallManager(
+        sess_fall=sess_fall,
+        fall_in_name=fall_in,
+        feature_fn=proc.extract_person_step,
+    )
+
+    raw_idx = 0
+    proc_idx = 0
+    sim_sec = 0.0
+
+    print(f"[시작] 입력: {vid_path} ({w}x{h}, {src_fps:.1f}FPS -> {out_fps:.1f}FPS) -> 출력(H.264): {out_path}")
+
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+
+            vid_sec = raw_idx / src_fps
+            raw_idx += 1
+            if vid_sec + 1e-6 < next_sample_sec:
+                continue
+            while next_sample_sec <= vid_sec + 1e-6:
+                next_sample_sec += dt
+
+            t0 = time.perf_counter()
+            sim_sec += dt
+
+            _, ratio, (padl, padt), x = proc.preprocess_frame(frame)
+            raw_onnx = sess_yolo.run(None, {yolo_in: x})[0]
+            boxes, scores, kpts_all = proc.decode_all_people(raw_onnx, padl, padt, ratio)
+
+            res = multi_manager.update(
+                boxes=boxes,
+                scores=scores,
+                kpts_all=kpts_all,
+                frame_shape=frame.shape[:2],
+                frame_ts=sim_sec,
+            )
+            infer_ms = int((time.perf_counter() - t0) * 1000)
+
+            vis_frame = draw_multi_hud(
+                frame=frame,
+                res=res,
+                boxes=boxes,
+                kpts_all=kpts_all,
+                frame_idx=proc_idx,
+                sim_sec=sim_sec,
+                infer_ms=infer_ms,
+            )
+            writer.send(cv2.cvtColor(vis_frame, cv2.COLOR_BGR2RGB))
+
+            if proc_idx % 5 == 0 or res["lying"] or res["fall_confirmed"]:
+                print(
+                    f"F{proc_idx:04d} ({sim_sec:4.1f}s) | P={res['people']} | "
+                    f"lying={res['lying']}({res['lying_sec']:.2f}s) | gpio_low={res['fall_confirmed']}"
+                )
+                for t in res["active_tracks"]:
+                    if t.missed > 0:
+                        continue
+                    p = t.probs
+                    print(
+                        f"   ID{t.track_id} [{t.tracker.state:7s}] "
+                        f"probs=[N:{p[0]:.2f}, Fg:{p[1]:.2f}, Fn:{p[2]:.2f}] | "
+                        f"deg={t.torso_deg:5.1f} | H/W={t.aspect_ratio:4.2f} | "
+                        f"mot={t.motion:.3f} | conf={t.pose_conf:.2f}"
+                    )
+
+            proc_idx += 1
+    finally:
+        cap.release()
+        writer.close()
+        print(f"[완료] 총 {proc_idx}프레임 저장됨 -> {out_path}")
+
+
+if __name__ == "__main__":
+    main()
+
+"""
+python -m deploy.record_sample -v 1-1.mp4
+python -m deploy.record_sample -v 2-1.mp4
+python -m deploy.record_sample -v 3-1.mp4
+python -m deploy.record_sample -v 4-1.mp4
+python -m deploy.record_sample -v 1-1_two.mp4
+
+"""
