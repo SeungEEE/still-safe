@@ -42,16 +42,31 @@ protocol websockets
 | 휴대폰 | Pi C에서 `python3 -m http.server 8080 -d display` 후 `http://<Pi C 주소>:8080/` (같은 와이파이) |
 
 ## Pi C 7인치 화면 (키오스크)
-Raspberry Pi OS (Bookworm, 데스크톱). 브라우저 이름은 버전에 따라 `chromium-browser` 또는 `chromium`이다.
-```bash
-chromium-browser --kiosk --noerrdialogs --disable-infobars \
-  "file://$HOME/still-safe/still-safe/display/index.html?host=localhost"
-```
-부팅 시 자동 실행은 데스크톱 환경에 따라 다르다.
-- labwc: `~/.config/labwc/autostart`에 위 명령 한 줄 (끝에 `&`)
-- wayfire: `~/.config/wayfire.ini`의 `[autostart]`에 `display = chromium-browser --kiosk ...`
+Raspberry Pi OS 데스크톱 (labwc, Wayland) 기준.
 
-키오스크에서 빠져나오기: `Alt + F4`
+**처음 한 번 설치**
+```bash
+sudo apt install -y chromium fonts-noto-cjk     # 브라우저, 한글 글꼴 (없으면 한글이 깨짐)
+```
+
+**7인치 화면 인식 확인:** `DSI-1: connected`가 보여야 한다. 안 보이면 리본 케이블이 DISPLAY 단자에 꽂혔는지 보고, 화면을 꽂은 상태로 다시 부팅한다 (자동 인식은 부팅 때만).
+```bash
+for f in /sys/class/drm/card*-*/status; do echo "$f: $(cat $f)"; done
+```
+화면 전원은 화면 기판의 마이크로 USB에 따로 넣는 것을 추천한다. Pi 핀(5V)에서 끌어오면 전원이 모자라 Pi가 부팅하지 못할 수 있다.
+
+**실행 (SSH에서 띄울 때는 앞의 export 필요)**
+```bash
+export WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/$(id -u)
+URL="file://$HOME/still-safe/still-safe/display/index.html?host=localhost"
+chromium --ozone-platform=wayland --password-store=basic --kiosk --noerrdialogs --disable-infobars "$URL" &
+```
+- `--ozone-platform=wayland`: 없으면 X11 화면을 찾다가 `Missing X server`로 꺼진다.
+- `--password-store=basic`: 처음 켤 때 뜨는 "choose password for new keyring" 창을 막는다.
+
+끄기: `pkill chromium` (화면에서는 `Alt + F4`)
+
+부팅 시 자동 실행: `~/.config/labwc/autostart`에 `chromium ... "file://..." &` 한 줄 (labwc 안에서 실행되므로 export는 필요 없음)
 
 ## 상태 메시지 (`stillsafe/central/state`, retain)
 ```json
