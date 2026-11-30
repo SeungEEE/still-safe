@@ -20,5 +20,5 @@ def init_camera(width=640, height=480):
 
 def read_frame(picam2):
     frame_rgb = picam2.capture_array()
-    frame_bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
-    return True, frame_bgr
+    # frame_bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
+    return True, frame_rgb
