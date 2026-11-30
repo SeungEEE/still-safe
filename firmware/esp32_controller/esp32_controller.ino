@@ -45,7 +45,7 @@ int level = 0;                    // Pi C 가 보낸 단계
 unsigned long levelSince = 0;     // 단계가 바뀐 시각 (1단계 부저 1회용)
 bool latched = true;              // 정지 잠금 (전원 켜면 잠금)
 String latchReason = "power_on";  // 왜 잠겼는지
-bool latchQuiet = true;           // 부저 없이 조용히 잠긴 상태 (전원 켤 때, 모터가 서 있을 때 PING 끊김)
+bool latchQuiet = true;           // 부저 없이 조용히 잠긴 상태 (전원 켤 때, 모터가 서 있을 때 잠김)
 bool motorOn = false;
 bool braking = false;
 unsigned long brakeStart = 0;
@@ -113,8 +113,8 @@ void stopAndLatch(const char* reason) {
   if (!latched) {
     latched = true;
     latchReason = reason;
-    // 모터가 서 있을 때 Pi C 가 꺼진 것(PING 끊김)은 위험이 아니므로 부저 없이 잠그기만 한다
-    latchQuiet = strcmp(reason, "heartbeat_lost") == 0 && !wasRunning;
+    // 모터가 서 있을 때 잠긴 것은 (이유가 무엇이든) 부저 없이 잠그기만 한다 (통신 약속 5장)
+    latchQuiet = !wasRunning;
     Serial.println("LATCH:1");
   }
   Serial.print("ERR:");
@@ -302,10 +302,13 @@ void updateOutputs() {
   unsigned long now = millis();
   bool g = false, y = false, r = false, bz = false;
 
+  // 통신 약속 5장: 모터가 돌고 있을 때만 경보한다. 모터가 꺼져 있으면 경보 없이 재가동만 막는다.
+  // LED 는 언제나 단계를 보여 주고, 부저만 아래 두 경우에 울린다.
+  //   - 모터가 도는 중 (단계 1·2 패턴)
+  //   - 모터가 돌다가 위험으로 잠김 (잠금이 풀릴 때까지 계속)
   if (latched) {
     r = (now / 100) % 2 == 0;            // 빨강 빠르게 깜빡임
-    // 조용한 잠금이라도 잠긴 뒤에 위험(단계 3, 백업선)이 오면 울린다
-    bz = !latchQuiet || level == 3 || backupDanger();
+    bz = !latchQuiet;                    // 돌다가 잠겼을 때만 울림
   } else if (level == 3) {
     r = (now / 100) % 2 == 0;
     bz = true;
@@ -318,6 +321,8 @@ void updateOutputs() {
   } else {
     g = true;                            // 초록 켜짐
   }
+
+  if (!latched && !motorOn) bz = false;  // 모터가 서 있으면 단계 1·2 경보음 없음
 
   digitalWrite(LED_G, g);
   digitalWrite(LED_Y, y);
