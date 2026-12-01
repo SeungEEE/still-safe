@@ -1,139 +1,108 @@
 
-# ==========================================
-# 01. Python Virtual Environment
-# ==========================================
+# ==================================================
+# Still-Safe | Model Optimizer
+# ==================================================
+
+# --------------------------------------------------
+# Python Environment
+# --------------------------------------------------
 .venv/
 venv/
-venv*/
+venv313/
 env/
-
-
-# ==========================================
-# 02. Python Cache & Build
-# ==========================================
 __pycache__/
-*.py[cod]
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-*.egg-info/
-build/
-dist/
-
-
-# ==========================================
-# 03. Jupyter & IDE
-# ==========================================
 .ipynb_checkpoints/
-.vscode/
-.idea/
 
-
-# ==========================================
-# 04. Environment Variables & Security
-# ==========================================
+# --------------------------------------------------
+# Environment Variables & Secrets
+# --------------------------------------------------
 .env
 .env.*
 !.env.example
-
 secrets/
-credentials.json
 
+# --------------------------------------------------
+# Datasets & Symbolic Links
+# --------------------------------------------------
+datasets/**/raw/
+datasets/**/processed/*
+!datasets/**/processed/data.yaml
+!datasets/**/processed/.gitkeep
 
-# ==========================================
-# 05. Datasets & Symbolic Links
-# ==========================================
-
-# Raw datasets
-/datasets/hand/raw/
-/datasets/fall/raw/
-
-# Hand datasets and symbolic links
-/datasets/hand/processed/dataset_*
-
-# Fall datasets and symbolic links
-/datasets/fall/processed/dataset_*
-
-# Additional dataset directories
-data/raw/
-data/processed/
-
-# Dataset archives
+*.cache
 *.zip
 *.tar.gz
 
-# Dataset cache
-*.cache
-*.npy
-
-# Keep dataset configurations
-!/datasets/hand/processed/data.yaml
-!/datasets/fall/processed/data.yaml
-
-
-# ==========================================
-# 06. Model Weights & Checkpoints
-# ==========================================
-weights/
-checkpoints/
-
+# --------------------------------------------------
+# Model Weights & Checkpoints
+# --------------------------------------------------
 *.pt
 *.pth
-*.safetensors
 *.ckpt
+*.safetensors
 
-
-# ==========================================
-# 07. Exported & Optimized Models
-# ==========================================
+# --------------------------------------------------
+# Exported & Optimized Models
+# --------------------------------------------------
 *.onnx
-*.onnx.data
 *.engine
+*.trt
 *.tflite
-*.ncnn.param
-*.ncnn.bin
-
+*.rknn
+*.hef
 *_ncnn_model/
 *_openvino_model/
+*_saved_model/
+*_torchscript*
 
-
-# ==========================================
-# 08. Training & Inference Results
-# ==========================================
+# --------------------------------------------------
+# Training & Knowledge Distillation Results
+# --------------------------------------------------
+results/
 runs/
 outputs/
-results/
+checkpoints/
 wandb/
 mlruns/
+lightning_logs/
+
+# --------------------------------------------------
+# Logs & Profiling
+# --------------------------------------------------
 logs/
-
 *.log
+*.prof
+*.nsys-rep
+*.ncu-rep
+*.trace.json
+events.out.tfevents.*
 
+# --------------------------------------------------
+# Temporary Numerical Data
+# --------------------------------------------------
+*.npy
+*.npz
+*.tmp
+*.temp
 
-# ==========================================
-# 09. OS & Temporary Files
-# ==========================================
+# --------------------------------------------------
+# IDE & Operating System
+# --------------------------------------------------
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
 *.swp
-*~
+*.bak
 
-
-# ==========================================
-# 10. Files to Keep Tracked
-# ==========================================
-# README.md
-# requirements.txt
-# Python source files
-# Jupyter notebooks
-# YAML configuration files
-# Experiment reports
-# Benchmark CSV files
-
-# Ignore dataset directories and symbolic links
-/datasets/hand/processed/dataset_*
-/datasets/fall/processed/dataset_*
-
-# Keep dataset configurations
-!/datasets/hand/processed/*.yaml
-!/datasets/fall/processed/*.yaml
+# --------------------------------------------------
+# Directory Placeholders
+# --------------------------------------------------
+!.gitkeep
