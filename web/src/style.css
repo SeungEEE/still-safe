@@ -238,7 +238,7 @@ h1, h2, h3, p { margin: 0; }
   padding: 40px 16px 16px; color: var(--grey-600); font-size: 14px;
 }
 .cam-tag {
-  position: absolute; top: 10px; left: 10px;
+  position: absolute; bottom: 10px; right: 10px;
   display: inline-flex; align-items: center; gap: 6px;
   padding: 5px 10px; border-radius: 99px;
   background: rgba(0, 0, 0, 0.55); color: #fff;
@@ -275,7 +275,7 @@ h1, h2, h3, p { margin: 0; }
   aspect-ratio: auto; border-radius: 0; background: #000;
 }
 .cam.expanded .cam-box img { object-fit: contain; }
-.cam.expanded .cam-tag { top: calc(16px + env(safe-area-inset-top, 0px)); left: calc(16px + env(safe-area-inset-left, 0px)); font-size: 14px; padding: 7px 12px; }
+.cam.expanded .cam-tag { bottom: calc(16px + env(safe-area-inset-bottom, 0px)); right: calc(16px + env(safe-area-inset-right, 0px)); font-size: 14px; padding: 7px 12px; }
 .cam.expanded .cam-btn { top: calc(12px + env(safe-area-inset-top, 0px)); right: calc(12px + env(safe-area-inset-right, 0px)); width: 40px; height: 40px; }
 .cam.expanded .cam-msg { color: #b0b8c1; }
 body.no-scroll { overflow: hidden; }
@@ -319,7 +319,7 @@ body.no-scroll { overflow: hidden; }
 
 /* ---------- 한 화면 모드 (<html class="screen">) ----------
    7인치 화면(800x480)이나 모니터에 띄워 두고 볼 때. 스크롤 없이 화면을 꽉 채운다.
-   왼쪽: 카메라 2대가 남는 높이를 다 쓴다. 오른쪽: 숫자 카드(세로 목록) + 장치(2x2). 기록 표는 숨긴다. */
+   왼쪽: 카메라 2대(영상과 같은 4:3, 검은 띠 없이) + 그 밑에 장치(2x2). 오른쪽: 숫자 카드(세로 목록). 기록 표는 숨긴다. */
 html.screen, html.screen body { height: 100%; overflow: hidden; }
 html.screen .shell { min-height: 0; height: 100%; }
 html.screen .page {
@@ -329,12 +329,12 @@ html.screen .page {
   gap: 8px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(230px, 30vw, 380px);
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   grid-template-areas:
-    "head   head"
-    "banner banner"
-    "cams   kpis"
-    "cams   devices";
+    "head    head"
+    "banner  banner"
+    "cams    kpis"
+    "devices kpis";
 }
 html.screen .split { display: contents; }
 html.screen #log { display: none; }
@@ -362,13 +362,15 @@ html.screen .restart .ic { width: 1.1em; height: 1.1em; }
 html.screen .toast { font-size: clamp(15px, 2.6vh, 26px); }
 
 /* 카메라: 남는 높이를 다 쓰고, 잘리지 않게 전체를 보여 준다 */
-html.screen #cams { grid-area: cams; display: flex; flex-direction: column; min-height: 0; padding: 8px; border-radius: 14px; }
+html.screen #cams { grid-area: cams; min-height: 0; padding: 8px; border-radius: 14px; }
 html.screen #cams .panel-head { display: none; }
-html.screen .cam-grid { flex: 1; min-height: 0; grid-template-columns: 1fr 1fr; gap: 8px; }
+html.screen .cam-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
 html.screen .cam { min-height: 0; }
-html.screen .cam-box { height: 100%; aspect-ratio: auto; border-radius: 10px; background: #000; }
+/* 칸을 영상과 같은 4:3 으로. 화면이 낮으면(휴대폰 가로 등) 높이에 맞춰 줄인다 (230px = 제목, 배너, 장치 대략) */
+html.screen .cam-box { aspect-ratio: 4 / 3; width: min(100%, calc((100vh - 230px) * 4 / 3)); margin: 0 auto; border-radius: 10px; background: #000; }
+html.screen .cam.expanded .cam-box { width: auto; margin: 0; }
 html.screen .cam-box img { object-fit: contain; }
-html.screen .cam-tag { top: 6px; left: 6px; font-size: clamp(11px, 1.6vh, 18px); padding: 3px 8px; }
+html.screen .cam-tag { bottom: 4px; right: 4px; font-size: clamp(11px, 1.6vh, 18px); padding: 3px 8px; }
 html.screen .cam-btn { top: 4px; right: 4px; width: clamp(28px, 4vh, 44px); height: clamp(28px, 4vh, 44px); }
 html.screen .cam-btn .ic { width: 50%; height: 50%; }
 html.screen .cam-mode { bottom: 4px; left: 4px; min-height: clamp(28px, 4vh, 44px); font-size: clamp(11px, 1.6vh, 18px); padding: 3px 10px; }
