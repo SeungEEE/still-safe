@@ -75,7 +75,14 @@ def extract_math_features(
     return feats
 
 
-def iou(box: np.ndarray, boxes: np.ndarray):
+def iou(
+        box: np.ndarray,    # (4, )
+        boxes: np.ndarray   # (N, 4)
+    ):
+    """
+        box를 기준으로 boxes들의 iou를 계산
+        nms에서 중복 박스 거르는 기준값으로 반환
+    """
     box = np.asarray(box, float)
     boxes = np.asarray(boxes, float).reshape(-1, 4)
     x1 = np.maximum(box[0], boxes[:, 0])
@@ -87,7 +94,15 @@ def iou(box: np.ndarray, boxes: np.ndarray):
     return inter / (area(box) + area(boxes) - inter + 1e-6)
 
 
-def nms(boxes: np.ndarray, scores: np.ndarray, iou_thr: float = IOU_THRESH):
+def nms(
+        boxes: np.ndarray,          # (N, 4)
+        scores: np.ndarray,         # (N, )
+        iou_thr: float = IOU_THRESH # float
+    ):
+    """
+        boxes들에서 scores(신뢰도)높은 박스부터 선택
+        해당 박스와 iou_thr초과로 겹치는 박스 제거
+    """
     boxes = np.asarray(boxes, float)
     scores = np.asarray(scores, float)
     order = np.argsort(-scores)
@@ -97,10 +112,18 @@ def nms(boxes: np.ndarray, scores: np.ndarray, iou_thr: float = IOU_THRESH):
         keep.append(i)
         rest = order[1:]
         order = rest[iou(boxes[i], boxes[rest]) <= iou_thr]
+
     return np.array(keep, dtype=int)
 
 
-def decode_pose_yolo(out: np.ndarray, conf_thr: float = CONF_THRESH, iou_thr: float = IOU_THRESH):
+def decode_pose_yolo(
+        out: np.ndarray,                # (1, 56, 2100)
+        conf_thr: float = CONF_THRESH,  # float
+        iou_thr: float = IOU_THRESH     # float
+    ):
+    """
+        YOLO모델의 원시 출력을 후처리해서 반환
+    """
     p = np.asarray(out)[0].T  # (2100, 56)
     boxes_c = p[:, :4]
     conf = p[:, 4]
@@ -116,7 +139,15 @@ def decode_pose_yolo(out: np.ndarray, conf_thr: float = CONF_THRESH, iou_thr: fl
     return boxes[keep], conf[m][keep], kpts[m][keep]
 
 
-def letterbox(img: np.ndarray, size: int = IMG_SIZE, color: int = 114):
+def letterbox(
+        img: np.ndarray,        # (H, W, 3)
+        size: int = IMG_SIZE,   # int
+        color: int = 114        # int
+    ):
+    """
+        img를 한변의 길이가 size인 정사각형으로 맞춘 뒤
+        남는 여백은 회색 color로 채우기
+    """
     h, w = img.shape[:2]
     r = min(size / h, size / w)
     nw, nh = round(w * r), round(h * r)
@@ -127,16 +158,32 @@ def letterbox(img: np.ndarray, size: int = IMG_SIZE, color: int = 114):
     return out, r, (left, top)
 
 
-def preprocess_frame(frame: np.ndarray, size: int = IMG_SIZE):
+def preprocess_frame(
+        frame: np.ndarray,      # (H, W, 3)
+        size: int = IMG_SIZE    # int
+    ):
+    """
+        원본 frame에 letterbox를 적용한 뒤 
+        (NCHW, RGB, 정규화, float32)를 적용
+    """
     lb, ratio, (padl, padt) = letterbox(frame, size=size)
     x = (lb[..., ::-1].transpose(2, 0, 1)[None] / 255.0).astype(np.float32)
     return lb, ratio, (padl, padt), x
 
 
-def extract_person_step(kpts: np.ndarray, prev_head_y: float | None = None):
-    """단일 인원 관절 (17, 3) -> (feat_38, geom, next_head_y) 변환 (다중 트래커 공용)"""
+def extract_person_step(
+        kpts: np.ndarray,                   # (17, 3)
+        prev_head_y: float | None = None    # float | None
+    ):
+    """
+        단일 인간 관절(17, 3)에서 (38, )차원의 특징을 뽑고 
+        state_tracker가 사용할 geom과 
+        다음 프레임에 넘길 next_head_y반환
+    """
     feats, next_head_y = extract_math_features(
-        kpts[None, ...], prev_head_y=prev_head_y, return_state=True
+        kpts[None, ...], 
+        prev_head_y=prev_head_y, 
+        return_state=True
     )
     feat_38 = feats[0]
     valid_joints = kpts[:, 2] > CONF_THRESH
@@ -153,15 +200,17 @@ def extract_person_step(kpts: np.ndarray, prev_head_y: float | None = None):
 
 
 def postprocess_pose(
-        raw_onnx: np.ndarray,
-        padl: int,
-        padt: int,
-        ratio: float,
-        dq: deque,
-        prev_head_y: float = None,
-        window_size: int = WINDOW_SIZE
+        raw_onnx: np.ndarray,           # (1, 56, 2100)
+        padl: int,                      # int
+        padt: int,                      # int
+        ratio: float,                   # float
+        dq: deque,                      # deque
+        prev_head_y: float = None,      # float | None
+        window_size: int = WINDOW_SIZE  # int
         ):
-    """단일 인원 기준 후처리 (bench_pi.py 호환 유지)"""
+    """
+        단일 인원 기준 ARFDNet모델 입력 텐서로 후처리
+    """
     boxes, scores, kpts = decode_pose_yolo(raw_onnx)
     people = int(len(boxes))
 
@@ -193,8 +242,15 @@ def postprocess_pose(
     return feature, people, pose_conf, geom, next_head_y
 
 
-def decode_all_people(raw_onnx: np.ndarray, padl: float, padt: float, ratio: float):
-    """YOLO Pose 원시 출력에서 NMS 통과한 모든 사람의 (boxes, scores, kpts)를 원본 프레임 좌표로 복원"""
+def decode_all_people(
+        raw_onnx: np.ndarray,   # (1, 56, 2100)
+        padl: float,            # float
+        padt: float,            # float
+        ratio: float            # float
+    ):
+    """
+        decode_pose_yolo에서 나온 값에서 패딩을 제거하고 원본 해상도 복원
+    """
     boxes, scores, kpts = decode_pose_yolo(raw_onnx, conf_thr=PERSON_CONF_THRESH, iou_thr=IOU_THRESH)
     if len(boxes) == 0:
         return (

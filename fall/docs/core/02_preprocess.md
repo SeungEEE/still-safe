@@ -142,19 +142,38 @@ conf가 CONF_THRESH보다 작은 xy는 0.0으로 덮어쓰기
 ```
 
 
+## iou
 
-``` python
+단일 박스(box)아 여러 후보 박스(boxes)간 교집합 대비 합집합 비율(iou)를 계산해 nms함수에서 중복 박스 걸러내는 기준값 반환
 
-```
+## nms
 
-``` python
+신뢰도 높은 박스부터 순차적으로 선택, 이 박스와 iou_thr초과로 겹치는 박스들 제거하여 중복 검출 억제
 
-```
+iou가 높다는건 겹치는 부분이 많다는 의미이니 제거를 통해 겹치는 박스 제거
 
-``` python
+## decode_pose_yolo
 
-```
+YOLO모델의 원시 출력을 전치한 뒤 (2100, 56), conf_thr로 필터링하고, 중점기반 박스를 꼭짓점 기반 박스로 변형한 뒤, nms를 적용해 최종 출력으로 변환
 
-``` python
+## letterbox
 
-```
+img를 종횡비를 깨지 않고 size x size크기의 정사각형으로 변환, 빈 여백은 회색(color)로 채움
+
+## preprocess_frame
+
+원본 frame에 letterbox를 적용 후 (NCHW, RGB, 정규화, float32)를 적용
+
+## extract_person_step
+
+단일 인간 관절(17, 3)에서 특징을 뽑고(38, )
+state_tracker가 사용할 geom과 다음 프레임에 넘길 next_head_y반환
+
+## postprocess_pose
+
+단일 인원 기준 decode_pose_yolo -> 원본 좌표 복원 
+-> (38, )차원 특징 추출 -> dq누적을 통해 ARFDNet모델 입력 텐서 생성
+
+## decode_all_people
+
+decode_pose_yolo에서 나온 값에서 패딩을 제거하고 원본 해상도 복원
