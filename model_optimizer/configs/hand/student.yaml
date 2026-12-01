@@ -1,0 +1,36 @@
+# Student Model Configuration
+# Task: Gloved Hand Instance Segmentation
+# Method: Baseline Fine-tuning
+
+# Model & Dataset
+model: models/hand/student/yolo11n-seg.pt
+data: datasets/hand/processed/data.yaml
+
+# Training
+epochs: 100
+imgsz: 640
+batch: 2
+device: 0
+workers: 4
+amp: true
+seed: 42
+deterministic: true
+pretrained: true
+
+# Optimizer
+optimizer: AdamW
+lr0: 0.001
+lrf: 0.01
+weight_decay: 0.0005
+
+# Validation
+val: true
+patience: 20
+
+# Output
+project: results/hand
+name: baseline
+save: true
+save_period: 10
+plots: true
+exist_ok: false

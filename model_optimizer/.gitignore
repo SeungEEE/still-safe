@@ -102,6 +102,12 @@ Thumbs.db
 *.swp
 *.bak
 
+# Test images and generated outputs
+test/samples/
+test/outputs/
+test/videos/
+
+
 # --------------------------------------------------
 # Directory Placeholders
 # --------------------------------------------------
