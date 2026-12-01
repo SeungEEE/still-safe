@@ -11,12 +11,12 @@ import traceback
 import pathlib
 import sys
 
-# fall/deploy/main.py 기준 -> parents[0]=deploy, parents[1]=fall, parents[2]=still-safe
-REPO_ROOT = str(pathlib.Path(__file__).resolve().parents[2])
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
+for parent in pathlib.Path(__file__).resolve().parents:
+    if (parent / "common" / "mjpeg.py").exists():
+        if str(parent) not in sys.path:
+            sys.path.insert(0, str(parent))
+        break
 
-from common.messages import SCHEMA, check
 from common.mjpeg import start_mjpeg_server
 # ---
 
@@ -286,8 +286,13 @@ class FallDetectionSystem:
         t_cam.start()
         t_inf.start()
 
-        # 공용 MJPEG 영상 서버 시작 (원본 카메라만 보내려면 lambda: self.latest_frame 사용)
-        start_mjpeg_server(lambda: self.view_frame if self.view_frame is not None else self.latest_frame)
+        # 포트 8000: 원본 카메라 영상 송출
+        start_mjpeg_server(lambda: self.latest_frame, port=8000)
+        # 포트 8001: 좌측 상단 SAFE / People 배너 + 박스·스켈레톤 HUD 영상 송출
+        start_mjpeg_server(
+            lambda: self.view_frame if self.view_frame is not None else self.latest_frame,
+            port=8001,
+        )
 
         print("=== Pi B (카메라 · 다중 추론 · GPIO17 · MQTT · MJPEG) 가동 시작 ===")
 
