@@ -67,7 +67,7 @@ chromium --ozone-platform=wayland --password-store=basic --kiosk --noerrdialogs 
 
 끄기: `pkill chromium` (화면에서는 `Alt + F4`)
 
-부팅 시 자동 실행: `~/.config/labwc/autostart`에 `chromium ... "file://..." &` 한 줄 (labwc 안에서 실행되므로 export는 필요 없음)
+부팅 시 자동 실행: `deploy/README.md`의 "Pi C 7인치 화면 자동 실행" (모니터링 웹을 띄운다. 이 `index.html`을 띄우려면 `deploy/labwc-autostart`의 주소를 바꾼다)
 
 ## 상태 메시지 (`stillsafe/central/state`, retain)
 ```json
