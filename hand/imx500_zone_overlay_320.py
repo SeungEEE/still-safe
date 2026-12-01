@@ -60,7 +60,11 @@ class CameraWorker:
 
     def get_view(self):
         with self.condition:
-            return self.view_frame
+            return (
+                self.view_frame
+                if self.view_frame is not None
+                else self.latest_frame
+            )
 
     def set_view(self, frame):
         with self.condition:
@@ -207,6 +211,7 @@ def overlap_pixels(mask, rect):
 
 sender = None
 camera_worker = None
+raw_server = None   # [추가] 8000번 원본 서버용 변수
 web_server = None
 
 try:
@@ -227,10 +232,17 @@ try:
     time.sleep(3)
     camera_worker = CameraWorker(picam2, imx500)
     camera_worker.start()
-    web_server = start_mjpeg_server(
-        camera_worker.get_view, port=8000, fps=30
+
+    # [추가] 8000번: 원본 영상 송출
+    raw_server = start_mjpeg_server(
+        camera_worker.get_frame, port=8000, fps=30
     )
-    print("웹 영상: http://<Pi-A-IP>:8000/", flush=True)
+    # [수정] 8001번: 마스킹 관제 영상 송출
+    web_server = start_mjpeg_server(
+        camera_worker.get_view, port=8001, fps=30
+    )
+    print("원본 영상: http://<Pi-A-IP>:8000/", flush=True)
+    print("관제 영상: http://<Pi-A-IP>:8001/", flush=True)
 
     previous = None
     last_print = 0.0
@@ -318,6 +330,9 @@ except KeyboardInterrupt:
 finally:
     try:
         try:
+            if raw_server is not None:
+                raw_server.shutdown()
+                raw_server.server_close()
             if web_server is not None:
                 web_server.shutdown()
                 web_server.server_close()
