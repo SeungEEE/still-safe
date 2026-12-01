@@ -61,6 +61,7 @@ export WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/$(id -u)
 URL="file://$HOME/still-safe/still-safe/display/index.html?host=localhost"
 chromium --ozone-platform=wayland --password-store=basic --kiosk --noerrdialogs --disable-infobars "$URL" &
 ```
+- 모니터링 웹(`web/`, 카메라·재가동 버튼 포함)을 띄우려면 `URL="http://localhost:8080/?view=screen&control=1"` (Pi C 웹 서버가 켜져 있어야 함, `deploy/README.md`)
 - `--ozone-platform=wayland`: 없으면 X11 화면을 찾다가 `Missing X server`로 꺼진다.
 - `--password-store=basic`: 처음 켤 때 뜨는 "choose password for new keyring" 창을 막는다.
 

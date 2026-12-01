@@ -7,7 +7,7 @@ Pi C 중앙통제: Pi A(손 끼임), Pi B(쓰러짐)의 탐지 결과를 받아 
 저장소 맨 위에서 실행한다 (`central.rules`, `common.messages`를 불러오기 때문).
 ```
 python -m central.main       # 중앙 프로그램
-python -m central.rules      # 판단 규칙 시험
+python -m central.rules      # 판단 규칙 + 재가동 조건 시험
 python -m common.messages    # 메시지 형식 검사 시험
 ```
 브로커 주소는 환경 변수 `MQTT_HOST`로 받는다. 없으면 `localhost`.
@@ -38,8 +38,8 @@ python -m central.main
 ## 파일
 | 파일 | 하는 일 |
 | --- | --- |
-| `main.py` | MQTT 수신, 형식 검사, 장치 끊김 감지, 단계 판단, ESP32에 `PING`·`LEVEL` 전송 |
-| `rules.py` | 위험 단계 판단 함수 `decide_level` + 시험 18개 |
+| `main.py` | MQTT 수신, 형식 검사, 장치 끊김 감지, 단계 판단, ESP32에 `PING`·`LEVEL` 전송, 재가동 |
+| `rules.py` | 위험 단계 판단 `decide_level`, 재가동 조건 `restart_block` + 시험 27개 |
 | `esp32.py` | ESP32 시리얼 연결 `Esp32` (열기, 한 줄 보내기, 받는 스레드, 끊김 처리) |
 | `../tools/fake_esp32.py` | 시험용 가짜 ESP32 (TCP `127.0.0.1:7000`) |
 | `../common/messages.py` | 메시지 형식 표 `SCHEMA`, 검사 함수 `check` + 시험 (Pi A·B도 같이 씀) |
@@ -48,10 +48,11 @@ python -m central.main
 ```
 [MQTT 수신 스레드]   메시지 -> 형식 검사 -> latest, last_seen 저장
                      상태 메시지(online/offline) -> offline 목록 갱신
-[ESP32 받는 스레드]  한 줄씩 읽기 -> PONG 시각, MOTOR, LATCH 저장
+                     재가동 명령(stillsafe/central/cmd) -> cmd_start 표시
+[ESP32 받는 스레드]  한 줄씩 읽기 -> PONG 시각, MOTOR, LATCH 저장, SWITCH:START 표시
 [메인 while, 0.1초]  ESP32 다시 열기 / PING -> 장치 정상 여부 -> 인원 부족 시간
                      -> decide_level -> 유지 규칙 -> 바뀌면 출력 + LEVEL 전송
-                     -> 상태 발행 (stillsafe/central/state)
+                     -> 재가동 요청 확인 -> 상태 발행 (stillsafe/central/state)
 ```
 
 ## 상태 발행 (화면, 웹용)
@@ -66,6 +67,34 @@ python -m central.main
 - `LEVEL:n`은 단계가 바뀔 때만 보낸다. 포트를 다시 열면 지금 단계를 한 번 더 보낸다.
 - 보내기나 읽기가 실패하면 포트를 닫고, 메인 루프가 2초마다 다시 연다. 중앙 프로그램은 멈추지 않는다.
 - 받는 스레드와 메인 루프가 같은 포트를 쓰므로, `close()`는 정리를 끝낸 뒤 마지막에 `alive = False`로 알리고, `send()`는 포트를 지역 변수에 먼저 담아 쓴다.
+
+## 재가동 (8단계)
+ESP32는 위험(3단계), 워치독, 백업선 정지 때 **스스로 잠기고**, 잠긴 동안 `START`를 거부한다.
+단계가 0으로 내려가도 모터는 저절로 다시 돌지 않는다. 사람이 재가동을 요청해야 한다.
+
+**요청 방법**
+- ESP32 시작 스위치: `SWITCH:START` (펌웨어 `SWITCH_COUNT`가 1 이상일 때)
+- MQTT: 토픽 `stillsafe/central/cmd`에 글자 `start` (7인치 화면 재가동 버튼, 스위치가 없을 때 시험용)
+  ```
+  mosquitto_pub -h <Pi C 주소> -t stillsafe/central/cmd -m start
+  ```
+
+**조건** (`restart_block`, 위에서부터 검사해 처음 걸리는 이유로 거부)
+| 거부 이유 | 뜻 |
+| --- | --- |
+| `esp32_no_response` | ESP32 `PONG`이 1초 넘게 없음 |
+| `device_error` | Pi A 또는 Pi B 끊김 |
+| `level_1` ~ `level_3` | 지금 단계가 0이 아님 (주의·경고에서도 시작하지 않음) |
+| `esp32_not_level_0` | ESP32에 아직 `LEVEL:0`을 못 보냄 |
+
+- 통과하면 `UNLOCK` → `START`를 이어서 보낸다. ESP32가 받은 순서대로 처리하므로 `LATCH:0`을 기다리지 않는다.
+- ESP32도 3단계거나 `PING`이 끊겼으면 `UNLOCK`을 거부한다 (이중 확인).
+- 거부된 요청은 버린다. 조건이 나중에 풀려도 저절로 시작하지 않는다 (다시 요청해야 함).
+- 결과는 `stillsafe/central/cmd_result`로 발행한다 (retain 아님). 화면이 성공/거부 이유를 보여 준다.
+  ```
+  {"v": 1, "ok": false, "reason": "level_3", "by": "mqtt", "ts": 1763452800.1}
+  ```
+  `by`: `mqtt`(화면 버튼, mosquitto_pub) / `switch`(ESP32 시작 스위치). 보내기 실패는 `reason`이 `send_failed`.
 
 ## 받는 메시지 처리 (통신 약속 3-4)
 아래 중 하나면 **버리고 이유를 출력**한다. 버린 메시지는 "살아 있음"으로 치지 않는다.
@@ -121,14 +150,13 @@ python -m central.main
 | 5 | ESP32 시리얼 (`PING`, `LEVEL`, 끊기면 다시 열기) | 완료 (가짜 ESP32, 실물 ESP32 + Pi C에서 확인) |
 | 6 | GPIO 위험 신호 읽기 | |
 | 7 | 로그 CSV | |
-| 8 | 재가동 흐름, 위험 잠금 | |
+| 8 | 재가동 (`SWITCH:START`, MQTT `start`), 잠금은 ESP32 | 완료 (가짜 ESP32) |
 
 ## 아직 안 된 것
-- 위험(3)이 자동으로 풀림 -> 8단계에서 잠금으로 바꿈
 - 모터가 돌 때만 경보 -> ESP32 모터 상태(`esp.motor`)를 받으므로 이제 넣을 수 있음
 - `LEVEL`을 바뀔 때만 보냄 -> ESP32가 혼자 재부팅되면(포트는 열린 채) 단계를 모름. 1초마다 다시 보내기 검토
 - ESP32 응답 없음을 장치 이상(3단계)으로 볼지 -> 팀 결정 필요
-- 중앙이 아직 `UNLOCK`, `START`를 보내지 않아 ESP32가 계속 잠금 상태 -> 8단계
+- `stillsafe/central/cmd`는 누구나 보낼 수 있음 (브로커 `allow_anonymous true`) -> 브로커 비밀번호 검토 (화면 버튼은 `?control=1`로 숨기기만 함)
 - Pi C에 ESP32를 꽂을 때마다 `ERR:line_too_long`이 한 번 나옴 -> ModemManager가 보내는 글자로 의심, 확인 필요
 - 위험이 겹칠 때 이유를 하나만 남김 -> 7단계(로그)에서 여러 개 남기기
 - GPIO 콜백이 들어오면 수신 스레드와 겹침 -> 6단계에서 큐 하나로 모아 메인 루프에서만 판단

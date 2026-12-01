@@ -95,6 +95,35 @@ export function parseFall(text: string): FallMsg | null {
   return s as unknown as FallMsg;
 }
 
+// ---------- 재가동 결과 (stillsafe/central/cmd_result) ----------
+
+export interface RestartResult {
+  ok: boolean;
+  reason: string | null;   // 거부 이유 (central/rules.py restart_block), 성공이면 null
+  by: string;              // "mqtt" (화면 버튼) / "switch" (ESP32 시작 스위치)
+}
+
+const RESTART_REASON_TEXT: Record<string, string> = {
+  esp32_no_response: "기계 제어(ESP32)가 응답하지 않아요",
+  device_error: "연결이 끊긴 장치가 있어요",
+  level_1: "주의 단계라 시작할 수 없어요",
+  level_2: "경고 단계라 시작할 수 없어요",
+  level_3: "위험 단계라 시작할 수 없어요",
+  esp32_not_level_0: "기계에 안전 단계를 알리는 중이에요. 잠시 뒤 다시 눌러 주세요",
+  send_failed: "기계 제어(ESP32)에 보내지 못했어요",
+};
+
+export function restartReasonText(reason: string | null): string {
+  return reason ? RESTART_REASON_TEXT[reason] ?? reason : "";
+}
+
+export function parseResult(text: string): RestartResult | null {
+  const s = parseObject(text);
+  if (!s || typeof s.ok !== "boolean" || typeof s.by !== "string") return null;
+  if (s.reason !== null && typeof s.reason !== "string") return null;
+  return s as unknown as RestartResult;
+}
+
 // 받은 글자를 CentralState 로 바꾼다. 형식이 틀리면 null (그 메시지는 버림)
 export function parseState(text: string): CentralState | null {
   let data: unknown;

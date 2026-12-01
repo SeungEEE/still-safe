@@ -158,6 +158,37 @@ h1, h2, h3, p { margin: 0; }
 @keyframes blink { 50% { opacity: 0.4; } }
 @media (prefers-reduced-motion: reduce) { .banner.l3 .steps li.current span { animation: none; } }
 
+/* ---------- 재가동 버튼 (?control=1) ---------- */
+.restart {
+  grid-column: 1 / -1;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 52px; padding: 0 22px; border: 0; border-radius: 14px;
+  background: var(--blue); color: #fff;
+  font: inherit; font-size: 17px; font-weight: 700; white-space: nowrap;
+  cursor: pointer; touch-action: manipulation;
+}
+.restart:disabled { background: var(--grey-100); color: var(--grey-400); cursor: default; }
+.restart.armed { background: var(--orange); }
+.restart:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.banner.l3 .restart:disabled { background: rgba(255, 255, 255, 0.2); color: rgba(255, 255, 255, 0.7); }
+@media (min-width: 900px) {
+  html.control .banner { grid-template-columns: auto minmax(0, 1fr) minmax(240px, 30%) auto; }
+  .restart { grid-column: auto; }
+}
+
+/* 재가동 결과 알림 (아래 가운데, 4초 뒤 사라짐) */
+.toast {
+  position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom, 0px)); z-index: 35;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 12px 18px; border-radius: 14px;
+  background: var(--grey-800); color: var(--panel);
+  font-size: 16px; font-weight: 600; text-align: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+}
+.toast.ok { background: var(--green); color: #fff; }
+.toast.bad { background: var(--red); color: #fff; }
+
 /* ---------- 숫자 카드 ---------- */
 .kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 @media (min-width: 900px) { .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; } }
@@ -314,6 +345,10 @@ html.screen .banner-text p { font-size: clamp(13px, 2vh, 22px); margin-top: 0; }
 html.screen .steps { grid-column: auto; gap: 4px; }
 html.screen .steps li { font-size: clamp(11px, 1.5vh, 16px); gap: 4px; }
 html.screen .steps li span { height: 5px; }
+html.control.screen .banner { grid-template-columns: auto minmax(0, 1fr) minmax(150px, 26%) auto; }
+html.screen .restart { grid-column: auto; min-height: clamp(44px, 9vh, 80px); padding: 0 clamp(12px, 2vw, 28px); font-size: clamp(15px, 2.6vh, 26px); border-radius: 12px; }
+html.screen .restart .ic { width: 1.1em; height: 1.1em; }
+html.screen .toast { font-size: clamp(15px, 2.6vh, 26px); }
 
 /* 카메라: 남는 높이를 다 쓰고, 잘리지 않게 전체를 보여 준다 */
 html.screen #cams { grid-area: cams; display: flex; flex-direction: column; min-height: 0; padding: 8px; border-radius: 14px; }

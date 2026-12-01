@@ -32,4 +32,12 @@ export const CAM_RETRY_MS = 3000;
 // 화면 모드: ?view=screen 이면 한 화면 모드(스크롤 없음), ?view=full 이면 항상 보통 화면.
 // 없으면 화면이 낮고 넓을 때(7인치 800x480 등) 자동으로 한 화면 모드.
 export const VIEW: string | null = params.get("view");
+
+// 재가동 버튼: ?control=1 일 때만 보인다 (7인치 화면 키오스크 주소에만 붙인다).
+// 기계 옆에서 현장을 보며 누르게 하려는 것. 버튼은 요청만 보내고, 할지 말지는 중앙이 정한다.
+export const CONTROL: boolean = params.get("control") === "1";
+export const CMD_TOPIC = "stillsafe/central/cmd";
+export const RESULT_TOPIC = "stillsafe/central/cmd_result";
+export const CONFIRM_MS = 3000;   // 한 번 누르면 이 시간 안에 한 번 더 눌러야 보낸다
+export const RESULT_WAIT_MS = 3000; // 이 시간 안에 중앙 답이 없으면 "응답 없음"
 export const SCREEN_AUTO_QUERY = "(min-width: 700px) and (max-height: 560px)";
