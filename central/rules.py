@@ -27,6 +27,21 @@ def decide_level(hand, fall, all_ok, short_sec):
     return 0, "safe"
 
 
+def restart_block(level, all_ok, esp_ok, sent_level):
+    """재가동 요청을 받았을 때 막아야 하면 이유를, 해도 되면 None 을 돌려준다.
+    level: 지금 중앙이 정한 단계 (유지 규칙까지 적용한 값)
+    sent_level: ESP32 에 마지막으로 보낸 단계 (ESP32 가 아는 단계)"""
+    if not esp_ok:
+        return "esp32_no_response"
+    if not all_ok:
+        return "device_error"
+    if level != 0:
+        return f"level_{level}"        # 주의·경고·위험이면 시작하지 않음 (0단계에서만)
+    if sent_level != 0:
+        return "esp32_not_level_0"     # ESP32 가 아직 0단계를 모름 (보내기 전/실패)
+    return None
+
+
 # ---------- 시험 ----------
 
 def make_hand(inner=False, middle=False, zone=None):
@@ -72,6 +87,20 @@ CASES = [
 ]
 
 
+# 재가동: (설명, level, all_ok, esp_ok, sent_level, 기대 결과)
+RESTART_CASES = [
+    ("모두 정상, 0단계",        0, True,  True,  0,    None),
+    ("주의 (인원 부족)",        1, True,  True,  1,    "level_1"),
+    ("경고 구역",               2, True,  True,  2,    "level_2"),
+    ("위험",                    3, True,  True,  3,    "level_3"),
+    ("장치 이상",               3, False, True,  3,    "device_error"),
+    ("ESP32 응답 없음",         0, True,  False, 0,    "esp32_no_response"),
+    ("ESP32 응답 모름 (시작 직후)", 0, True, None, 0,  "esp32_no_response"),
+    ("ESP32 가 아직 0단계 모름", 0, True,  True,  None, "esp32_not_level_0"),
+    ("방금 3 -> 0, 아직 못 보냄", 0, True, True,  3,    "esp32_not_level_0"),
+]
+
+
 if __name__ == "__main__":
     passed = 0
     for desc, hand, fall, all_ok, short_sec, want_level, want_reason in CASES:
@@ -82,4 +111,12 @@ if __name__ == "__main__":
             print(f"실패: {desc}")
             print(f"  기대 {(want_level, want_reason)}, 결과 {got}")
 
-    print(f"통과 {passed} / 전체 {len(CASES)}")
+    for desc, level, all_ok, esp_ok, sent_level, want in RESTART_CASES:
+        got = restart_block(level, all_ok, esp_ok, sent_level)
+        if got == want:
+            passed += 1
+        else:
+            print(f"실패 (재가동): {desc}")
+            print(f"  기대 {want}, 결과 {got}")
+
+    print(f"통과 {passed} / 전체 {len(CASES) + len(RESTART_CASES)}")

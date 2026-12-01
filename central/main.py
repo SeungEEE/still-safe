@@ -2,7 +2,7 @@ import paho.mqtt.client as mqtt
 import json
 import time
 import os
-from central.rules import decide_level
+from central.rules import decide_level, restart_block
 from central.esp32 import Esp32
 from common.messages import SCHEMA, check
 
@@ -13,6 +13,8 @@ PONG_TIMEOUT_SEC = 1   # 이 시간 동안 PONG 이 없으면 ESP32 응답 없�
 REOPEN_SEC = 2         # ESP32 포트가 닫혔을 때 다시 열어 보는 간격
 STATE_TOPIC = "stillsafe/central/state"   # 화면, 웹이 구독하는 중앙 상태
 STATE_SEC = 1          # 상태가 그대로여도 이 간격마다 한 번씩 발행
+CMD_TOPIC = "stillsafe/central/cmd"       # 재가동 요청 ("start"). 7인치 화면 버튼, 시험용 mosquitto_pub
+RESULT_TOPIC = "stillsafe/central/cmd_result"  # 재가동 결과 (화면에 성공/거부 이유 표시용)
 
 last_seen = {}     # 마지막으로 정상 메시지 받은 시각
 device_ok = {}     # 지난번 체크 시 장치 정상 여부
@@ -26,15 +28,28 @@ sent_level = None  # ESP32 에 마지막으로 보낸 단계 (다시 연결되�
 esp_ok = None      # 지난번 체크 시 ESP32 응답 여부
 last_state = None  # 마지막으로 발행한 상태 (ts 제외)
 last_state_pub = 0 # 마지막으로 상태 발행한 시각
+cmd_start = False  # MQTT 로 재가동 요청이 옴 (수신 스레드가 True, 메인 루프가 처리 후 False)
 
 def on_connect(client, userdata, flags, reason_code, properties):
     print("접속 결과: ", reason_code)
 
     # 다시 연결 됐을 때 구독도 다시 등록
     # stillsafe/# 로 전부 구독하면 내가 발행한 상태 토픽까지 다시 받으므로 필요한 것만
-    client.subscribe([("stillsafe/hand", 0), ("stillsafe/fall", 0), ("stillsafe/status/#", 0)])
+    client.subscribe([("stillsafe/hand", 0), ("stillsafe/fall", 0), ("stillsafe/status/#", 0),
+                      (CMD_TOPIC, 0)])
 
 def on_message(client, userdata, msg):
+    global cmd_start
+
+    # 재가동 요청 (판단은 메인 루프에서)
+    if msg.topic == CMD_TOPIC:
+        cmd = msg.payload.decode(errors="replace").strip()
+        if cmd == "start":
+            print("재가동 요청: MQTT")
+            cmd_start = True
+        else:
+            print("알 수 없는 명령:", cmd[:40])
+        return
 
     # 연결 상태 메시지
     if msg.topic.startswith("stillsafe/status/"):
@@ -160,7 +175,22 @@ while True:
     if level != sent_level and esp.send(f"LEVEL:{level}"):
         sent_level = level
 
-    # 5) 상태 발행 (화면, 웹용): 무엇이든 바뀌면 바로, 아니면 STATE_SEC 마다
+    # 5) 재가동 요청 (ESP32 시작 스위치 또는 MQTT 명령)
+    #    ESP32 는 잠금 중이면 START 를 거부하므로 UNLOCK -> START 순서로 보낸다.
+    #    ESP32 는 받은 순서대로 처리하므로 LATCH:0 답을 기다리지 않아도 된다.
+    #    ESP32 도 3단계거나 PING 이 끊겼으면 UNLOCK 을 거부한다 (이중 확인).
+    if esp.start_requested or cmd_start:
+        who = "switch" if esp.start_requested else "mqtt"
+        esp.start_requested = False
+        cmd_start = False
+        why = restart_block(level, all_ok, esp_ok, sent_level)
+        if why is None and not (esp.send("UNLOCK") and esp.send("START")):
+            why = "send_failed"
+        print(f"재가동 ({who}):", "UNLOCK, START 보냄" if why is None else f"거부 {why}")
+        client.publish(RESULT_TOPIC, json.dumps(
+            {"v": 1, "ok": why is None, "reason": why, "by": who, "ts": now}))
+
+    # 6) 상태 발행 (화면, 웹용): 무엇이든 바뀌면 바로, 아니면 STATE_SEC 마다
     state = {
         "v": 1,
         "level": level,

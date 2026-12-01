@@ -28,6 +28,7 @@ class Esp32:
         self.motor = None
         self.latched = None
         self.last_pong = 0
+        self.start_requested = False   # 시작 스위치(SWITCH:START)가 눌림. 메인 루프가 처리하고 False 로 되돌림
 
     def open(self):
         """포트를 연다. 성공하면 True."""
@@ -96,6 +97,9 @@ class Esp32:
             if latched != self.latched:
                 print("ESP32 잠금:", "잠김" if latched else "풀림")
             self.latched = latched
+        elif line == "SWITCH:START":
+            print("ESP32: 시작 스위치")
+            self.start_requested = True
         else:
-            # ERR:..., SWITCH:START, BACKUP:... 은 지금은 출력만 (8단계에서 처리)
+            # ERR:..., SWITCH:A/B, BACKUP:... 은 출력만
             print("ESP32:", line)
