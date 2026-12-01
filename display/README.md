@@ -61,12 +61,13 @@ export WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/$(id -u)
 URL="file://$HOME/still-safe/still-safe/display/index.html?host=localhost"
 chromium --ozone-platform=wayland --password-store=basic --kiosk --noerrdialogs --disable-infobars "$URL" &
 ```
+- 모니터링 웹(`web/`, 카메라·재가동 버튼 포함)을 띄우려면 `URL="http://localhost:8080/?view=screen&control=1"` (Pi C 웹 서버가 켜져 있어야 함, `deploy/README.md`)
 - `--ozone-platform=wayland`: 없으면 X11 화면을 찾다가 `Missing X server`로 꺼진다.
 - `--password-store=basic`: 처음 켤 때 뜨는 "choose password for new keyring" 창을 막는다.
 
 끄기: `pkill chromium` (화면에서는 `Alt + F4`)
 
-부팅 시 자동 실행: `~/.config/labwc/autostart`에 `chromium ... "file://..." &` 한 줄 (labwc 안에서 실행되므로 export는 필요 없음)
+부팅 시 자동 실행: `deploy/README.md`의 "Pi C 7인치 화면 자동 실행" (모니터링 웹을 띄운다. 이 `index.html`을 띄우려면 `deploy/labwc-autostart`의 주소를 바꾼다)
 
 ## 상태 메시지 (`stillsafe/central/state`, retain)
 ```json

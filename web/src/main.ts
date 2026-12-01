@@ -1,11 +1,12 @@
 import mqtt from "mqtt";
 import "./style.css";
 import {
-  CAM_RETRY_MS, CAMS, FALL_TOPIC, HAND_TOPIC, MQTT_URL, SCREEN_AUTO_QUERY, STALE_MS, STATE_TOPIC, VIEW,
+  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, MQTT_URL, RESULT_TOPIC,
+  RESULT_WAIT_MS, SCREEN_AUTO_QUERY, STALE_MS, STATE_TOPIC, VIEW,
 } from "./config";
 import {
   type CentralState, type FallMsg, type HandMsg, type Level,
-  LEVEL_NAME, LEVEL_TITLE, ZONE_TEXT, parseFall, parseHand, parseState, reasonText,
+  LEVEL_NAME, LEVEL_TITLE, ZONE_TEXT, parseFall, parseHand, parseResult, parseState, reasonText, restartReasonText,
 } from "./state";
 
 const MAX_LOG = 20;
@@ -109,6 +110,9 @@ function renderState(s: CentralState) {
     addLog(level, s.reason);
     lastKey = key;
   }
+
+  lastState = s;
+  updateRestart();
 }
 
 // ---------- Pi A·B 메시지 (보여 주기용) ----------
@@ -153,6 +157,8 @@ setInterval(() => {
 
 let brokerOk = false;
 let lastReceived = 0;
+let centralLive = false;              // 중앙 상태를 3초 안에 받고 있음
+let lastState: CentralState | null = null;
 
 function checkStale() {
   const stale = Date.now() - lastReceived > STALE_MS;
@@ -165,8 +171,82 @@ function checkStale() {
   }
   if (lastReceived && stale) setDevice("dev-central", false);
   $("stale").hidden = brokerOk && !stale;
+  centralLive = brokerOk && !stale;
+  updateRestart();
 }
 setInterval(checkStale, 500);
+
+// ---------- 재가동 버튼 (?control=1, 7인치 화면) ----------
+// 실수로 눌리지 않게 두 번 눌러야 보낸다. 버튼은 요청만 보내고, 시작할지는 중앙이 조건을 보고 정한다.
+// 버튼을 막아 두는 것(0단계가 아님 등)은 안내용이고, 진짜 안전 확인은 중앙과 ESP32가 한다.
+
+const restartBtn = $<HTMLButtonElement>("restart");
+const restartLabel = $("restart-label");
+let armedTimer: number | null = null;   // 한 번 누른 뒤 두 번째 누름을 기다리는 중
+let waitTimer: number | null = null;    // 요청을 보내고 중앙 답을 기다리는 중
+let toastTimer: number | null = null;
+
+function toast(text: string, tone: "ok" | "bad") {
+  const el = $("toast");
+  el.textContent = text;
+  el.className = `toast ${tone}`;
+  el.hidden = false;
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (el.hidden = true), 4000);
+}
+
+function disarm() {
+  if (armedTimer !== null) clearTimeout(armedTimer);
+  armedTimer = null;
+}
+
+function updateRestart() {
+  if (!CONTROL) return;
+  const s = lastState;
+  const running = s?.motor === true;
+  const can = centralLive && s !== null && s.level === 0 && !running && waitTimer === null;
+  if (!can) disarm();
+
+  restartBtn.disabled = !can;
+  restartBtn.classList.toggle("armed", armedTimer !== null);
+  restartLabel.textContent =
+    waitTimer !== null ? "보내는 중" :
+    running ? "돌아가는 중" :
+    armedTimer !== null ? "한 번 더 누르면 시작" :
+    "기계 다시 돌리기";
+}
+
+function onRestartResult(ok: boolean, reason: string | null, by: string) {
+  if (waitTimer !== null) clearTimeout(waitTimer);
+  waitTimer = null;
+  const who = by === "switch" ? "시작 스위치: " : "";
+  toast(ok ? `${who}기계를 다시 돌렸어요` : `${who}${restartReasonText(reason)}`, ok ? "ok" : "bad");
+  updateRestart();
+}
+
+if (CONTROL) {
+  document.documentElement.classList.add("control");
+  restartBtn.hidden = false;
+  restartBtn.addEventListener("click", () => {
+    if (restartBtn.disabled) return;
+    if (armedTimer === null) {
+      armedTimer = window.setTimeout(() => {
+        armedTimer = null;
+        updateRestart();
+      }, CONFIRM_MS);
+      updateRestart();
+      return;
+    }
+    disarm();
+    client.publish(CMD_TOPIC, "start");
+    waitTimer = window.setTimeout(() => {
+      waitTimer = null;
+      toast("중앙이 답하지 않아요", "bad");
+      updateRestart();
+    }, RESULT_WAIT_MS);
+    updateRestart();
+  });
+}
 
 // ---------- MQTT ----------
 
@@ -177,7 +257,7 @@ client.on("connect", () => {
   brokerOk = true;
   live.textContent = "실시간";
   live.className = "live ok";
-  client.subscribe([STATE_TOPIC, HAND_TOPIC, FALL_TOPIC]);
+  client.subscribe(CONTROL ? [STATE_TOPIC, HAND_TOPIC, FALL_TOPIC, RESULT_TOPIC] : [STATE_TOPIC, HAND_TOPIC, FALL_TOPIC]);
   checkStale();
 });
 
@@ -200,6 +280,11 @@ client.on("message", (topic, payload) => {
     if (m) renderFall(m);
     return;
   }
+  if (topic === RESULT_TOPIC) {
+    const r = parseResult(text);
+    if (r) onRestartResult(r.ok, r.reason, r.by);
+    return;
+  }
   const s = parseState(text);
   if (!s) return; // 형식이 틀린 메시지는 버림
   lastReceived = Date.now();
@@ -210,18 +295,52 @@ client.on("message", (topic, payload) => {
 // ---------- 카메라 (MJPEG, Pi A·B) ----------
 // <img> 에 MJPEG 주소를 넣으면 브라우저가 알아서 계속 받아 그린다.
 // 끊기면 error 가 나므로 잠시 뒤 주소에 시각을 붙여 다시 연다.
+// 원본, 표시 영상 주소가 둘 다 있으면 버튼으로 바꾼다 (랜선/와이파이 선택은 config.ts) (주소를 바꾸면 앞 영상 접속은 브라우저가 끊는다).
 
-function setupCam(id: string, url: string | null) {
+type CamMode = "view" | "raw";
+const MODE_LABEL: Record<CamMode, string> = { view: "표시 영상", raw: "원본" };
+
+function loadMode(id: string): CamMode | null {
+  try {
+    const m = localStorage.getItem(`cam-mode-${id}`);
+    return m === "view" || m === "raw" ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveMode(id: string, mode: CamMode) {
+  try {
+    localStorage.setItem(`cam-mode-${id}`, mode);
+  } catch {
+    // 저장이 안 되면 다음에 기본값으로 연다
+  }
+}
+
+function setupCam({ id, raw, view }: (typeof CAMS)[number]) {
   const img = $<HTMLImageElement>(id);
   const msg = $(`${id}-msg`);
   const dot = $(`${id}-dot`);
+  const modeBtn = $<HTMLButtonElement>(`${id}-mode`);
   img.classList.add("off"); // 영상이 오기 전에는 숨김 (깨진 그림 아이콘이 안 보이게)
-  if (!url) return;
+  if (!raw && !view) return;
 
-  const sep = url.includes("?") ? "&" : "?";
+  // 기본은 표시 영상. 하나만 있으면 그것만 쓰고 버튼은 숨긴다
+  let mode: CamMode = view ? (raw ? loadMode(id) ?? "view" : "view") : "raw";
+  let retry: number | undefined;
+
   const start = () => {
+    clearTimeout(retry);
+    const url = (mode === "view" ? view : raw)!;
+    const sep = url.includes("?") ? "&" : "?";
     img.src = `${url}${sep}t=${Date.now()}`;
   };
+  const showMode = () => {
+    const other: CamMode = mode === "view" ? "raw" : "view";
+    modeBtn.textContent = MODE_LABEL[mode];
+    modeBtn.setAttribute("aria-label", `지금 ${MODE_LABEL[mode]}, 누르면 ${MODE_LABEL[other]}`);
+  };
+
   msg.textContent = "카메라에 연결하고 있어요";
   img.addEventListener("load", () => {
     img.classList.remove("off");
@@ -233,12 +352,26 @@ function setupCam(id: string, url: string | null) {
     msg.hidden = false;
     dot.classList.remove("on");
     msg.textContent = "카메라가 연결되지 않았어요. 다시 시도하고 있어요";
-    setTimeout(start, CAM_RETRY_MS);
+    clearTimeout(retry);
+    retry = window.setTimeout(start, CAM_RETRY_MS);
   });
+
+  if (raw && view) {
+    modeBtn.hidden = false;
+    showMode();
+    modeBtn.addEventListener("click", (e) => {
+      e.stopPropagation(); // 카메라를 누르면 크게 보기가 되므로 막는다
+      mode = mode === "view" ? "raw" : "view";
+      saveMode(id, mode);
+      showMode();
+      msg.textContent = "카메라에 연결하고 있어요";
+      start();
+    });
+  }
   start();
 }
 
-for (const cam of CAMS) setupCam(cam.id, cam.url);
+for (const cam of CAMS) setupCam(cam);
 
 // ---------- 카메라 크게 보기 ----------
 // 같은 <img> 를 화면 가득 키운다 (새로 접속하지 않으므로 Pi 부담이 늘지 않는다)
