@@ -7,6 +7,7 @@
 | --- | --- |
 | `stillsafe-central.service` | 중앙(`python -m central.main`). 죽으면 2초 뒤 다시 켬 |
 | `stillsafe-web.service` | 모니터링 웹(`web/dist`)을 8080 포트로 제공 |
+| `stillsafe-speaker.service` | USB 스피커 음성 안내(`python -m speaker.main`). 스피커 이름 설정은 `speaker/README.md` |
 
 사용자 `linux`, 레포 위치 `/home/linux/still-safe/still-safe` 기준이다. 다르면 파일 안의 경로를 고친다.
 
@@ -16,6 +17,7 @@ cd ~/still-safe/still-safe
 sudo cp deploy/stillsafe-*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now stillsafe-central stillsafe-web
+sudo systemctl enable --now stillsafe-speaker     # SPEAKER_DEVICE 를 맞춘 뒤
 ```
 
 **자주 쓰는 명령**
