@@ -11,6 +11,7 @@ HOLD_SEC = 2       # 주의, 경고 조건 사라지고 이 시간 뒤에 내려
 PING_SEC = 0.2         # ESP32 에 PING 보내는 간격 (ESP32 워치독은 0.5초)
 PONG_TIMEOUT_SEC = 1   # 이 시간 동안 PONG 이 없으면 ESP32 응답 없음
 REOPEN_SEC = 2         # ESP32 포트가 닫혔을 때 다시 열어 보는 간격
+RESYNC_SEC = 5         # 포트가 열려 있어도 이 시간 동안 PONG 이 없으면 닫고 다시 연다 (열 때 기다리는 2초 포함)
 STATE_TOPIC = "stillsafe/central/state"   # 화면, 웹이 구독하는 중앙 상태
 STATE_SEC = 1          # 상태가 그대로여도 이 간격마다 한 번씩 발행
 CMD_TOPIC = "stillsafe/central/cmd"       # 재가동 요청 ("start"). 7인치 화면 버튼, 시험용 mosquitto_pub
@@ -124,6 +125,12 @@ while True:
     if ok != esp_ok:
         print("ESP32", "정상" if ok else "응답 없음")
         esp_ok = ok
+
+    # 포트는 열려 있는데 PONG 이 오래 안 오면 (글자가 깨져 들어오는 등) 닫는다 -> 위에서 다시 연다.
+    # 다시 열면 ESP32 가 재부팅되고 잠긴 상태로 시작하므로 안전한 쪽이다. 모터는 이미 워치독(0.5초)이 멈췄다.
+    if esp.alive and now - max(esp.last_pong, esp.last_open_try) > RESYNC_SEC:
+        print(f"ESP32 PONG {RESYNC_SEC}초 없음 -> 포트 다시 열기")
+        esp.close()
 
     # 1) 장치 정상 여부 확인
     for topic in SCHEMA:

@@ -48,13 +48,14 @@ class Esp32:
         return True
 
     def close(self):
-        if self.ser is not None:
+        # 표시를 먼저 지운다: 읽기 스레드가 닫힌 포트 오류를 보더라도 자기 포트가 아님을 알게
+        ser, self.ser = self.ser, None
+        self.alive = False
+        if ser is not None:
             try:
-                self.ser.close()
+                ser.close()
             except (serial.SerialException, OSError):
                 pass
-        self.ser = None
-        self.alive = False
 
     def send(self, line):
         """한 줄 보낸다. 실패하면 False (연결을 닫고, 메인 루프가 다시 연다)."""
@@ -75,8 +76,10 @@ class Esp32:
             try:
                 raw = ser.readline()
             except (serial.SerialException, OSError) as e:
-                print("ESP32 읽기 실패:", e)
-                self.close()
+                # 메인 루프가 닫고 새로 연 뒤라면 옛 포트의 오류이므로 새 포트는 건드리지 않는다
+                if ser is self.ser:
+                    print("ESP32 읽기 실패:", e)
+                    self.close()
                 return
             if not raw:
                 continue                          # timeout: 아직 온 줄 없음
