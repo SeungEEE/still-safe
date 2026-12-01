@@ -21,7 +21,7 @@ Arduino IDE에서는 `esp32_controller` 폴더를 열면 된다 (스케치 파�
 | ESP32 → Pi C | `MOTOR:0/1`, `LATCH:0/1` | 바뀔 때 + 0.5초마다 |
 | ESP32 → Pi C | `SWITCH:A:0/1`, `SWITCH:B:0/1` | 스위치 상태가 바뀔 때 (1 = 올림) |
 | ESP32 → Pi C | `SWITCH:START` | 두 스위치를 내렸다가 0.5초 안에 함께 올림 |
-| ESP32 → Pi C | `BACKUP:HAND:0/1`, `BACKUP:FALL:0/1` | 백업선 상태가 바뀔 때 (1 = 위험) |
+| ESP32 → Pi C | `BACKUP:HAND:0/1`, `BACKUP:FALL:0/1` | 백업선 상태가 바뀔 때 (1 = 위험). `USE_BACKUP = false`(지금)면 안 나옴 |
 | ESP32 → Pi C | `ERR:<이유>` | `danger`, `heartbeat_lost`, `backup_hand`, `backup_fall`, `start_blocked`, `still_danger`, `switch_off`, `switch_released`, `switch_not_together`, `bad_level`, `unknown_command`, `line_too_long` |
 
 ## 핀 (실제 배선 기준)

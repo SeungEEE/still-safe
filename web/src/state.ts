@@ -111,6 +111,12 @@ const RESTART_REASON_TEXT: Record<string, string> = {
   level_3: "위험 단계라 시작할 수 없어요",
   esp32_not_level_0: "기계에 안전 단계를 알리는 중이에요. 잠시 뒤 다시 눌러 주세요",
   send_failed: "기계 제어(ESP32)에 보내지 못했어요",
+  // 중앙은 보냈지만 ESP32 가 거부했거나 확인해 주지 않음
+  esp32_still_danger: "기계 제어(ESP32)가 아직 위험으로 알고 있어 잠금을 풀지 않았어요",
+  esp32_heartbeat_lost: "기계 제어(ESP32)와 연결이 잠깐 끊겼어요. 다시 눌러 주세요",
+  esp32_start_blocked: "기계가 잠겨 있어 시작하지 못했어요",
+  esp32_switch_off: "시작 스위치가 올라가 있지 않아요",
+  esp32_no_confirm: "기계 제어(ESP32)가 시작을 확인해 주지 않았어요",
 };
 
 export function restartReasonText(reason: string | null): string {

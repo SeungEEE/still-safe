@@ -15,6 +15,8 @@ import serial
 
 BAUD = 115200
 RESET_WAIT_SEC = 2   # 포트를 열면 ESP32 가 재부팅되므로 기다린다
+# 재가동(UNLOCK, START)을 ESP32 가 거부할 때 보내는 이유 (펌웨어 unlock(), startMotor())
+RESTART_ERRS = {"still_danger", "heartbeat_lost", "start_blocked", "switch_off"}
 
 
 class Esp32:
@@ -29,6 +31,8 @@ class Esp32:
         self.latched = None
         self.last_pong = 0
         self.start_requested = False   # 시작 스위치(SWITCH:START)가 눌림. 메인 루프가 처리하고 False 로 되돌림
+        self.motor_on_at = 0           # 마지막으로 MOTOR:1 을 받은 시각 (재가동 성공 확인용)
+        self.restart_err = None        # expect_restart() 뒤 처음 받은 재가동 거부 이유 (RESTART_ERRS)
 
     def open(self):
         """포트를 연다. 성공하면 True."""
@@ -56,6 +60,10 @@ class Esp32:
                 ser.close()
             except (serial.SerialException, OSError):
                 pass
+
+    def expect_restart(self):
+        """UNLOCK, START 를 보내기 직전에 부른다. 이후 처음 오는 거부 이유를 restart_err 에 남긴다."""
+        self.restart_err = None
 
     def send(self, line):
         """한 줄 보낸다. 실패하면 False (연결을 닫고, 메인 루프가 다시 연다)."""
@@ -92,6 +100,8 @@ class Esp32:
             self.last_pong = time.time()
         elif line.startswith("MOTOR:"):
             motor = line[6:] == "1"
+            if motor:
+                self.motor_on_at = time.time()
             if motor != self.motor:
                 print("ESP32 모터:", "동작" if motor else "정지")
             self.motor = motor
@@ -104,5 +114,8 @@ class Esp32:
             print("ESP32: 시작 스위치")
             self.start_requested = True
         else:
-            # ERR:..., SWITCH:A/B, BACKUP:... 은 출력만
+            # ERR:..., SWITCH:A/B, BACKUP:... 은 출력만. 재가동 거부 이유는 첫 번째 것을 남긴다
+            # (UNLOCK 이 거부되면 still_danger 다음에 start_blocked 가 오므로 앞의 것이 진짜 이유)
             print("ESP32:", line)
+            if line.startswith("ERR:") and line[4:] in RESTART_ERRS and self.restart_err is None:
+                self.restart_err = line[4:]
