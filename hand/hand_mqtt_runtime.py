@@ -3,7 +3,7 @@ import threading
 import time
 
 import paho.mqtt.client as mqtt
-
+from common.messages import SCHEMA, check
 
 class HandMQTT:
     HOST = "192.168.10.10"
@@ -116,6 +116,14 @@ class HandMQTT:
 
                 payload = dict(data)
                 payload["seq"] = self.seq
+
+                why = check(payload, SCHEMA[self.DATA_TOPIC])
+                if why is not None:
+                    print(
+                        f"[MQTT] 메시지 형식 오류 — 전송 안 함: {why}",
+                        flush=True,
+                    )
+                    continue
                 # 과거 판정이 재연결 후 쌓여 전송되지 않도록 QoS 0 사용.
                 info = self.client.publish(
                     self.DATA_TOPIC,
