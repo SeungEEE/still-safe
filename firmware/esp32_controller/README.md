@@ -32,8 +32,8 @@ Arduino IDE에서는 `esp32_controller` 폴더를 열면 된다 (스케치 파�
 | GPIO 4 / 17 / 16 | LED 초록 / 노랑 / 빨강 | |
 | GPIO 18 | 부저 | 능동 부저 (HIGH = 소리) |
 | GPIO 32 / 33 | 시작 스위치 A / B → GND | 내부 풀업, LOW = 올림 |
-| GPIO 25 | ← Pi A GPIO27 (백업, 손 안쪽) | 내부 풀다운, LOW = 위험 |
-| GPIO 26 | ← Pi B GPIO17 (백업, 쓰러짐) | 내부 풀다운, LOW = 위험 |
+| GPIO 25 | ← Pi A GPIO27 (백업, 손 안쪽) | 내부 풀다운, LOW = 위험. **지금 배선 없음** |
+| GPIO 26 | ← Pi B GPIO17 (백업, 쓰러짐) | 내부 풀다운, LOW = 위험. **지금 배선 없음** |
 
 통신 약속 6-1장 표와 모터·LED 핀 번호가 다르다. 이 표가 실제 배선이면 통신 약속을 고친다.
 
@@ -63,7 +63,7 @@ Arduino IDE에서는 `esp32_controller` 폴더를 열면 된다 (스케치 파�
 | 이름 | 기본 | 뜻 |
 | --- | --- | --- |
 | `SWITCH_COUNT` | `0` | 시작 스위치 개수. `2` = A·B (B안), `1` = A 하나, `0` = 스위치 없음 (지금 시험용: `START` 명령만으로 시작, `SWITCH:START`는 안 나감) |
-| `USE_BACKUP` | `true` | Pi A·B 없이 책상에서 시험할 때만 `false`. 백업선이 비어 있으면 풀다운 때문에 늘 위험으로 읽혀서 잠금이 안 풀린다. **실제 운전에서는 반드시 `true`** |
+| `USE_BACKUP` | `false` | 백업선(GPIO25, 26)을 꽂았을 때만 `true`. **지금은 Pi A·B 모두 백업선이 없어서 `false`** (랜선 MQTT만 씀). 선이 비어 있는데 `true`면 풀다운 때문에 늘 위험으로 읽혀서 잠금이 안 풀린다 (`ERR:still_danger`) |
 
 ## 손 시험 순서 (`test_pi.py`)
 1. `LEVEL:0` → 초록. `LEVEL:1` → 노랑 + 삑 1번. `LEVEL:2` → 노랑 깜빡 + 반복 삑.
@@ -73,7 +73,7 @@ Arduino IDE에서는 `esp32_controller` 폴더를 열면 된다 (스케치 파�
 5. 다시 2~3 → `p`로 PING 끄기 → 0.5초 뒤 `ERR:heartbeat_lost`, 정지 + 잠금
 6. (스위치가 있을 때만) 다시 2~3 → 스위치 하나 내림 → `ERR:switch_released`, 정지 (잠금 없음)
 
-Pi A·B 백업선을 아직 안 꽂았으면 `USE_BACKUP = false`로 올려야 2번 `UNLOCK`이 된다 (아니면 `ERR:still_danger`).
+백업선을 꽂고 `USE_BACKUP = true`로 올렸다면, Pi A·B가 안전일 때 그 핀을 HIGH로 내고 있어야 2번 `UNLOCK`이 된다 (아니면 `ERR:still_danger`).
 
 ## 컴파일
 ```

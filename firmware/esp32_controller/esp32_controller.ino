@@ -30,7 +30,7 @@ const int BACKUP_FALL = 26;   // <- Pi B GPIO17 (내부 풀다운, LOW = 위험)
 // ---- 설정 ----
 // 시작 스위치 개수: 2 = A·B 둘 다 (B안), 1 = A 하나, 0 = 스위치 없음 (시험용: START 명령만으로 시작)
 const int SWITCH_COUNT = 0;
-const bool USE_BACKUP   = true;   // Pi A·B 없이 책상에서 시험할 때만 false. 실제 운전에서는 반드시 true
+const bool USE_BACKUP   = false;  // 백업선(GPIO25, 26)을 꽂았을 때만 true. 지금은 Pi A·B 모두 백업선 없음 (비어 있으면 풀다운 때문에 늘 위험으로 읽혀 잠금이 안 풀림)
 
 const int SPEED = 255;                     // 모터 속도 0~255
 const unsigned long WATCHDOG_MS = 500;     // PING 이 이 시간 넘게 없으면 정지 + 잠금
