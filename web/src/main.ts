@@ -295,18 +295,52 @@ client.on("message", (topic, payload) => {
 // ---------- 카메라 (MJPEG, Pi A·B) ----------
 // <img> 에 MJPEG 주소를 넣으면 브라우저가 알아서 계속 받아 그린다.
 // 끊기면 error 가 나므로 잠시 뒤 주소에 시각을 붙여 다시 연다.
+// 원본, 표시 영상 주소가 둘 다 있으면 버튼으로 바꾼다 (랜선/와이파이 선택은 config.ts) (주소를 바꾸면 앞 영상 접속은 브라우저가 끊는다).
 
-function setupCam(id: string, url: string | null) {
+type CamMode = "view" | "raw";
+const MODE_LABEL: Record<CamMode, string> = { view: "표시 영상", raw: "원본" };
+
+function loadMode(id: string): CamMode | null {
+  try {
+    const m = localStorage.getItem(`cam-mode-${id}`);
+    return m === "view" || m === "raw" ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveMode(id: string, mode: CamMode) {
+  try {
+    localStorage.setItem(`cam-mode-${id}`, mode);
+  } catch {
+    // 저장이 안 되면 다음에 기본값으로 연다
+  }
+}
+
+function setupCam({ id, raw, view }: (typeof CAMS)[number]) {
   const img = $<HTMLImageElement>(id);
   const msg = $(`${id}-msg`);
   const dot = $(`${id}-dot`);
+  const modeBtn = $<HTMLButtonElement>(`${id}-mode`);
   img.classList.add("off"); // 영상이 오기 전에는 숨김 (깨진 그림 아이콘이 안 보이게)
-  if (!url) return;
+  if (!raw && !view) return;
 
-  const sep = url.includes("?") ? "&" : "?";
+  // 기본은 표시 영상. 하나만 있으면 그것만 쓰고 버튼은 숨긴다
+  let mode: CamMode = view ? (raw ? loadMode(id) ?? "view" : "view") : "raw";
+  let retry: number | undefined;
+
   const start = () => {
+    clearTimeout(retry);
+    const url = (mode === "view" ? view : raw)!;
+    const sep = url.includes("?") ? "&" : "?";
     img.src = `${url}${sep}t=${Date.now()}`;
   };
+  const showMode = () => {
+    const other: CamMode = mode === "view" ? "raw" : "view";
+    modeBtn.textContent = MODE_LABEL[mode];
+    modeBtn.setAttribute("aria-label", `지금 ${MODE_LABEL[mode]}, 누르면 ${MODE_LABEL[other]}`);
+  };
+
   msg.textContent = "카메라에 연결하고 있어요";
   img.addEventListener("load", () => {
     img.classList.remove("off");
@@ -318,12 +352,26 @@ function setupCam(id: string, url: string | null) {
     msg.hidden = false;
     dot.classList.remove("on");
     msg.textContent = "카메라가 연결되지 않았어요. 다시 시도하고 있어요";
-    setTimeout(start, CAM_RETRY_MS);
+    clearTimeout(retry);
+    retry = window.setTimeout(start, CAM_RETRY_MS);
   });
+
+  if (raw && view) {
+    modeBtn.hidden = false;
+    showMode();
+    modeBtn.addEventListener("click", (e) => {
+      e.stopPropagation(); // 카메라를 누르면 크게 보기가 되므로 막는다
+      mode = mode === "view" ? "raw" : "view";
+      saveMode(id, mode);
+      showMode();
+      msg.textContent = "카메라에 연결하고 있어요";
+      start();
+    });
+  }
   start();
 }
 
-for (const cam of CAMS) setupCam(cam.id, cam.url);
+for (const cam of CAMS) setupCam(cam);
 
 // ---------- 카메라 크게 보기 ----------
 // 같은 <img> 를 화면 가득 키운다 (새로 접속하지 않으므로 Pi 부담이 늘지 않는다)
