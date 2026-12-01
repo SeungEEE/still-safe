@@ -243,7 +243,11 @@ try:
     )
     print("원본 영상: http://<Pi-A-IP>:8000/", flush=True)
     print("관제 영상: http://<Pi-A-IP>:8001/", flush=True)
-
+    
+    perf_start = time.perf_counter()
+    perf_post = []
+    perf_draw = []
+    
     previous = None
     last_print = 0.0
     last_missing_print = 0.0
@@ -262,7 +266,8 @@ try:
             print("출력 크기:", [np.asarray(o).shape for o in outputs],
                   flush=True)
             first_output = False
-
+        
+        post_start = time.perf_counter()
         boxes, scores, classes, coeffs, proto = outputs
         keep = np.flatnonzero(
             (scores >= CONF)
@@ -302,15 +307,36 @@ try:
             zone = "visible"
         else:
             zone = "none"
-
+            
+        post_end = time.perf_counter()
         sender.update(
             zone, len(keep), danger_pixels, warning_pixels
         )
+        draw_start = time.perf_counter()
+
         view = draw_preview(
             frame, union_mask, boxes, keep, scores, zone,
             danger_pixels, warning_pixels,
         )
         camera_worker.set_view(view)
+
+        draw_end = time.perf_counter()
+
+        perf_post.append((post_end - post_start) * 1000)
+        perf_draw.append((draw_end - draw_start) * 1000)
+        elapsed = draw_end - perf_start
+
+        if elapsed >= 5:
+            print(
+                f"[PERF] 판정FPS={len(perf_post) / elapsed:.2f} | "
+                f"후처리·판정 평균={np.mean(perf_post):.2f}ms "
+                f"P95={np.percentile(perf_post, 95):.2f}ms | "
+                f"관제화면 생성 평균={np.mean(perf_draw):.2f}ms",
+                flush=True,
+            )
+            perf_post.clear()
+            perf_draw.clear()
+            perf_start = time.perf_counter()
 
         processed += 1
         now = time.monotonic()

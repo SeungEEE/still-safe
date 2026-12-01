@@ -1,0 +1,349 @@
+import time
+from hand.hand_mqtt_runtime import HandMQTT
+import cv2
+import numpy as np
+from picamera2 import Picamera2
+from picamera2.devices import IMX500
+
+
+import threading
+from common.mjpeg import start_mjpeg_server
+
+
+class CameraWorker:
+    def __init__(self, camera, device):
+        self.camera = camera
+        self.device = device
+        self.condition = threading.Condition()
+        self.stop_event = threading.Event()
+        self.latest_frame = None
+        self.view_frame = None
+        self.packet = None
+        self.version = 0
+        self.consumed = 0
+        self.error = None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def run(self):
+        try:
+            while not self.stop_event.is_set():
+                request = self.camera.capture_request()
+                try:
+                    # 추론 출력이 없어도 영상은 계속 갱신한다.
+                    frame = request.make_array("main").copy()
+                    outputs = self.device.get_outputs(request.get_metadata())
+                    if outputs is not None:
+                        outputs = [
+                            np.array(output, copy=True) for output in outputs
+                        ]
+                finally:
+                    request.release()
+
+                with self.condition:
+                    self.latest_frame = frame
+                    if outputs is not None:
+                        # 밀린 결과를 쌓지 않고 최신 결과만 보관한다.
+                        self.packet = (outputs, frame)
+                        self.version += 1
+                    self.condition.notify_all()
+        except Exception as error:
+            with self.condition:
+                self.error = error
+                self.condition.notify_all()
+
+    def get_frame(self):
+        with self.condition:
+            return self.latest_frame
+
+    def get_view(self):
+        with self.condition:
+            return (
+                self.view_frame
+                if self.view_frame is not None
+                else self.latest_frame
+            )
+
+    def set_view(self, frame):
+        with self.condition:
+            self.view_frame = frame
+
+    def next_result(self):
+        with self.condition:
+            self.condition.wait_for(
+                lambda: self.version != self.consumed
+                or self.error is not None
+                or self.stop_event.is_set(),
+                timeout=1,
+            )
+            if self.error is not None:
+                raise RuntimeError("카메라 수신 실패") from self.error
+            if self.version == self.consumed:
+                return None
+            self.consumed = self.version
+            return self.packet
+
+    def close(self):
+        self.stop_event.set()
+        with self.condition:
+            self.condition.notify_all()
+        self.thread.join(timeout=2)
+
+def draw_preview(frame, mask, boxes, keep, scores, zone,
+                 danger_pixels, warning_pixels):
+    """관제 화면: 슬림 상태 배너 + 구역 경계 + 손 마스크/위치."""
+    vis = frame.copy()
+    height, width = vis.shape[:2]
+
+    # 1. 상태별 배너: Pi B와 동일한 색상
+    if zone == "inner":
+        status = "DANGER"
+        banner_bg = (30, 30, 220)
+        hand_color = (30, 30, 230)
+    elif zone == "middle":
+        status = "WARNING"
+        banner_bg = (0, 140, 255)
+        hand_color = (0, 165, 255)
+    else:
+        status = "SAFE"
+        banner_bg = (40, 150, 40)
+        hand_color = (60, 210, 60)
+
+    banner_text = f"{status} | Hands: {len(keep)}"
+
+    # 2. 손 영역: 연한 마스크 + 얇은 외곽선
+    vis[mask] = (
+        vis[mask] * 0.75
+        + np.array(hand_color, dtype=np.float32) * 0.25
+    ).astype(np.uint8)
+
+    contours, _ = cv2.findContours(
+        mask.astype(np.uint8),
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE,
+    )
+    cv2.drawContours(vis, contours, -1, hand_color, 1)
+
+    # 3. 경고·위험 구역: 기존 판정 좌표 그대로 표시
+    for rect, color in (
+        (WARNING, (0, 140, 255)),
+        (DANGER, (30, 30, 220)),
+    ):
+        x1, y1, x2, y2 = rect
+        cv2.rectangle(
+            vis,
+            (x1, y1),
+            (x2 - 1, y2 - 1),
+            color,
+            1,
+        )
+
+    # 4. 손 위치: 바운딩 박스만 표시
+    for i in keep:
+        x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
+        p1 = (
+            int(np.clip(round(x1 * width / SIZE), 0, width - 1)),
+            int(np.clip(round(y1 * height / SIZE), 0, height - 1)),
+        )
+        p2 = (
+            int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
+            int(np.clip(round(y2 * height / SIZE), 0, height - 1)),
+        )
+        cv2.rectangle(vis, p1, p2, hand_color, 2)
+
+    # 5. 좌측 상단 슬림 배너: Pi B와 동일한 설정
+    # 마지막에 그려 구역 경계선이 글자를 가리지 않게 한다.
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.65
+    thickness = 2
+    (tw, th), _ = cv2.getTextSize(
+        banner_text, font, font_scale, thickness
+    )
+    pad_x, pad_y = 12, 8
+    box_w, box_h = tw + pad_x * 2, th + pad_y * 2
+
+    overlay = vis.copy()
+    cv2.rectangle(
+        overlay,
+        (10, 10),
+        (10 + box_w, 10 + box_h),
+        banner_bg,
+        -1,
+    )
+    cv2.addWeighted(overlay, 0.80, vis, 0.20, 0, vis)
+    cv2.putText(
+        vis,
+        banner_text,
+        (10 + pad_x, 10 + pad_y + th),
+        font,
+        font_scale,
+        (255, 255, 255),
+        thickness,
+        cv2.LINE_AA,
+    )
+
+    return vis
+
+MODEL = "/home/linux/stillsafe/models/v4_320/packaged/network.rpk"
+SIZE = 320
+CONF = 0.5
+WARNING = (107, 0, 533, 120)
+DANGER = (213, 0, 427, 60)
+
+LABELS = {
+    "none": "손 미검출",
+    "visible": "구역 밖",
+    "middle": "경고",
+    "inner": "위험",
+}
+
+imx500 = IMX500(MODEL)
+picam2 = Picamera2(imx500.camera_num)
+yy, xx = np.ogrid[:SIZE, :SIZE]
+
+
+def overlap_pixels(mask, rect):
+    x1, y1, x2, y2 = rect
+    return int(np.count_nonzero(mask[y1:y2, x1:x2]))
+
+
+sender = None
+camera_worker = None
+raw_server = None   # [추가] 8000번 원본 서버용 변수
+web_server = None
+
+try:
+    sender = HandMQTT()
+    config = picam2.create_preview_configuration(
+        main={"size": (640, 480), "format": "RGB888"},
+        controls={"FrameRate": 30},
+        buffer_count=4,
+    )
+    picam2.configure(config)
+    full_sensor = (0, 0, 4056, 3040)
+    imx500.set_inference_roi_abs(full_sensor)
+    picam2.set_controls({"ScalerCrop": full_sensor})
+
+    imx500.show_network_fw_progress_bar()
+    picam2.start()
+    print("준비 중 — 3초 후 시작합니다.", flush=True)
+    time.sleep(3)
+    camera_worker = CameraWorker(picam2, imx500)
+    camera_worker.start()
+
+    # [추가] 8000번: 원본 영상 송출
+    raw_server = start_mjpeg_server(
+        camera_worker.get_frame, port=8000, fps=30
+    )
+    # [수정] 8001번: 마스킹 관제 영상 송출
+    web_server = start_mjpeg_server(
+        camera_worker.get_view, port=8001, fps=30
+    )
+    print("원본 영상: http://<Pi-A-IP>:8000/", flush=True)
+    print("관제 영상: http://<Pi-A-IP>:8001/", flush=True)
+
+    previous = None
+    last_print = 0.0
+    last_missing_print = 0.0
+    first_output = True
+    processed = 0
+
+    print("MQTT 연속 판정을 시작합니다. 중단: Ctrl+C", flush=True)
+
+    while True:
+        packet = camera_worker.next_result()
+        if packet is None:
+            continue
+        outputs, frame = packet
+
+        if first_output:
+            print("출력 크기:", [np.asarray(o).shape for o in outputs],
+                  flush=True)
+            first_output = False
+
+        boxes, scores, classes, coeffs, proto = outputs
+        keep = np.flatnonzero(
+            (scores >= CONF)
+            & (classes == 0)
+            & np.isfinite(boxes).all(axis=1)
+        )
+
+        height, width = frame.shape[:2]
+        union_mask = np.zeros((height, width), dtype=bool)
+        proto_flat = proto.reshape(proto.shape[0], -1)
+
+        for i in keep:
+            logits = coeffs[i] @ proto_flat
+            logits = logits.reshape(proto.shape[1:])
+            logits = cv2.resize(logits, (SIZE, SIZE))
+
+            x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
+            mask = (
+                (logits > 0)
+                & (xx >= x1) & (xx < x2)
+                & (yy >= y1) & (yy < y2)
+            )
+            mask = cv2.resize(
+                mask.astype(np.uint8), (width, height),
+                interpolation=cv2.INTER_NEAREST,
+            )
+            union_mask |= mask.astype(bool)
+
+        danger_pixels = overlap_pixels(union_mask, DANGER)
+        warning_pixels = overlap_pixels(union_mask, WARNING)
+
+        if danger_pixels > 0:
+            zone = "inner"
+        elif warning_pixels > 0:
+            zone = "middle"
+        elif union_mask.any():
+            zone = "visible"
+        else:
+            zone = "none"
+
+        sender.update(
+            zone, len(keep), danger_pixels, warning_pixels
+        )
+        view = draw_preview(
+            frame, union_mask, boxes, keep, scores, zone,
+            danger_pixels, warning_pixels,
+        )
+        camera_worker.set_view(view)
+
+        processed += 1
+        now = time.monotonic()
+        if zone != previous or now - last_print >= 1:
+            print(
+                f"판정={LABELS[zone]} ({zone}) | "
+                f"손 후보={len(keep)} | "
+                f"위험 픽셀={danger_pixels} | "
+                f"경고 픽셀={warning_pixels}",
+                flush=True,
+            )
+            previous = zone
+            last_print = now
+
+except KeyboardInterrupt:
+    print("\n사용자가 중단했습니다.", flush=True)
+finally:
+    try:
+        try:
+            if raw_server is not None:
+                raw_server.shutdown()
+                raw_server.server_close()
+            if web_server is not None:
+                web_server.shutdown()
+                web_server.server_close()
+        finally:
+            try:
+                if camera_worker is not None:
+                    camera_worker.close()
+            finally:
+                picam2.close()
+    finally:
+        if sender is not None:
+            sender.close()
+
+print("연속 판정 종료", flush=True)
