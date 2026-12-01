@@ -89,45 +89,98 @@ class CameraWorker:
 
 def draw_preview(frame, mask, boxes, keep, scores, zone,
                  danger_pixels, warning_pixels):
-    result = frame.copy()
-    height, width = result.shape[:2]
+    """관제 화면: 슬림 상태 배너 + 구역 경계 + 손 마스크/위치."""
+    vis = frame.copy()
+    height, width = vis.shape[:2]
 
-    result[mask] = (
-        result[mask] * 0.55 + np.array([0, 255, 0]) * 0.45
+    # 1. 상태별 배너: Pi B와 동일한 색상
+    if zone == "inner":
+        status = "DANGER"
+        banner_bg = (30, 30, 220)
+        hand_color = (30, 30, 230)
+    elif zone == "middle":
+        status = "WARNING"
+        banner_bg = (0, 140, 255)
+        hand_color = (0, 165, 255)
+    else:
+        status = "SAFE"
+        banner_bg = (40, 150, 40)
+        hand_color = (60, 210, 60)
+
+    banner_text = f"{status} | Hands: {len(keep)}"
+
+    # 2. 손 영역: 연한 마스크 + 얇은 외곽선
+    vis[mask] = (
+        vis[mask] * 0.75
+        + np.array(hand_color, dtype=np.float32) * 0.25
     ).astype(np.uint8)
 
-    for i in keep:
-        x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
-        p1 = (int(x1 * width / SIZE), int(y1 * height / SIZE))
-        p2 = (int(x2 * width / SIZE), int(y2 * height / SIZE))
-        cv2.rectangle(result, p1, p2, (0, 255, 0), 1)
-        cv2.putText(
-            result, f"hand {scores[i]:.2f}",
-            (p1[0], max(15, p1[1] - 5)),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1,
-        )
+    contours, _ = cv2.findContours(
+        mask.astype(np.uint8),
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE,
+    )
+    cv2.drawContours(vis, contours, -1, hand_color, 1)
 
+    # 3. 경고·위험 구역: 기존 판정 좌표 그대로 표시
     for rect, color in (
-        (WARNING, (0, 255, 255)),
-        (DANGER, (0, 0, 255)),
+        (WARNING, (0, 140, 255)),
+        (DANGER, (30, 30, 220)),
     ):
         x1, y1, x2, y2 = rect
-        cv2.rectangle(result, (x1, y1), (x2 - 1, y2 - 1), color, 2)
+        cv2.rectangle(
+            vis,
+            (x1, y1),
+            (x2 - 1, y2 - 1),
+            color,
+            1,
+        )
 
-    # OpenCV 기본 글꼴은 한글을 지원하지 않아 영상 안에는 영문 표기
-    cv2.rectangle(result, (0, height - 58), (width, height), (0, 0, 0), -1)
-    cv2.putText(
-        result, f"zone: {zone} | candidates: {len(keep)}",
-        (10, height - 34),
-        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1,
+    # 4. 손 위치: 바운딩 박스만 표시
+    for i in keep:
+        x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
+        p1 = (
+            int(np.clip(round(x1 * width / SIZE), 0, width - 1)),
+            int(np.clip(round(y1 * height / SIZE), 0, height - 1)),
+        )
+        p2 = (
+            int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
+            int(np.clip(round(y2 * height / SIZE), 0, height - 1)),
+        )
+        cv2.rectangle(vis, p1, p2, hand_color, 2)
+
+    # 5. 좌측 상단 슬림 배너: Pi B와 동일한 설정
+    # 마지막에 그려 구역 경계선이 글자를 가리지 않게 한다.
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.65
+    thickness = 2
+    (tw, th), _ = cv2.getTextSize(
+        banner_text, font, font_scale, thickness
     )
+    pad_x, pad_y = 12, 8
+    box_w, box_h = tw + pad_x * 2, th + pad_y * 2
+
+    overlay = vis.copy()
+    cv2.rectangle(
+        overlay,
+        (10, 10),
+        (10 + box_w, 10 + box_h),
+        banner_bg,
+        -1,
+    )
+    cv2.addWeighted(overlay, 0.80, vis, 0.20, 0, vis)
     cv2.putText(
-        result, f"danger pixels: {danger_pixels} | warning: {warning_pixels}",
-        (10, height - 12),
-        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1,
+        vis,
+        banner_text,
+        (10 + pad_x, 10 + pad_y + th),
+        font,
+        font_scale,
+        (255, 255, 255),
+        thickness,
+        cv2.LINE_AA,
     )
 
-    return result
+    return vis
 
 MODEL = "/home/linux/stillsafe/models/v4_320/packaged/network.rpk"
 SIZE = 320
