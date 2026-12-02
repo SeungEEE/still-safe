@@ -1,15 +1,14 @@
 import mqtt from "mqtt";
 import "./style.css";
 import {
-  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, MQTT_URL, RESULT_TOPIC,
+  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_TOPIC, MQTT_URL, RESULT_TOPIC,
   RESULT_WAIT_MS, SCREEN_AUTO_QUERY, STALE_MS, STATE_TOPIC, VIEW,
 } from "./config";
 import {
-  type CentralState, type FallMsg, type HandMsg, type Level,
-  LEVEL_NAME, LEVEL_TITLE, ZONE_TEXT, parseFall, parseHand, parseResult, parseState, reasonText, restartReasonText,
+  type CentralState, type FallMsg, type HandMsg,
+  LEVEL_TITLE, ZONE_TEXT, parseFall, parseHand, parseLog, parseResult, parseState, reasonText, restartReasonText,
 } from "./state";
-
-const MAX_LOG = 20;
+import { initLogView, onLogSnapshot } from "./logview";
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -56,29 +55,11 @@ function setDevice(id: string, ok: boolean | null, sub?: string) {
   if (sub !== undefined) row.querySelector("small")!.textContent = sub;
 }
 
-// ---------- 기록 표 ----------
+// ---------- 기록 (web/src/logview.ts) ----------
 
-function addLog(level: Level, reason: string) {
-  const body = $("log-body");
-  body.querySelector(".empty")?.remove();
-  const tr = document.createElement("tr");
-  const tTime = document.createElement("td");
-  tTime.textContent = timeText(new Date());
-  const tLevel = document.createElement("td");
-  const lv = document.createElement("span");
-  lv.className = `lv l${level}`;
-  lv.textContent = LEVEL_NAME[level];
-  tLevel.append(lv);
-  const tWhat = document.createElement("td");
-  tWhat.textContent = reasonText(reason);
-  tr.append(tTime, tLevel, tWhat);
-  body.prepend(tr);
-  while (body.children.length > MAX_LOG) body.lastElementChild?.remove();
-}
+initLogView();
 
 // ---------- 중앙 상태 ----------
-
-let lastKey: string | null = null;
 
 function renderState(s: CentralState) {
   const level = s.level;
@@ -104,12 +85,6 @@ function renderState(s: CentralState) {
   setDevice("dev-hand", s.devices.hand);
   setDevice("dev-fall", s.devices.fall);
   setDevice("dev-esp32", s.devices.esp32);
-
-  const key = `${level}:${s.reason}`;
-  if (key !== lastKey) {
-    addLog(level, s.reason);
-    lastKey = key;
-  }
 
   lastState = s;
   updateRestart();
@@ -257,7 +232,8 @@ client.on("connect", () => {
   brokerOk = true;
   live.textContent = "실시간";
   live.className = "live ok";
-  client.subscribe(CONTROL ? [STATE_TOPIC, HAND_TOPIC, FALL_TOPIC, RESULT_TOPIC] : [STATE_TOPIC, HAND_TOPIC, FALL_TOPIC]);
+  const topics = [STATE_TOPIC, HAND_TOPIC, FALL_TOPIC, LOG_TOPIC];
+  client.subscribe(CONTROL ? [...topics, RESULT_TOPIC] : topics);
   checkStale();
 });
 
@@ -283,6 +259,11 @@ client.on("message", (topic, payload) => {
   if (topic === RESULT_TOPIC) {
     const r = parseResult(text);
     if (r) onRestartResult(r.ok, r.reason, r.by);
+    return;
+  }
+  if (topic === LOG_TOPIC) {
+    const l = parseLog(text);
+    if (l) onLogSnapshot(l);
     return;
   }
   const s = parseState(text);

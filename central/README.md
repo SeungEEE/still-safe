@@ -38,9 +38,10 @@ python -m central.main
 ## 파일
 | 파일 | 하는 일 |
 | --- | --- |
-| `main.py` | MQTT 수신, 형식 검사, 장치 끊김 감지, 단계 판단, ESP32에 `PING`·`LEVEL` 전송, 재가동 |
-| `rules.py` | 위험 단계 판단 `decide_level`, 재가동 조건 `restart_block` + 시험 27개 |
+| `main.py` | MQTT 수신, 형식 검사, 장치 끊김 감지, 단계 판단, ESP32에 `PING`·`LEVEL` 전송, 재가동, 기록 |
+| `rules.py` | 위험 단계 판단 `decide_level`, 겹친 이유 `active_reasons`, 재가동 조건 `restart_block` + 시험 50개 |
 | `esp32.py` | ESP32 시리얼 연결 `Esp32` (열기, 한 줄 보내기, 받는 스레드, 끊김 처리) |
+| `eventlog.py` | 사건 기록 `EventLog` (날짜별 CSV, 최근 기록과 오늘 요약) |
 | `../tools/fake_esp32.py` | 시험용 가짜 ESP32 (TCP `127.0.0.1:7000`) |
 | `../common/messages.py` | 메시지 형식 표 `SCHEMA`, 검사 함수 `check` + 시험 (Pi A·B도 같이 씀) |
 
@@ -105,6 +106,38 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
   ```
   `by`: `mqtt`(화면 버튼, mosquitto_pub) / `switch`(ESP32 시작 스위치). 보내기 실패는 `reason`이 `send_failed`.
 
+## 기록 (7단계)
+중앙은 사건을 **날짜별 CSV 파일**로 남기고, 최근 기록과 오늘 요약을 화면에 보낸다 (`eventlog.py`).
+
+**파일:** 레포 맨 위 `logs/2026-12-02.csv` (`LOG_DIR`로 바꿈, git에는 안 올라감). 엑셀로 바로 열린다 (UTF-8 BOM). 30일 지난 파일은 중앙이 켤 때 지운다.
+
+| 열 | 뜻 |
+| --- | --- |
+| `time` | Pi C 시각 (`2026-12-02 14:03:11`) |
+| `kind` | `start` 중앙 켜짐, `level` 단계 변화, `device` 장치 끊김·복구, `restart` 재가동 결과, `machine` 모터·잠금 변화, `esp32` ESP32 오류 |
+| `level` | 그때 단계 (장치 기록은 비움) |
+| `code` | `level`: 이유(`hand_inner` …), `device`: `hand_lost`/`hand_ok` …, `restart`: `ok` 또는 거부 이유, `machine`: `motor_on`/`motor_off`/`latched`/`unlatched`, `esp32`: `ERR:` 뒤의 이유 |
+| `detail` | `level`: **겹친 이유 전부** (예: `hand_inner,fall,hand_middle`), `restart`: 누가 (`mqtt`/`switch`) |
+
+- 켜자마자의 첫 판단은 `start`로 남기고 위험 횟수로 세지 않는다. 켜자마자 "장치 아직 안 옴"도 끊김으로 남기지 않는다.
+- 같은 ESP32 오류는 10초(`ERR_LOG_SEC`) 안에 한 번만 남긴다 (잡음으로 쏟아질 때).
+- 파일을 못 써도(SD 카드 문제 등) 출력만 하고 중앙은 계속 돈다.
+
+**화면으로:** 기록이 생길 때마다 `stillsafe/central/log`(retain)로 최근 50개와 오늘 요약을 보낸다. 중앙이 다시 켜지면 오늘 파일을 읽어서 이어 간다.
+```json
+{"v": 1, "date": "2026-12-02",
+ "counts": {"danger": 2, "warning": 1, "caution": 1, "restart_ok": 2, "restart_fail": 1, "device_lost": 2},
+ "events": [{"time": "2026-12-02 10:34:17", "kind": "level", "level": 3, "code": "hand_inner", "detail": "hand_inner,fall,hand_middle"}]}
+```
+`counts`: 위험·경고·주의로 **올라간** 횟수, 재가동 성공·거부, 장치 끊김 (날짜가 바뀌면 0부터).
+
+**받는 법**
+- 휴대폰·노트북 웹의 **기록** 패널: 오른쪽 위에서 날짜를 고르고 **⤓** 버튼으로 그 날짜 CSV를 받는다 (7인치 화면에서는 패널째 숨김)
+- 주소로: `http://<Pi C 주소>:8080/logs/2026-12-02.csv` (내려받기), `.../logs/index.json` (Pi C 날짜와 파일 목록). `deploy/web_server.py`가 제공한다. 목록 페이지는 따로 없다
+- 노트북으로 한꺼번에: `scp linux@<Pi C 주소>:~/still-safe/still-safe/logs/*.csv .`
+
+"오늘"은 Pi C 날짜다 (웹 서버가 `/logs/index.json`으로 알려 줌). 접속한 기기의 시간대가 달라도 중앙이 쓰는 파일과 같은 파일을 가리킨다. 웹 서버도 `LOG_DIR`을 중앙과 같게 써야 한다 (둘 다 기본 `logs`).
+
 ## 받는 메시지 처리 (통신 약속 3-4)
 아래 중 하나면 **버리고 이유를 출력**한다. 버린 메시지는 "살아 있음"으로 치지 않는다.
 1. 모르는 토픽 (`stillsafe/hand`, `stillsafe/fall`만 받음)
@@ -150,6 +183,8 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 | `RESYNC_SEC` | 5 | 포트가 열려 있어도 PONG이 이 시간 없으면 닫고 다시 염 |
 | `LEVEL_SEC` | 0.2 | 단계가 그대로여도 이 간격마다 `LEVEL` 다시 보냄 |
 | `CONFIRM_SEC` | 1.5 | 재가동 뒤 이 시간 안에 ESP32 확인(`MOTOR:1`)이나 거부(`ERR`)가 없으면 실패 |
+| `ERR_LOG_SEC` | 10 | 같은 ESP32 오류를 다시 기록하기까지 간격 |
+| `LOG_DIR` (환경 변수) | `logs` | 기록 CSV 폴더 |
 | `STATE_SEC` | 1 | 상태가 그대로일 때 발행 간격 |
 
 ## 진행 상황
@@ -161,7 +196,7 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 | 4 | 위험 단계 판단, 인원 부족 지속, 2초 유지 | 완료 |
 | 5 | ESP32 시리얼 (`PING`, `LEVEL`, 끊기면 다시 열기) | 완료 (가짜 ESP32, 실물 ESP32 + Pi C에서 확인) |
 | 6 | GPIO 위험 신호 읽기 | 안 함 (직통선 배선 없음, MQTT만 씀) |
-| 7 | 로그 CSV | |
+| 7 | 로그 CSV, 화면 기록·오늘 요약 | 완료 (가짜 ESP32, 가짜 Pi A·B) |
 | 8 | 재가동 (`SWITCH:START`, MQTT `start`), 잠금은 ESP32 | 완료 (가짜 ESP32) |
 
 ## 아직 안 된 것
@@ -170,4 +205,3 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 - `stillsafe/central/cmd`는 누구나 보낼 수 있음 (브로커 `allow_anonymous true`) -> 브로커 비밀번호 검토 (화면 버튼은 `?control=1`로 숨기기만 함)
 - Pi C에 ESP32를 꽂을 때마다 `ERR:line_too_long`이 한 번 나옴 -> 원인 확인 필요 (Pi C에 ModemManager는 없음)
 - Pi C 재부팅 뒤 ESP32 글자가 깨져서 들어옴 (115200 은 맞음, 포트를 다시 열면 정상) -> 원인 모름. `RESYNC_SEC`로 스스로 복구하게 함
-- 위험이 겹칠 때 이유를 하나만 남김 -> 7단계(로그)에서 여러 개 남기기

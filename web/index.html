@@ -22,6 +22,9 @@
       <symbol id="i-server" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></symbol>
       <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4v16l14-8z"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
     </defs>
   </svg>
 
@@ -138,18 +141,21 @@
         </section>
       </div>
 
-      <!-- 기록 -->
+      <!-- 기록 (web/src/logview.ts). 7인치 화면에서는 패널째 숨김 -->
       <section class="panel" id="log">
-        <div class="panel-head">
+        <div class="panel-head log-head">
           <h3>기록</h3>
-          <span class="panel-aside">이 화면을 연 뒤의 단계 변화</span>
+          <div class="log-tools">
+            <select id="log-date" class="log-date" aria-label="기록 날짜" disabled><option>오늘</option></select>
+            <a id="log-download" class="icon-btn" role="button" aria-label="고른 날짜 기록 내려받기 (CSV)" aria-disabled="true">
+              <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
+            </a>
+          </div>
         </div>
-        <div class="table-wrap">
-          <table class="table">
-            <thead><tr><th>시각</th><th>단계</th><th>내용</th></tr></thead>
-            <tbody id="log-body"><tr class="empty"><td colspan="3">아직 변화가 없어요</td></tr></tbody>
-          </table>
-        </div>
+        <p class="log-sum" id="log-sum"></p>
+        <p class="log-note" id="log-note" hidden></p>
+        <ul class="log-list" id="log-list"><li class="log-empty">기록을 불러오고 있어요</li></ul>
+        <button type="button" class="log-more" id="log-more" aria-controls="log-list" hidden>더보기</button>
       </section>
     </div>
   </div>
