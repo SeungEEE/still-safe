@@ -291,8 +291,19 @@ def export_event(root, eid, force=False, wait_sec=LOCK_WAIT_SEC, log=print):
                     pass
 
 
+def recover(root, wait_sec=LOCK_WAIT_SEC):
+    """recorder 가 켜질 때 (변환 스레드에서): 잠금을 잡은 뒤에 남은 임시 파일을 지우고,
+    대기·변환 중이던 사건을 queued 로 되돌려 id 를 돌려준다.
+    잠금 없이 지우면, 그때 돌고 있던 수동 변환(python -m recorder.export)의 파일을 지워 버릴 수 있다."""
+    with ExportLock(root, wait_sec):
+        ids = leftovers(root)
+        for eid in ids:
+            write_status(os.path.join(root, eid), "queued")
+        return ids
+
+
 def leftovers(root):
-    """recorder 가 켜질 때: 남은 임시 파일을 지우고, 대기·변환 중이던 사건 id 를 돌려준다 (다시 대기 줄로)."""
+    """남은 임시 파일을 지우고, 대기·변환 중이던 사건 id 를 돌려준다. 반드시 잠금 안에서 부른다 (recover)."""
     out = []
     try:
         names = sorted(os.listdir(root))
@@ -381,6 +392,24 @@ def _test():
         holder.wait()
         with ExportLock(root, 1):
             check("풀리면 잡힘", True)
+
+        # 수동 변환이 도는 중에 recorder 가 켜짐: recover 는 잠금을 기다리고, 그동안 남의 임시 파일을 지우지 않음
+        import threading
+        work = os.path.join(d, ".export-work-999")
+        holder = subprocess.Popen([sys.executable, "-c",
+                                   "import os,sys,time; sys.path.insert(0, sys.argv[1]); from recorder.export import ExportLock\n"
+                                   "with ExportLock(sys.argv[2], 1):\n"
+                                   "    os.makedirs(sys.argv[3], exist_ok=True); print('held', flush=True); time.sleep(2)",
+                                   os.getcwd(), root, work], stdout=subprocess.PIPE, text=True)
+        holder.stdout.readline()
+        got = {}
+        th = threading.Thread(target=lambda: got.update(ids=recover(root, wait_sec=10)))
+        th.start()
+        time.sleep(1)
+        check("수동 변환 중에는 recover 가 기다리고 임시 폴더를 지우지 않음", th.is_alive() and os.path.isdir(work))
+        holder.wait(); th.join()
+        check("잠금이 풀린 뒤에 정리하고 다시 대기", got.get("ids") == ["2026-12-02_143011_hand_inner"]
+              and not os.path.exists(work) and read_status(d)["state"] == "queued")
 
     print(f"통과 {ok} / 전체 {ok + fail}")
 

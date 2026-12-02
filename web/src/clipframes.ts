@@ -33,6 +33,28 @@ export function relLabel(dMs: number): string {
   return `사건 ${Math.floor(tenth / 10)}.${tenth % 10}초 ${dMs < 0 ? "전" : "후"}`;
 }
 
+// 재생 위치(아무 시각)를 mp4 와 같은 0.2초 칸의 시작으로 내림. 재생 창도 이 칸 시각으로 사진·글자·빨강을 정한다
+// (그래야 시작 후 250ms 사진이 웹과 mp4 모두 400ms 칸부터 보인다)
+export function gridAt(startMs: number, tMs: number): number {
+  return startMs + Math.max(0, Math.floor((tMs - startMs) / STEP_MS)) * STEP_MS;
+}
+
+// 기록 줄(3단계) ↔ 녹화 잇기. clips 의 entries 는 사건 안의 3단계 진입 시각(ms).
+// 줄 시각과 가장 가까운 진입을 고른다 (tolMs 안). 기록 CSV 시각은 초 단위로 잘려 있고
+// recorder 는 중앙이 발행한 상태를 받은 뒤에 적으므로, 보통 진입이 줄보다 0~1.5초 늦다.
+export const MATCH_MS = 2000;
+export interface ClipRef { id: string; entries: number[] }
+export function matchClip(clips: ClipRef[], atMs: number, tolMs = MATCH_MS): { id: string; idx: number } | null {
+  let bestId = "", bestIdx = -1, bestD = Infinity;
+  for (const c of clips) {
+    for (let i = 0; i < c.entries.length; i++) {
+      const d = Math.abs(c.entries[i] - atMs);
+      if (d <= tolMs && d < bestD) { bestId = c.id; bestIdx = i; bestD = d; }
+    }
+  }
+  return bestIdx >= 0 ? { id: bestId, idx: bestIdx } : null;
+}
+
 export function prepare(frames: Frame[]): [number, string][] {
   return frames.map((x) => [toMs(x.t), x.f] as [number, string]).sort((a, b) => a[0] - b[0]);
 }

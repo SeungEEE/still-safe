@@ -102,30 +102,31 @@ class Blackbox:
     """중앙 단계를 받아 사건을 시작하고 끝낸다.
     - 켜자마자 받은 첫 상태는 기준으로만 쓴다 (부팅 때의 장치 오류 3단계는 녹화하지 않음)
     - 3 이 아닌 단계 → 3: 사건 시작 (녹화 중이면 같은 사건으로 이어 붙임)
-    - 3 에서 내려간 뒤 post_sec 가 지나면 끝, 전체(직전 포함)가 max_sec 가 되면 끝"""
+    - 3 에서 내려간 뒤 post_sec 가 지나면 끝, 전체(직전 포함)가 max_sec 가 되면 끝
+    - entries: 사건 안의 3단계 진입 시각 전부 (3 으로 올라감, 또는 3 에서 이유가 바뀜).
+      중앙이 기록 CSV 에 3단계 줄을 남기는 기준(단계·이유가 바뀔 때)과 같아서, 웹이 기록 줄과 녹화를 이 시각으로 잇는다."""
 
     def __init__(self, stores, pre_sec, post_sec, max_sec):
         self.stores = stores           # {"cam_a": FrameStore, ...}
         self.pre_sec, self.post_sec, self.max_sec = pre_sec, post_sec, max_sec
         self.prev = None               # 지난번 단계
+        self.prev_reason = None
         self.event = None              # 녹화 중인 사건 (dict)
 
     def on_state(self, level, reason, now):
         prev, self.prev = self.prev, level
+        prev_reason, self.prev_reason = self.prev_reason, reason
         if prev is None:
             return
-        if level == 3 and prev != 3:
-            if self.event is None:
-                for s in self.stores.values():
-                    s.start_capture()
-                self.event = {"trigger": now, "reason": reason, "reasons": [reason], "safe_since": None}
-            else:
-                self.event["safe_since"] = None
-                if reason not in self.event["reasons"]:
-                    self.event["reasons"].append(reason)
+        if level == 3 and prev != 3 and self.event is None:
+            for s in self.stores.values():
+                s.start_capture()
+            self.event = {"trigger": now, "reason": reason, "reasons": [reason], "entries": [now], "safe_since": None}
         elif self.event is not None:
             if level == 3:
                 self.event["safe_since"] = None
+                if prev != 3 or reason != prev_reason:      # 녹화 중 다시 3단계 / 3단계 안에서 이유가 바뀜
+                    self.event["entries"].append(now)
                 if reason not in self.event["reasons"]:
                     self.event["reasons"].append(reason)
             elif self.event["safe_since"] is None:
@@ -181,10 +182,15 @@ def save_event(root, ev, fps):
             "trigger": round(ev["trigger"], 3),
             "start": round(min(ts), 3) if ts else round(ev["trigger"], 3),
             "end": round(max(ts), 3) if ts else round(ev["end"], 3),
+            "entries": [round(t, 3) for t in ev.get("entries", [ev["trigger"]])],
             "fps": fps, "cut": ev["cut"], "cams": cams,
         }
         with open(os.path.join(tmp, "index.json"), "w", encoding="utf-8") as fp:
             json.dump(info, fp, ensure_ascii=False)
+        # 웹 서버 목록용 작은 요약 (사건이 수백 개여도 사진 목록이 든 index.json 을 다 읽지 않게)
+        meta = {k: info[k] for k in ("v", "id", "reason", "trigger", "start", "end", "entries")}
+        with open(os.path.join(tmp, "meta.json"), "w", encoding="utf-8") as fp:
+            json.dump(meta, fp, ensure_ascii=False)
         os.rename(tmp, os.path.join(root, eid))
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -324,6 +330,12 @@ if __name__ == "__main__":
 
     e = run([(0, 0, "safe"), (30, 3, "hand_inner"), (31, 3, "fall"), (33, 0, "safe")])
     check("3단계 안에서 이유가 바뀌면 이유 추가", len(e) == 1 and e[0]["reasons"] == ["hand_inner", "fall"])
+    check("진입 시각: 처음 + 이유 바뀜", [round(x, 1) for x in e[0]["entries"]] == [30.0, 31.0])
+
+    e = run([(0, 0, "safe"), (30, 3, "hand_inner"), (33, 2, "hand_middle"), (38, 3, "hand_inner"), (40, 0, "safe")])
+    check("진입 시각: 녹화 중 다시 3단계 (같은 이유여도)", [round(x, 1) for x in e[0]["entries"]] == [30.0, 38.0])
+    e = run([(0, 0, "safe"), (30, 3, "hand_inner"), (31, 3, "hand_inner"), (33, 0, "safe")])
+    check("진입 시각: 같은 3단계가 이어지면 하나", [round(x, 1) for x in e[0]["entries"]] == [30.0])
 
     # 4) 저장 + 보관 정리
     with tempfile.TemporaryDirectory() as root:
@@ -336,6 +348,9 @@ if __name__ == "__main__":
         check("저장: 사진과 목록", open(os.path.join(d, "cam_a", "000002.jpg"), "rb").read() == b"A2"
               and [x["f"] for x in info["cams"]["cam_a"]] == ["000001.jpg", "000002.jpg"] and info["start"] == 1.0)
         check("저장: 임시 폴더 안 남음", not any(n.startswith(TMP_PREFIX) for n in os.listdir(root)))
+        meta = json.load(open(os.path.join(d, "meta.json"), encoding="utf-8"))
+        check("저장: meta.json (목록용 요약, 진입 시각)", meta["id"] == eid and meta["entries"] == [round(ev["trigger"], 3)]
+              and "cams" not in meta and info["entries"] == meta["entries"])
         eid2 = save_event(root, ev, 5)
         check("같은 이름이면 _2", eid2 == eid + "_2")
 

@@ -4,13 +4,14 @@
 // 오른쪽 위 [⤓]: 영상(mp4, recorder 가 만들어 둠, 상태는 export.json) / 원본 사진(zip, 웹 서버가 바로 묶음)
 
 import { REC_URL } from "./config";
-import { type Frame, RED_MS, prepare, relLabel, select, toMs } from "./clipframes";
+import { type Frame, RED_MS, gridAt, prepare, relLabel, select, toMs } from "./clipframes";
 
 interface Clip {
   id: string;
   trigger: number;
   start: number;
   end: number;
+  entries: number[];                          // 사건 안의 3단계 진입 시각 (초)
   cams: Record<string, [number, string][]>;   // [t_ms, 파일 이름] 시각 순
 }
 
@@ -45,7 +46,8 @@ function parseClip(data: unknown): Clip | null {
       typeof x === "object" && x !== null && typeof (x as Frame).f === "string" &&
       /^\d{6}\.jpg$/.test((x as Frame).f) && typeof (x as Frame).t === "number"));
   }
-  return { id: d.id, trigger: d.trigger, start: d.start, end: Math.max(d.end, d.start + 0.1), cams };
+  const entries = Array.isArray(d.entries) ? d.entries.filter((x): x is number => typeof x === "number") : [d.trigger];
+  return { id: d.id, trigger: d.trigger, start: d.start, end: Math.max(d.end, d.start + 0.1), entries, cams };
 }
 
 function clockText(sec: number): string {
@@ -54,7 +56,7 @@ function clockText(sec: number): string {
 
 function show() {
   if (!clip) return;
-  const at = toMs(t);
+  const at = gridAt(toMs(clip.start), toMs(t));   // mp4 와 같은 0.2초 칸으로 고른다
   for (const cam of CAMS) {
     const img = $<HTMLImageElement>(`pl-${cam}`);
     const msg = $(`pl-${cam}-msg`);
@@ -168,7 +170,8 @@ function close() {
   opener?.focus();
 }
 
-export async function openPlayer(id: string, title: string, from?: HTMLElement) {
+// entryIdx: 기록 줄이 사건 안의 몇 번째 3단계 진입인지. 0 이면 처음(직전 10초)부터, 아니면 그 진입 3초 전부터
+export async function openPlayer(id: string, title: string, from?: HTMLElement, entryIdx = 0) {
   const seq = ++openSeq;
   opener = from ?? null;
   clip = null;
@@ -224,7 +227,8 @@ export async function openPlayer(id: string, title: string, from?: HTMLElement) 
 
   const frac = (clip.trigger - clip.start) / (clip.end - clip.start);
   $("pl-mark").style.setProperty("--at", String(Math.min(1, Math.max(0, frac))));
-  t = clip.start;
+  const entry = clip.entries[entryIdx];
+  t = entryIdx > 0 && typeof entry === "number" ? Math.min(clip.end, Math.max(clip.start, entry - 3)) : clip.start;
   show();
   setPlaying(true);
 }

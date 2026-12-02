@@ -19,7 +19,7 @@ import urllib.request
 import paho.mqtt.client as mqtt
 
 from recorder.blackbox import Blackbox, FrameStore, cleanup, read_frames, save_event
-from recorder.export import export_event, ffmpeg_path, leftovers, write_status
+from recorder.export import export_event, ffmpeg_path, recover, write_status
 
 STATE_TOPIC = "stillsafe/central/state"
 STALE_SEC = 3          # retain 으로 남은 옛 상태는 무시 (중앙과 같은 Pi 라 시계가 같다)
@@ -42,6 +42,13 @@ exports = queue.SimpleQueue()  # mp4 로 바꿀 사건 id → 변환 스레드 (
 def export_loop():
     """저장된 사건을 하나씩 mp4 로 바꾼다 (낮은 우선순위). 수동 명령과 같은 잠금을 써서 동시에 하나만.
     메인 루프(녹화)와 따로 돌아서, 변환하는 동안에도 다음 사건을 놓치지 않는다."""
+    # 켜질 때 정리: 잠금을 잡은 뒤에 (수동 변환이 돌고 있으면 끝날 때까지 기다림. 녹화는 이미 돌고 있음)
+    try:
+        for eid in recover(REC_DIR, wait_sec=3600):
+            print(f"영상 변환: {eid} 지난번에 끝나지 않아 다시 대기", flush=True)
+            exports.put(eid)
+    except TimeoutError:
+        print("영상 변환: 다른 변환이 끝나지 않아 켤 때 정리를 건너뜀", flush=True)
     while True:
         eid = exports.get()
         try:
@@ -112,10 +119,7 @@ def main():
 
     if not ffmpeg_path():
         print("ffmpeg 없음: 영상(mp4)은 만들지 않고 원본 사진(zip)만 받을 수 있어요 (sudo apt install -y ffmpeg)", flush=True)
-    for eid in leftovers(REC_DIR):      # 지난번에 대기·변환 중이던 사건은 다시 대기 줄로
-        write_status(os.path.join(REC_DIR, eid), "queued")
-        exports.put(eid)
-    threading.Thread(target=export_loop, daemon=True).start()
+    threading.Thread(target=export_loop, daemon=True).start()   # 켤 때 정리(recover)도 이 스레드가 잠금 안에서
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.on_connect = on_connect

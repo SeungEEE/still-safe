@@ -4,7 +4,8 @@
   /logs/index.json       {"today": Pi C 오늘 날짜, "files": [...]}  (웹 기록 패널의 날짜 고르기용)
   /logs/2026-12-02.csv   첨부 다운로드 (원본 이름). 웹 기록 패널이 읽어서 그리기도 한다
   그 밖의 /logs 주소     404 (목록 페이지는 따로 두지 않는다. 날짜 고르기는 웹 기록 패널에서)
-  /recordings/index.json                  {"events": [사건 id, ...]} (새 것부터, 다 쓴 사건만)
+  /recordings/index.json                  {"events": [{"id", "entries": [Pi C 시각 글자, ...]}]} (새 것부터, 다 쓴 사건만)
+                                          entries = 사건 안의 3단계 진입 시각 (웹이 기록 줄과 녹화를 잇는 데 씀)
   /recordings/<id>/index.json             사건 하나의 사진 목록 (recorder/blackbox.py save_event)
   /recordings/<id>/cam_a/000001.jpg       사진 (바뀌지 않으므로 캐시 허용)
   /recordings/<id>/export.json            mp4 변환 상태 (recorder/export.py 가 씀, 없으면 none, 어긋난 상태는 바로잡음)
@@ -50,18 +51,48 @@ def inside(root, *parts):
     return path if os.path.commonpath([path, real_root]) == real_root else None
 
 
+def local_text(t):
+    """Pi C 기준 시각 글자 (기록 CSV 의 시각과 같은 기준). 휴대폰 시간대가 달라도 기록 줄과 그대로 비교된다."""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) + f".{int(round(t * 1000)) % 1000:03d}"
+
+
+_entries_cache = {}   # 사건 id -> 진입 시각 글자 목록 (사건 폴더는 다 쓴 뒤 바뀌지 않음)
+
+
+def rec_entries(name):
+    """사건의 3단계 진입 시각. meta.json(작은 요약)에서, 없으면(이 기능 전 녹화) index.json 의 trigger 하나."""
+    if name in _entries_cache:
+        return _entries_cache[name]
+    entries = []
+    for f, key in (("meta.json", "entries"), ("index.json", "trigger")):
+        p = inside(REC_DIR, name, f)
+        try:
+            with open(p, encoding="utf-8") as fp:
+                v = json.load(fp).get(key)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        vals = v if isinstance(v, list) else [v]
+        entries = [local_text(x) for x in vals if isinstance(x, (int, float))]
+        if entries:
+            break
+    _entries_cache[name] = entries
+    return entries
+
+
 def rec_events():
-    """다 쓴 사건 id (새 것부터). index.json 이 있는 폴더만."""
+    """다 쓴 사건 (새 것부터). index.json 이 있는 폴더만."""
     try:
         names = os.listdir(REC_DIR)
     except OSError:
         return []
-    out = []
+    ids = []
     for n in names:
         p = inside(REC_DIR, n, "index.json") if REC_ID.fullmatch(n) else None
         if p and os.path.isfile(p):
-            out.append(n)
-    return sorted(out, reverse=True)
+            ids.append(n)
+    for gone in set(_entries_cache) - set(ids):          # 보관 정리로 지워진 사건은 캐시에서도
+        _entries_cache.pop(gone, None)
+    return [{"id": n, "entries": rec_entries(n)} for n in sorted(ids, reverse=True)]
 
 
 def log_files():
@@ -103,18 +134,26 @@ def export_status(d):
 
 
 def export_zip(d):
-    """index.json + cam_a/cam_b 사진만 (이름 규칙에 맞는 것만) 압축 없이 묶는다. 최대 약 16MB."""
+    """원본 보관용: index.json 과 거기에 **적힌** 사진을 압축 없이 묶는다 (최대 약 16MB).
+    적힌 사진을 하나라도 못 읽으면(보관 정리로 지워지는 중 등) OSError → 다운로드 실패로 처리한다.
+    폴더를 훑어 있는 것만 담으면 사진이 빠진 zip 을 정상 파일로 받게 되기 때문."""
+    with open(os.path.join(d, "index.json"), "rb") as f:
+        raw = f.read()
+    try:
+        info = json.loads(raw)
+        cams = info["cams"]
+        listed = [(cam, x["f"]) for cam in REC_CAMS for x in cams.get(cam, [])]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise OSError("index.json 형식이 틀림")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
-        z.write(os.path.join(d, "index.json"), "index.json")
-        for cam in REC_CAMS:
-            p = os.path.join(d, cam)
-            if not os.path.isdir(p):
-                continue
-            for n in sorted(os.listdir(p)):
-                f = inside(d, cam, n)
-                if REC_FRAME.fullmatch(n) and f and os.path.isfile(f):
-                    z.write(f, f"{cam}/{n}")
+        z.writestr("index.json", raw)
+        for cam, n in listed:
+            f = inside(d, cam, n) if isinstance(n, str) and REC_FRAME.fullmatch(n) else None
+            if f is None:
+                raise OSError(f"목록의 사진 이름이 틀림: {cam}/{n}")
+            with open(f, "rb") as fp:                 # 없으면 FileNotFoundError (OSError)
+                z.writestr(f"{cam}/{n}", fp.read())
     return buf.getvalue()
 
 
