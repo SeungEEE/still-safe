@@ -195,6 +195,56 @@ def draw_preview(frame, mask, boxes, keep, scores, zone,
         thickness,
         cv2.LINE_AA,
     )
+        # 임시 시험 구역: ID 0, 1, 2, 3이 모두 보일 때 표시
+    marker_centers = {}
+    if marker_ids is not None:
+        for corners, marker_id in zip(
+            marker_corners, marker_ids.flatten()
+        ):
+            marker_centers[int(marker_id)] = (
+                corners.reshape(4, 2).mean(axis=0)
+            )
+
+    if all(i in marker_centers for i in (0, 1, 2, 3)):
+        # 종이 기준: 왼쪽 위 → 오른쪽 위 → 오른쪽 아래 → 왼쪽 아래
+        image_points = np.array(
+            [marker_centers[i] for i in (0, 1, 2, 3)],
+            dtype=np.float32,
+        )
+        reference_points = np.array(
+            [[0, 0], [1, 0], [1, 1], [0, 1]],
+            dtype=np.float32,
+        )
+
+        transform = cv2.getPerspectiveTransform(
+            reference_points, image_points
+        )
+
+        # 마커 중심으로 둘러싸인 영역에서 안쪽에 시험 구역 설정
+        test_points = np.array(
+            [[[0.2, 0.2], [0.8, 0.2],
+              [0.8, 0.8], [0.2, 0.8]]],
+            dtype=np.float32,
+        )
+        projected = cv2.perspectiveTransform(
+            test_points, transform
+        )
+        polygon = np.rint(projected[0]).astype(np.int32)
+
+        cv2.polylines(
+            vis, [polygon], True, (255, 0, 255), 2,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            vis,
+            "TEST ZONE",
+            tuple(polygon[0]),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (255, 0, 255),
+            2,
+            cv2.LINE_AA,
+        )
     # 모든 관제 표시를 그린 뒤 마커 테두리·ID 표시
     if marker_ids is not None:
         cv2.aruco.drawDetectedMarkers(
