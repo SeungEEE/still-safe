@@ -155,7 +155,7 @@ def load_sampled_frames(video_path: str, target_fps: float):
     return frames
 
 
-def run_pipeline(frames, sess_yolo, sess_fall):
+def run_pipeline(frames, sess_yolo, sess_fall, imgsz: int = 320):
     yolo_in = sess_yolo.get_inputs()[0].name
     fall_in = sess_fall.get_inputs()[0].name
 
@@ -170,7 +170,7 @@ def run_pipeline(frames, sess_yolo, sess_fall):
 
     for raw_frame_num, sim_sec, frame in frames:
         t0 = time.perf_counter()
-        _, ratio, (padl, padt), x = proc.preprocess_frame(frame)
+        _, ratio, (padl, padt), x = proc.preprocess_frame(frame, size=imgsz)
         raw_onnx = sess_yolo.run(None, {yolo_in: x})[0]
         boxes, scores, kpts_all = proc.decode_all_people(raw_onnx, padl, padt, ratio)
 
@@ -220,6 +220,7 @@ def main():
     )
     parser.add_argument("--fp32-fall", type=str, default=FALL_ONNX_PATH)
     parser.add_argument("--int8-fall", type=str, default=None)
+    parser.add_argument("--imgsz", type=int, default=320, help="YOLO 입력 해상도 (320 또는 640)")
     parser.add_argument("--scenes", nargs="+", default=None, help="특정 씬만 평가 (예: Coffee_room_02 Home_02)")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--out-csv", type=str, default=os.path.join(BASE_DIR, "output", "le2i_quant_eval.csv"))
@@ -244,7 +245,7 @@ def main():
     pred_fp32_lying, pred_int8_lying = [], []
     pred_fp32_confirm, pred_int8_confirm = [], []
 
-    print(f"=== 1_clean_10fps 통합 평가 시작 (총 {len(items)}개 영상) ===")
+    print(f"=== 1_clean_10fps 통합 평가 시작 (총 {len(items)}개 영상, imgsz={args.imgsz}) ===")
 
     for scene, vp, ap in items:
         vname = os.path.basename(vp)
@@ -252,8 +253,8 @@ def main():
         if not frames:
             continue
 
-        rec_fp32, _ = run_pipeline(frames, sess_fp32_y, sess_fp32_f)
-        rec_int8, _ = run_pipeline(frames, sess_int8_y, sess_int8_f)
+        rec_fp32, _ = run_pipeline(frames, sess_fp32_y, sess_fp32_f, imgsz=args.imgsz)
+        rec_int8, _ = run_pipeline(frames, sess_int8_y, sess_int8_f, imgsz=args.imgsz)
 
         n = len(frames)
         people_agree = sum(a["people"] == b["people"] for a, b in zip(rec_fp32, rec_int8)) / n
@@ -307,7 +308,7 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"\n[1] 전 씬({len(rows)}개 영상) FP32 vs INT8 출력 정합성")
+    print(f"\n[1] 전 씬({len(rows)}개 영상, imgsz={args.imgsz}) FP32 vs INT8 출력 정합성")
     print(f"  - 인원 검출 일치율 : {np.mean([r['people_agree'] for r in rows])*100:.2f}%")
     print(f"  - 쓰러짐 상태 일치율: {np.mean([r['lying_agree'] for r in rows])*100:.2f}%")
     print(f"  - 5초 경보 일치율  : {np.mean([r['confirm_agree'] for r in rows])*100:.2f}%")
