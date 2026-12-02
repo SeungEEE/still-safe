@@ -1,20 +1,19 @@
 """Pi C 웹 서버: 모니터링 웹(web/dist) + 중앙 기록 CSV(logs/) 내려받기.
 
   /                      web/dist (python -m http.server 와 같음)
-  /logs/                 날짜별 기록 목록 (YYYY-MM-DD.csv 만)
-  /logs/index.json       {"today": Pi C 오늘 날짜, "files": [...]}  (웹 버튼용)
-  /logs/2026-12-02.csv   첨부 다운로드 (원본 이름)
+  /logs/index.json       {"today": Pi C 오늘 날짜, "files": [...]}  (웹 기록 패널의 날짜 고르기용)
+  /logs/2026-12-02.csv   첨부 다운로드 (원본 이름). 웹 기록 패널이 읽어서 그리기도 한다
+  그 밖의 /logs 주소     404 (목록 페이지는 따로 두지 않는다. 날짜 고르기는 웹 기록 패널에서)
 
 - 파일 이름은 YYYY-MM-DD.csv 만 받고, 실제 경로가 logs/ 안일 때만 준다 (../, %2e%2e, %2f 모두 막힘).
 - 기록은 계속 바뀌므로 /logs 아래 응답은 오류(404)까지 모두 Cache-Control: no-store.
-- 목록(/logs/, index.json)에는 내려받을 수 있는 파일만 나온다 (다운로드와 같은 검사).
+- index.json 의 파일 목록에는 내려받을 수 있는 파일만 나온다 (다운로드와 같은 검사).
 - "오늘"은 이 서버(Pi C)의 날짜다. 중앙(central/eventlog.py)이 파일 이름을 정하는 기준과 같다.
 - 파이썬 기본 기능만 쓴다.
 
 실행 (레포 맨 위에서): python3 deploy/web_server.py   (포트 PORT=8080, 폴더 WEB_DIR=web/dist, LOG_DIR=logs)
 """
 
-import html
 import io
 import json
 import os
@@ -68,10 +67,7 @@ class Handler(SimpleHTTPRequestHandler):
         path = unquote(urlsplit(self.path).path)
         self.no_store = path == "/logs" or path.startswith("/logs/")
         if path == "/logs":
-            self.send_response(HTTPStatus.MOVED_PERMANENTLY)
-            self.send_header("Location", "/logs/")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self.send_error(HTTPStatus.NOT_FOUND)
             return None
         if path.startswith("/logs/"):
             return self.send_log(path[len("/logs/"):])
@@ -92,8 +88,6 @@ class Handler(SimpleHTTPRequestHandler):
         return io.BytesIO(body)
 
     def send_log(self, name):
-        if name == "":
-            return self.send_bytes(self.list_page().encode("utf-8"), "text/html; charset=utf-8")
         if name == "index.json":
             body = json.dumps({"today": time.strftime("%Y-%m-%d"), "files": log_files()})
             return self.send_bytes(body.encode("utf-8"), "application/json")
@@ -110,26 +104,6 @@ class Handler(SimpleHTTPRequestHandler):
             return None
         return self.send_bytes(body, "text/csv; charset=utf-8",
                                {"Content-Disposition": f'attachment; filename="{name}"'})
-
-    def list_page(self):
-        today = time.strftime("%Y-%m-%d")
-        rows = []
-        for n in log_files():
-            try:
-                size = os.path.getsize(os.path.join(LOG_DIR, n))
-            except OSError:
-                continue      # 목록을 읽은 뒤 지워진 파일 (중앙이 오래된 기록을 정리하는 중) 은 건너뜀
-            mark = " (오늘)" if n == f"{today}.csv" else ""
-            rows.append(f'<li><a href="{html.escape(n)}" download>{html.escape(n)}</a>{mark} · {size:,} B</li>')
-        body = "\n".join(rows) or "<li>아직 기록이 없어요</li>"
-        return f"""<!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Still Safe 기록</title>
-<style>body{{font-family:system-ui,sans-serif;margin:24px;line-height:1.8}}a{{color:#3182f6}}</style></head>
-<body><h1>Still Safe 기록</h1><p>중앙이 남긴 날짜별 기록 (Pi C 기준 오늘 {today}). 엑셀로 열 수 있어요.</p>
-<ul>
-{body}
-</ul><p><a href="/">← 모니터링으로</a></p></body></html>"""
 
 
 if __name__ == "__main__":

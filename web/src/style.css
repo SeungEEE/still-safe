@@ -294,38 +294,54 @@ body.no-scroll { overflow: hidden; }
 .rows li.bad .row-value { color: var(--red); }
 
 /* ---------- 기록 표 ---------- */
-.table-wrap { overflow-x: auto; margin: 0 -4px; }
-.table { width: 100%; border-collapse: collapse; font-size: 15px; min-width: 420px; }
-.table th { text-align: left; font-size: 13px; font-weight: 600; color: var(--grey-500); padding: 8px 4px 10px; border-bottom: 1px solid var(--grey-100); }
-.table td { padding: 13px 4px; border-bottom: 1px solid var(--grey-100); vertical-align: middle; }
-.table tr:last-child td { border-bottom: 0; }
-.table td:first-child { color: var(--grey-600); font-variant-numeric: tabular-nums; white-space: nowrap; width: 110px; }
-.table td:nth-child(2) { width: 90px; }
-.table tr.empty td { color: var(--grey-500); text-align: center; padding: 28px 4px; }
 .lv { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; white-space: nowrap; }
 .lv::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .lv.l0 { color: var(--green); }
 .lv.l1 { color: var(--yellow-ink); }
 .lv.l2 { color: var(--orange); }
 .lv.l3 { color: var(--red); }
-/* 기록: 단계 변화가 아닌 사건의 구분 표시, 오늘 요약 */
-.tag { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--grey-100); color: var(--grey-600); font-size: 13px; font-weight: 600; white-space: nowrap; }
-.log-sum { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 12px; }
-.chip { padding: 5px 11px; border-radius: 99px; background: var(--grey-100); color: var(--grey-600); font-size: 13px; font-weight: 600; }
-.chip b { margin-left: 2px; color: var(--text); font-variant-numeric: tabular-nums; }
-.chip.l3 { background: var(--red-weak); } .chip.l3 b { color: var(--red); }
-.chip.l2 { background: var(--orange-weak); } .chip.l2 b { color: var(--orange); }
-.chip.l1 { background: var(--yellow-weak); } .chip.l1 b { color: var(--yellow-ink); }
-/* 기록 CSV 내려받기 */
-.log-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
-.file-btn {
-  display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border-radius: 10px;
-  background: var(--blue); color: #fff; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer;
+/* 기록 패널 (web/src/logview.ts) */
+.log-head { align-items: center; margin-bottom: 6px; }
+.log-tools { display: flex; align-items: center; gap: 6px; }
+.log-date {
+  height: 34px; padding: 0 30px 0 12px; border: 0; border-radius: 10px;
+  background: var(--grey-100) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b95a1' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center;
+  color: var(--text); font: inherit; font-size: 14px; font-weight: 600; appearance: none; cursor: pointer;
 }
-.file-btn.ghost { background: var(--grey-100); color: var(--grey-700); }
-.file-btn[aria-disabled="true"] { background: var(--grey-100); color: var(--grey-400); cursor: default; pointer-events: none; }
-.file-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-.log-files-msg { font-size: 13px; color: var(--grey-500); }
+.log-date:disabled { color: var(--grey-400); cursor: default; }
+.icon-btn {
+  width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+  background: var(--grey-100); color: var(--grey-700); cursor: pointer;
+}
+.icon-btn .ic { width: 17px; height: 17px; }
+.icon-btn[aria-disabled="true"] { color: var(--grey-400); cursor: default; pointer-events: none; }
+.log-date:focus-visible, .icon-btn:focus-visible, .log-more:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.log-sum { margin: 0 0 10px; font-size: 13px; color: var(--grey-500); font-variant-numeric: tabular-nums; }
+.log-sum .sum { white-space: nowrap; }
+.log-sum .sum.l3 { color: var(--red); font-weight: 700; }
+.log-sum .sum.l2 { color: var(--orange); font-weight: 700; }
+.log-sum .sum.l1 { color: var(--yellow-ink); font-weight: 700; }
+.log-note { margin: 0 0 8px; font-size: 13px; color: var(--grey-500); }
+.log-list { list-style: none; margin: 0 -6px; padding: 0; }
+.log-list.open { max-height: min(60vh, 560px); overflow-y: auto; overscroll-behavior: contain; }
+.log-row {
+  display: grid; grid-template-columns: 68px 56px minmax(0, 1fr); align-items: center; gap: 8px;
+  padding: 8px 6px; border-bottom: 1px solid var(--grey-100); font-size: 14px;
+}
+.log-row:last-child { border-bottom: 0; }
+.log-row time { color: var(--grey-500); font-size: 13px; font-variant-numeric: tabular-nums; }
+.log-row.lv-row .log-text { font-weight: 600; }
+.log-row.lv-row.l3 { background: var(--red-weak); border-radius: 8px; border-bottom-color: transparent; margin: 2px 0; }
+.log-row.minor { color: var(--grey-500); font-size: 13px; padding-top: 6px; padding-bottom: 6px; }
+.log-mark { display: flex; align-items: center; }
+.log-mark .lv { font-size: 13px; }
+.log-mark .ic { width: 15px; height: 15px; margin-left: 1px; color: var(--grey-400); }
+.log-empty { padding: 24px 6px; text-align: center; color: var(--grey-500); font-size: 14px; }
+.log-more {
+  display: block; width: 100%; margin-top: 8px; padding: 10px; border: 0; border-radius: 10px;
+  background: var(--grey-50); color: var(--grey-600); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.log-more:hover { background: var(--grey-100); }
 
 /* ---------- 중앙 응답 없음 ---------- */
 .dim { position: fixed; inset: 0; z-index: 40; background: var(--dim); display: flex; align-items: center; justify-content: center; padding: 24px; }

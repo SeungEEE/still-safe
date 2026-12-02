@@ -1,17 +1,14 @@
 import mqtt from "mqtt";
 import "./style.css";
 import {
-  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_FILES_REFRESH_MS, LOG_FILES_URL,
-  LOG_TOPIC, MQTT_URL, RESULT_TOPIC,
+  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_TOPIC, MQTT_URL, RESULT_TOPIC,
   RESULT_WAIT_MS, SCREEN_AUTO_QUERY, STALE_MS, STATE_TOPIC, VIEW,
 } from "./config";
 import {
-  type CentralState, type FallMsg, type HandMsg, type Level, type LogSnapshot,
-  KIND_TAG, LEVEL_NAME, LEVEL_TITLE, ZONE_TEXT, eventText, parseFall, parseHand, parseLog, parseResult, parseState,
-  reasonText, restartReasonText,
+  type CentralState, type FallMsg, type HandMsg,
+  LEVEL_TITLE, ZONE_TEXT, parseFall, parseHand, parseLog, parseResult, parseState, reasonText, restartReasonText,
 } from "./state";
-
-const MAX_LOG = 30;
+import { initLogView, onLogSnapshot } from "./logview";
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -58,100 +55,9 @@ function setDevice(id: string, ok: boolean | null, sub?: string) {
   if (sub !== undefined) row.querySelector("small")!.textContent = sub;
 }
 
-// ---------- 기록 표 + 오늘 요약 ----------
-// 중앙이 남긴 기록(stillsafe/central/log, retain)을 그대로 그린다. 새로고침하거나 휴대폰으로 새로 열어도 같다.
+// ---------- 기록 (web/src/logview.ts) ----------
 
-const SUMMARY: [key: string, label: string, tone: string][] = [
-  ["danger", "위험", "l3"],
-  ["warning", "경고", "l2"],
-  ["caution", "주의", "l1"],
-  ["restart_ok", "재가동", ""],
-  ["restart_fail", "재가동 거부", ""],
-  ["device_lost", "장치 끊김", "l3"],
-];
-
-function renderLog(snap: LogSnapshot) {
-  // 오늘 요약
-  const sum = $("log-sum");
-  sum.replaceChildren(
-    ...SUMMARY.map(([key, label, tone]) => {
-      const n = snap.counts[key] ?? 0;
-      const chip = document.createElement("span");
-      chip.className = n > 0 && tone ? `chip ${tone}` : "chip";
-      chip.append(`${label} `);
-      const b = document.createElement("b");
-      b.textContent = String(n);
-      chip.append(b);
-      return chip;
-    }),
-  );
-  sum.hidden = false;
-  $("log-date").textContent = `${snap.date} 기준 · 중앙이 남긴 기록`;
-
-  // 최근 기록 (새 것이 위로)
-  const body = $("log-body");
-  const rows = snap.events.slice(-MAX_LOG).reverse().map((e) => {
-    const tr = document.createElement("tr");
-    const tTime = document.createElement("td");
-    // 오늘 것은 시각만, 지난 날짜는 월-일까지
-    tTime.textContent = e.time.startsWith(snap.date) ? e.time.slice(11) : e.time.slice(5, 16);
-    const tKind = document.createElement("td");
-    const tag = document.createElement("span");
-    if (e.kind === "level" && e.level !== null && e.level >= 0 && e.level <= 3) {
-      tag.className = `lv l${e.level}`;
-      tag.textContent = LEVEL_NAME[e.level as Level];
-    } else {
-      tag.className = "tag";
-      tag.textContent = KIND_TAG[e.kind] ?? e.kind;
-    }
-    tKind.append(tag);
-    const tWhat = document.createElement("td");
-    tWhat.textContent = eventText(e);
-    tr.append(tTime, tKind, tWhat);
-    return tr;
-  });
-  if (rows.length) body.replaceChildren(...rows);
-
-  refreshLogFiles(); // 새 기록이 생겼으니 오늘 파일이 막 만들어졌을 수 있음
-}
-
-// ---------- 기록 CSV 내려받기 ----------
-// "오늘"은 접속한 기기 시계가 아니라 Pi C 서버가 알려 준 날짜 (중앙이 파일 이름을 정하는 기준과 같음)
-
-async function refreshLogFiles() {
-  const btn = $<HTMLAnchorElement>("log-today");
-  const msg = $("log-files-msg");
-  const off = (text: string) => {
-    btn.removeAttribute("href");
-    btn.removeAttribute("download");
-    btn.setAttribute("aria-disabled", "true");
-    msg.textContent = text;
-  };
-  try {
-    const res = await fetch(`${LOG_FILES_URL}index.json`, { cache: "no-store" });
-    if (!res.ok) throw new Error(String(res.status));
-    const data: unknown = await res.json();
-    if (typeof data !== "object" || data === null) throw new Error("형식");
-    const { today, files } = data as { today?: unknown; files?: unknown };
-    if (typeof today !== "string" || !Array.isArray(files)) throw new Error("형식");
-
-    const name = `${today}.csv`;
-    btn.textContent = `오늘(${today.slice(5)}) 기록 받기 (CSV)`;
-    if (files.includes(name)) {
-      btn.href = `${LOG_FILES_URL}${name}`;
-      btn.setAttribute("download", name);
-      btn.removeAttribute("aria-disabled");
-      msg.textContent = `파일 ${files.length}개 보관 중`;
-    } else {
-      off("오늘 기록이 아직 없어요. 중앙이 첫 기록을 남기면 받을 수 있어요");
-    }
-  } catch {
-    off("기록 파일은 Pi C 웹 서버로 열었을 때만 받을 수 있어요");
-  }
-}
-
-refreshLogFiles();
-setInterval(refreshLogFiles, LOG_FILES_REFRESH_MS);
+initLogView();
 
 // ---------- 중앙 상태 ----------
 
@@ -357,7 +263,7 @@ client.on("message", (topic, payload) => {
   }
   if (topic === LOG_TOPIC) {
     const l = parseLog(text);
-    if (l) renderLog(l);
+    if (l) onLogSnapshot(l);
     return;
   }
   const s = parseState(text);

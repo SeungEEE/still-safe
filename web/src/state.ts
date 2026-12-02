@@ -158,14 +158,55 @@ export function parseLog(text: string): LogSnapshot | null {
   return { date: s.date, counts: s.counts as Record<string, number>, events };
 }
 
-// 구분 칸에 쓰는 이름 (단계 변화는 단계 배지로 따로 보여 줌)
-export const KIND_TAG: Record<string, string> = {
-  start: "중앙",
-  device: "장치",
-  restart: "재가동",
-  machine: "기계",
-  esp32: "ESP32",
-};
+// 날짜별 기록 CSV(logs/YYYY-MM-DD.csv)를 읽는다. 따옴표 칸("hand_inner,fall"), BOM, CRLF 처리.
+// 열이 모자란 줄(전원이 갑자기 꺼져 마지막 줄이 잘린 경우 등)은 버린다.
+export function parseCsv(text: string): string[][] {
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; } else quoted = false;
+      } else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") { row.push(field); field = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(field); rows.push(row); row = []; field = "";
+    } else field += c;
+  }
+  if (field !== "" || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
+export function parseCsvLog(text: string): LogEvent[] {
+  const rows = parseCsv(text);
+  if (!rows.length) return [];
+  const col = (name: string) => rows[0].indexOf(name);
+  const [t, k, l, c, d] = ["time", "kind", "level", "code", "detail"].map(col);
+  if ([t, k, l, c, d].some((i) => i < 0)) return [];
+  return rows.slice(1)
+    .filter((r) => r.length === rows[0].length && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(r[t]) && r[k])
+    .map((r) => ({ time: r[t], kind: r[k], level: /^\d$/.test(r[l]) ? Number(r[l]) : null, code: r[c], detail: r[d] }));
+}
+
+// 요약 세기: central/eventlog.py 의 count_key 와 같은 규칙 (바꾸면 둘 다)
+export function countEvents(events: LogEvent[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const add = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
+  for (const e of events) {
+    if (e.kind === "level") {
+      const k = ({ 3: "danger", 2: "warning", 1: "caution" } as Record<number, string>)[e.level ?? -1];
+      if (k) add(k);
+    } else if (e.kind === "restart") add(e.code === "ok" ? "restart_ok" : "restart_fail");
+    else if (e.kind === "device" && e.code.endsWith("_lost")) add("device_lost");
+  }
+  return counts;
+}
 
 const DEVICE_NAME: Record<string, string> = {
   hand: "손 감지(Pi A)",
