@@ -19,6 +19,7 @@ import urllib.request
 import paho.mqtt.client as mqtt
 
 from recorder.blackbox import Blackbox, FrameStore, cleanup, read_frames, save_event
+from recorder.export import export_event, ffmpeg_path, leftovers, write_status
 
 STATE_TOPIC = "stillsafe/central/state"
 STALE_SEC = 3          # retain 으로 남은 옛 상태는 무시 (중앙과 같은 Pi 라 시계가 같다)
@@ -35,6 +36,22 @@ KEEP_DAYS = int(os.getenv("REC_KEEP_DAYS", "30"))
 MAX_BYTES = int(os.getenv("REC_MAX_MB", "2048")) * 1024 * 1024
 
 states = queue.SimpleQueue()   # (level, reason) 수신 스레드 → 메인 루프 (순서대로, 놓치지 않게)
+exports = queue.SimpleQueue()  # mp4 로 바꿀 사건 id → 변환 스레드 (하나씩)
+
+
+def export_loop():
+    """저장된 사건을 하나씩 mp4 로 바꾼다 (낮은 우선순위). 수동 명령과 같은 잠금을 써서 동시에 하나만.
+    메인 루프(녹화)와 따로 돌아서, 변환하는 동안에도 다음 사건을 놓치지 않는다."""
+    while True:
+        eid = exports.get()
+        try:
+            result = export_event(REC_DIR, eid, wait_sec=3600)
+            print(f"영상 변환: {eid} → {result}", flush=True)
+        except TimeoutError:
+            print(f"영상 변환: {eid} → 다른 변환이 너무 오래 걸려 다시 대기", flush=True)
+            exports.put(eid)
+        except Exception as e:      # 변환 스레드가 죽지 않게
+            print(f"영상 변환 오류: {eid} ({e.__class__.__name__}: {e})", flush=True)
 
 
 def camera_loop(name, url, store):
@@ -78,8 +95,13 @@ def main():
     os.makedirs(REC_DIR, exist_ok=True)
     stores = {}
     for name, url in CAMS.items():
+        key = f"REC_CAM_{name[-1].upper()}"
         if not url:
-            print(f"{name}: 주소 없음 (REC_{name[-1].upper()} 설정 필요), 이 카메라는 녹화 안 함", flush=True)
+            print(f"{name}: 주소 없음 ({key} 설정 필요, recorder/.env), 이 카메라는 녹화 안 함", flush=True)
+            continue
+        if "<" in url or ">" in url or " " in url or not url.startswith(("http://", "https://")):
+            print(f"{name}: {key} 가 예시 주소이거나 형식이 틀렸어요 ({url!r}). recorder/.env 에 실제 주소를 넣고 다시 켜 주세요."
+                  " 이 카메라는 녹화 안 함", flush=True)
             continue
         stores[name] = FrameStore(PRE_SEC, FPS)
         threading.Thread(target=camera_loop, args=(name, url, stores[name]), daemon=True).start()
@@ -87,6 +109,13 @@ def main():
     removed = cleanup(REC_DIR, time.time(), KEEP_DAYS, MAX_BYTES, remove_tmp=True)
     if removed:
         print("보관 정리:", ", ".join(removed), flush=True)
+
+    if not ffmpeg_path():
+        print("ffmpeg 없음: 영상(mp4)은 만들지 않고 원본 사진(zip)만 받을 수 있어요 (sudo apt install -y ffmpeg)", flush=True)
+    for eid in leftovers(REC_DIR):      # 지난번에 대기·변환 중이던 사건은 다시 대기 줄로
+        write_status(os.path.join(REC_DIR, eid), "queued")
+        exports.put(eid)
+    threading.Thread(target=export_loop, daemon=True).start()
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.on_connect = on_connect
@@ -108,11 +137,17 @@ def main():
                 print(f"녹화 시작: {reason}", flush=True)
 
         ev = bb.tick(now)
+        if ev is not None and not any(ev["frames"].values()):
+            # 카메라를 하나도 못 받고 있었으면 볼 게 없으므로 저장하지 않는다 (빈 녹화와 ▶ 가 쌓이지 않게)
+            print(f"녹화 건너뜀: {ev['reason']} (카메라 영상을 받지 못해 사진이 없음)", flush=True)
+            ev = None
         if ev is not None:
             counts = ", ".join(f"{k} {len(v)}장" for k, v in ev["frames"].items())
             try:
                 eid = save_event(REC_DIR, ev, FPS)
                 print(f"녹화 저장: {eid} ({counts}){' (최대 길이에서 끊음)' if ev['cut'] else ''}", flush=True)
+                write_status(os.path.join(REC_DIR, eid), "queued")
+                exports.put(eid)
             except OSError as e:
                 print("녹화 저장 실패:", e, flush=True)
             for n in cleanup(REC_DIR, now, KEEP_DAYS, MAX_BYTES):

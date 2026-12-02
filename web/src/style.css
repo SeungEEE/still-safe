@@ -474,3 +474,16 @@ html.screen .row-value { font-size: clamp(14px, 3vh, 28px); }
   .pl-bar { flex-wrap: wrap; }
   .pl-time { min-width: 0; width: 100%; text-align: left; }
 }
+.pl-tools { display: flex; align-items: center; gap: 6px; flex: none; }
+.pl-export { position: relative; }
+.pl-menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 2; width: 260px; padding: 6px;
+  background: var(--panel); border-radius: 14px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+.pl-menu[hidden] { display: none; }
+.pl-mi { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px; color: var(--text); text-decoration: none; cursor: pointer; }
+.pl-mi:hover, .pl-mi:focus-visible { background: var(--grey-100); outline: none; }
+.pl-mi b { font-size: 14px; font-weight: 600; }
+.pl-mi small { font-size: 12px; color: var(--grey-500); }
+.pl-mi[aria-disabled="true"] { cursor: default; pointer-events: none; }
+.pl-mi[aria-disabled="true"] b { color: var(--grey-400); }

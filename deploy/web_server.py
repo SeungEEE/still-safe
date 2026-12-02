@@ -7,6 +7,9 @@
   /recordings/index.json                  {"events": [사건 id, ...]} (새 것부터, 다 쓴 사건만)
   /recordings/<id>/index.json             사건 하나의 사진 목록 (recorder/blackbox.py save_event)
   /recordings/<id>/cam_a/000001.jpg       사진 (바뀌지 않으므로 캐시 허용)
+  /recordings/<id>/export.json            mp4 변환 상태 (recorder/export.py 가 씀, 없으면 none, 어긋난 상태는 바로잡음)
+  /recordings/<id>/export.mp4             mp4 (recorder 가 미리 만들어 둠, 첨부 다운로드)
+  /recordings/<id>/export.zip             원본 사진 + index.json 을 받을 때 묶음 (압축 없이, 첨부 다운로드)
 
 - 파일 이름은 YYYY-MM-DD.csv 만 받고, 실제 경로가 logs/ 안일 때만 준다 (../, %2e%2e, %2f 모두 막힘).
   녹화도 같다: 사건 id, cam_a/cam_b, 000001.jpg 이름 규칙 + 실제 경로가 recordings/ 안일 때만.
@@ -20,6 +23,7 @@
 
 import io
 import json
+import zipfile
 import os
 import re
 import time
@@ -35,6 +39,8 @@ REC_DIR = os.path.abspath(os.getenv("REC_DIR", "recordings"))  # recorder 와 �
 REC_ID = re.compile(r"\d{4}-\d{2}-\d{2}_\d{6}_[a-z0-9_]+")  # recorder/blackbox.py EVENT_ID 와 같음 (.tmp- 임시 폴더는 안 맞음)
 REC_CAMS = ("cam_a", "cam_b")
 REC_FRAME = re.compile(r"\d{6}\.jpg")
+EXPORT_STATES = ("queued", "running", "done", "failed", "unavailable")
+EXPORT_STALE_SEC = 300   # running 이 이만큼 갱신되지 않으면 recorder 가 중간에 죽은 것으로 봄
 
 
 def inside(root, *parts):
@@ -75,6 +81,41 @@ def log_path(name):
     if path is None or not os.path.isfile(path):
         return None                                        # 바로가기(링크)로 밖을 가리키는 경우도 막음
     return path
+
+
+def export_status(d):
+    """recordings/<id>/export.json 을 읽어 웹에 줄 상태. 파일이 없으면 none (이 기능 전 녹화).
+    done 인데 mp4 가 없으면 failed(missing), running 이 오래 멈춰 있으면 failed(interrupted)."""
+    try:
+        with open(os.path.join(d, "export.json"), encoding="utf-8") as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return {"state": "none", "reason": None, "size": None}
+    if not isinstance(s, dict) or s.get("state") not in EXPORT_STATES:
+        return {"state": "failed", "reason": "bad_status", "size": None}
+    out = {"state": s["state"], "reason": s.get("reason"), "size": s.get("size")}
+    if out["state"] == "done" and not os.path.isfile(os.path.join(d, "export.mp4")):
+        out.update(state="failed", reason="missing", size=None)
+    updated = s.get("updated")
+    if out["state"] == "running" and (not isinstance(updated, (int, float)) or time.time() - updated > EXPORT_STALE_SEC):
+        out.update(state="failed", reason="interrupted")
+    return out
+
+
+def export_zip(d):
+    """index.json + cam_a/cam_b 사진만 (이름 규칙에 맞는 것만) 압축 없이 묶는다. 최대 약 16MB."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        z.write(os.path.join(d, "index.json"), "index.json")
+        for cam in REC_CAMS:
+            p = os.path.join(d, cam)
+            if not os.path.isdir(p):
+                continue
+            for n in sorted(os.listdir(p)):
+                f = inside(d, cam, n)
+                if REC_FRAME.fullmatch(n) and f and os.path.isfile(f):
+                    z.write(f, f"{cam}/{n}")
+    return buf.getvalue()
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -158,6 +199,27 @@ class Handler(SimpleHTTPRequestHandler):
               and REC_FRAME.fullmatch(parts[2])):
             path = inside(REC_DIR, *parts)
             ctype, cache = "image/jpeg", True
+        elif len(parts) == 2 and REC_ID.fullmatch(parts[0]) and parts[1] in ("export.json", "export.mp4", "export.zip"):
+            d = inside(REC_DIR, parts[0])
+            if d is None or not os.path.isfile(os.path.join(d, "index.json")):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return None
+            if parts[1] == "export.json":
+                return self.send_bytes(json.dumps(export_status(d)).encode("utf-8"), "application/json")
+            if parts[1] == "export.zip":
+                try:
+                    body = export_zip(d)
+                except OSError:                       # 묶는 중에 보관 정리로 지워짐
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return None
+                return self.send_bytes(body, "application/zip",
+                                       {"Content-Disposition": f'attachment; filename="stillsafe_{parts[0]}.zip"'})
+            path = inside(REC_DIR, *parts)
+            if path is None or not os.path.isfile(path):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return None
+            return self.send_file(path, "video/mp4",
+                                  {"Content-Disposition": f'attachment; filename="stillsafe_{parts[0]}.mp4"'})
         if path is None or not os.path.isfile(path):
             self.send_error(HTTPStatus.NOT_FOUND)
             return None

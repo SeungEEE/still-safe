@@ -7,7 +7,7 @@
 | --- | --- |
 | `stillsafe-central.service` | 중앙(`python -m central.main`). 죽으면 2초 뒤 다시 켬 |
 | `stillsafe-web.service` | `web_server.py`로 모니터링 웹(`web/dist`)과 기록 CSV(`/logs/`)를 8080 포트로 제공 |
-| `web_server.py` | 웹 서버 (파이썬 기본 기능만). `/` = `web/dist`, `/logs/index.json` = Pi C 날짜와 파일 목록, `/logs/YYYY-MM-DD.csv` = 내려받기 (목록 페이지는 없음), `/recordings/` = 블랙박스(위험 순간 앞뒤 녹화) |
+| `web_server.py` | 웹 서버 (파이썬 기본 기능만). `/` = `web/dist`, `/logs/index.json` = Pi C 날짜와 파일 목록, `/logs/YYYY-MM-DD.csv` = 내려받기 (목록 페이지는 없음), `/recordings/` = 블랙박스(위험 순간 앞뒤 녹화), 사건마다 `export.json`(mp4 상태)·`export.mp4`·`export.zip` |
 | `stillsafe-speaker.service` | USB 스피커 음성 안내(`python -m speaker.main`). 스피커 이름 설정은 `speaker/README.md` |
 | `stillsafe-recorder.service` | 블랙박스 녹화(`python -m recorder.main`). 3단계 앞뒤 영상 저장. 카메라 주소는 `recorder/.env` (`recorder/README.md`) |
 
@@ -20,6 +20,7 @@ sudo cp deploy/stillsafe-*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now stillsafe-central stillsafe-web
 sudo systemctl enable --now stillsafe-speaker     # SPEAKER_DEVICE 를 맞춘 뒤
+sudo apt install -y ffmpeg                        # 블랙박스 영상 내보내기(mp4)용
 sudo systemctl enable --now stillsafe-recorder    # recorder/.env 에 카메라 주소를 넣은 뒤
 ```
 

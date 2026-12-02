@@ -21,7 +21,8 @@ Pi B :8001 ─┼─▶ recorder (Pi C)
 | 파일 | 하는 일 |
 | --- | --- |
 | `blackbox.py` | 로직: 스트림에서 JPEG 자르기, 링 버퍼, 사건 규칙, 저장, 보관 정리 + 시험 (`python -m recorder.blackbox`) |
-| `main.py` | 연결: 카메라 스레드, MQTT 상태 듣기, 사건이 끝나면 저장, 1시간마다 정리 |
+| `main.py` | 연결: 카메라 스레드, MQTT 상태 듣기, 사건이 끝나면 저장, 1시간마다 정리, 저장한 사건을 mp4 변환 대기 줄에 넣음 |
+| `export.py` | 영상 내보내기: 사건 → `export.mp4` (두 카메라 나란히 + 자막), 상태 파일, 공용 잠금, 수동 명령 + 시험 (`python -m recorder.export --test`) |
 | `.env.example` | 설정 예시 (`recorder/.env`로 복사, git에 안 올라감) |
 | `../deploy/stillsafe-recorder.service` | 부팅 때 자동 실행 (중앙보다 낮은 우선순위) |
 
@@ -46,7 +47,7 @@ Pi B :8001 ─┼─▶ recorder (Pi C)
  "cams": {"cam_a": [{"f": "000001.jpg", "t": 1764653401.25}, ...], "cam_b": [...]}}
 ```
 - `t`는 Pi C가 **받은 시각**이다 (실제 촬영보다 수십 ms 늦을 수 있음). 두 카메라를 이 시각으로 맞춰 재생한다.
-- 크기: 사건당 약 2~5MB (초당 5장 × 약 40KB × 2대).
+- 크기 (Pi C 실측, 표시 영상 640×480): 사진 한 장 약 25~27KB. 보통 사건(약 20초) 약 5MB, 최대(60초) 약 16MB. 1GB면 보통 사건 약 200개 (최대 길이만이면 약 64개), 2GB면 그 두 배. `du -sh recordings/*`로 확인.
 
 ## 보관 (자동 삭제)
 | 언제 | 하는 일 |
@@ -57,6 +58,38 @@ Pi B :8001 ─┼─▶ recorder (Pi C)
 
 웹에는 삭제 버튼이 없다 (같은 망이면 누구나 웹을 열 수 있어서, 사고 증거를 지울 수 있으면 안 된다). 직접 지우려면 Pi C에서 `rm -r recordings/<사건 id>`.
 
+## 영상 내보내기 (mp4, zip)
+재생 창 오른쪽 위 **⤓** → **영상 (mp4)** / **원본 사진 (zip)**.
+
+| 파일 | 만드는 쪽 | 언제 |
+| --- | --- | --- |
+| `export.mp4` | recorder (`export.py`) | 사건을 저장한 **직후**, 별도 스레드에서 하나씩, 낮은 우선순위(`nice 19`, `ionice idle`) |
+| zip | 웹 서버 | 받을 때 바로 묶음 (압축 없이 `index.json` + 사진만) |
+
+```
+┌───────────────┬───────────────┐
+│ 손 감지 · Pi A │ 쓰러짐 감지 · Pi B│   1280×540 (위 640×480 두 개 + 아래 자막 줄)
+└───────────────┴───────────────┘
+ 14:31:05 · 사건 3.0초 전              사건 순간 ±1초는 빨강
+```
+- **장면 고르기는 재생 창과 똑같다** (`export.py`의 `select`/`timeline` = `web/src/clipframes.ts`). 0.2초 칸마다 카메라별로 그 시각 바로 전 사진, 없으면 바로 다음 사진. 1초 넘게 떨어져 있으면 **영상 끊김**, 카메라가 없으면 **녹화 없음**. 바꾸면 둘 다 바꾼다.
+- H.264, 초당 5장, `yuv420p`, `+faststart` (휴대폰·웹 호환). 한글 자막 글꼴은 `fonts-noto-cjk` (`REC_FONT`로 바꿈).
+- 변환 도중에도 녹화(다음 사건 감시와 저장)는 그대로 된다 (따로 도는 스레드).
+
+**상태 파일 `recordings/<id>/export.json`** (웹 서버가 `/recordings/<id>/export.json`으로 전달)
+| `state` | 뜻 | 재생 창 |
+| --- | --- | --- |
+| `queued` / `running` | 대기 / 만드는 중 | 10초마다 다시 확인 |
+| `done` | 완성 (`sec` 걸린 시간, `size`) | 영상 받기 |
+| `failed` | 실패 (`ffmpeg_error`, `timeout`, `bad_index` / 웹 서버가 바로잡은 `missing`, `interrupted`) | 원본 사진(zip) 안내 |
+| `unavailable` | 만들 수 없음 (`ffmpeg_missing`, `no_frames`) | 원본 사진(zip) 안내 |
+| (파일 없음) → `none` | 이 기능 전 녹화 | 원본 사진(zip) 안내, 수동 명령으로 만들 수 있음 |
+
+- recorder가 켜질 때 남은 임시 파일을 지우고, `queued`·`running`이던 사건을 다시 대기 줄에 넣는다.
+- **한 번에 하나만:** recorder 자동 변환과 수동 명령이 같은 잠금(`recordings/.export.lock`, OS 파일 잠금)을 쓴다. 다른 쪽이 변환 중이면 기다린다.
+- 수동 변환 (옛 사건, 실패한 사건): `python -m recorder.export <사건 id> [--force]` (`REC_DIR` 기준). 이미 `done`이면 건너뜀, `--force`로 다시.
+- `export.mp4`, `export.json`도 사건 폴더 안이라 30일·2GB 정리에 같이 들어간다.
+
 ## 설정 (`recorder/.env`)
 | 이름 | 기본 | 뜻 |
 | --- | --- | --- |
@@ -65,9 +98,12 @@ Pi B :8001 ─┼─▶ recorder (Pi C)
 | `REC_PRE_SEC`, `REC_POST_SEC`, `REC_MAX_SEC` | 10, 10, 60 | 직전, 직후, 최대 길이 |
 | `REC_DIR` | `recordings` | 저장 위치 (웹 서버의 `REC_DIR`과 같아야 함) |
 | `REC_KEEP_DAYS`, `REC_MAX_MB` | 30, 2048 | 보관 기간, 최대 용량 |
+| `REC_FFMPEG` | `PATH`의 `ffmpeg` | 영상 변환에 쓸 ffmpeg (노트북 시험용으로 바꿀 때) |
+| `REC_FONT` | `Noto Sans CJK KR` | mp4 자막 글꼴 |
 
 ## Pi C 설치 (처음 한 번)
 ```bash
+sudo apt install -y ffmpeg             # 영상 내보내기(mp4)용. 없으면 녹화·zip 만 된다
 cd ~/still-safe/still-safe
 cp recorder/.env.example recorder/.env
 nano recorder/.env                     # REC_CAM_A, REC_CAM_B 를 Pi A·B 랜선 주소로
@@ -92,5 +128,5 @@ REC_CAM_A=http://127.0.0.1:8000/stream.mjpg REC_CAM_B=http://127.0.0.1:8001/stre
 | --- | --- |
 | 네트워크 (랜선) | 영상 두 개, 초당 약 1.6MB |
 | CPU | JPEG를 풀지 않고 잘라서 들고만 있음 |
-| 메모리 | 평소 약 4MB, 녹화 중 최대 약 25MB |
-| 디스크 | 사건 때만 2~5MB |
+| 메모리 | 평소 약 3MB, 녹화 중 최대 약 16MB |
+| 디스크 | 사건 때만, 보통 약 5MB (최대 약 16MB, 실측) |

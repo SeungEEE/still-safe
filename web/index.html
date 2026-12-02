@@ -168,7 +168,16 @@
     <div class="player">
       <div class="pl-head">
         <h3 id="pl-title">녹화</h3>
-        <button type="button" id="pl-close" class="pl-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+        <div class="pl-tools">
+          <div class="pl-export">
+            <button type="button" id="pl-export-btn" class="pl-x" aria-label="내보내기" aria-haspopup="menu" aria-expanded="false" aria-controls="pl-export-menu"><svg class="ic"><use href="#i-download"/></svg></button>
+            <div id="pl-export-menu" class="pl-menu" role="menu" hidden>
+              <a id="pl-mp4" class="pl-mi" role="menuitem" aria-disabled="true"><b>영상 (mp4)</b><small id="pl-mp4-note">확인하고 있어요</small></a>
+              <a id="pl-zip" class="pl-mi" role="menuitem"><b>원본 사진 (zip)</b><small>사진과 시각 목록 그대로</small></a>
+            </div>
+          </div>
+          <button type="button" id="pl-close" class="pl-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+        </div>
       </div>
       <div class="pl-cams">
         <figure class="pl-cam">
