@@ -24,6 +24,7 @@
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
       <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4v16l14-8z"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
       <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
     </defs>
   </svg>
@@ -161,6 +162,35 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- 블랙박스 재생 (web/src/player.ts): 기록 패널 3단계 줄의 [▶ 영상] -->
+  <div id="player" class="player-dim" role="dialog" aria-modal="true" aria-labelledby="pl-title" hidden>
+    <div class="player">
+      <div class="pl-head">
+        <h3 id="pl-title">녹화</h3>
+        <button type="button" id="pl-close" class="pl-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="pl-cams">
+        <figure class="pl-cam">
+          <div class="pl-box"><img id="pl-cam_a" alt="손 감지 카메라 녹화"><span id="pl-cam_a-msg" class="pl-msg" hidden></span></div>
+          <figcaption>손 감지 · Pi A</figcaption>
+        </figure>
+        <figure class="pl-cam">
+          <div class="pl-box"><img id="pl-cam_b" alt="쓰러짐 감지 카메라 녹화"><span id="pl-cam_b-msg" class="pl-msg" hidden></span></div>
+          <figcaption>쓰러짐 감지 · Pi B</figcaption>
+        </figure>
+      </div>
+      <div class="pl-bar">
+        <button type="button" id="pl-play" class="pl-play" aria-label="재생"><svg class="ic"><use id="pl-play-ic" href="#i-play"/></svg></button>
+        <div class="pl-track">
+          <input id="pl-range" type="range" min="0" max="1000" step="1" value="0" aria-label="재생 위치">
+          <span id="pl-mark" class="pl-mark" title="사건 순간" aria-hidden="true"></span>
+        </div>
+        <span id="pl-time" class="pl-time"></span>
+      </div>
+      <p id="pl-note" class="pl-note" hidden></p>
+    </div>
+  </div>
 
   <div id="stale" class="dim" hidden>
     <div class="dialog" role="alertdialog" aria-labelledby="stale-title" aria-describedby="stale-text">

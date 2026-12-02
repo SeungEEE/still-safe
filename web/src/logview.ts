@@ -6,8 +6,11 @@
 //   /logs 가 없을 때(노트북 npm run dev): MQTT 로 받은 최근 기록(최대 50개)만 그린다. 날짜·다운로드는 꺼짐.
 // "오늘"은 접속한 기기 시계가 아니라 Pi C 날짜 (중앙이 파일 이름을 정하는 기준과 같음).
 
-import { LOG_FILES_REFRESH_MS, LOG_FILES_URL } from "./config";
+import { LOG_FILES_REFRESH_MS, LOG_FILES_URL, REC_URL } from "./config";
+import { openPlayer } from "./player";
 import { type Level, type LogEvent, type LogSnapshot, LEVEL_NAME, countEvents, eventText, parseCsvLog } from "./state";
+
+const CLIP_MATCH_MS = 3000;   // 위험 줄 시각과 녹화 사건 시각이 이만큼 안이면 같은 사건으로 봄
 
 const SHOW = 10;          // 접혀 있을 때
 const SHOW_MAX = 500;     // 펼쳤을 때 화면에 그리는 최대 수 (나머지는 CSV 로)
@@ -44,6 +47,21 @@ let expanded = false;
 let note = "";
 let loadSeq = 0;                   // 늦게 도착한 옛 응답을 버리기 위한 번호
 let reloadTimer: number | undefined;
+let clips: { id: string; at: number }[] = [];   // 블랙박스 녹화 (recorder), at = 사건 시각(ms, Pi C 시계)
+
+// "2026-12-02 14:30:11" 이나 녹화 id "2026-12-02_143011_..." 의 시각 (같은 Pi C 시계끼리 비교하므로 시간대는 상관없음)
+const timeOf = (s: string) => Date.parse(`${s.slice(0, 10)}T${s.slice(11, 19)}`);
+const clipTimeOf = (id: string) => Date.parse(`${id.slice(0, 10)}T${id.slice(11, 13)}:${id.slice(13, 15)}:${id.slice(15, 17)}`);
+
+function clipFor(e: LogEvent): string | null {
+  const at = timeOf(e.time);
+  let best: { id: string; d: number } | null = null;
+  for (const c of clips) {
+    const d = Math.abs(c.at - at);
+    if (d <= CLIP_MATCH_MS && (!best || d < best.d)) best = { id: c.id, d };
+  }
+  return best?.id ?? null;
+}
 
 // ---------- 그리기 ----------
 
@@ -83,6 +101,20 @@ function row(e: LogEvent, date: string | null): HTMLLIElement {
   text.textContent = eventText(e);
 
   li.append(time, mark, text);
+
+  // 블랙박스: 3단계 줄에 그 순간 녹화가 있으면 [▶ 영상]
+  if (isLevel && e.level === 3) {
+    const id = clipFor(e);
+    if (id) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "clip-btn";
+      btn.append(iconSvg("#i-play"), "영상");
+      btn.setAttribute("aria-label", `${time.textContent} 녹화 보기`);
+      btn.addEventListener("click", () => openPlayer(id, `${e.time.slice(11)} ${text.textContent}`, btn));
+      li.append(btn);
+    }
+  }
   return li;
 }
 
@@ -194,7 +226,21 @@ async function load() {
   render();
 }
 
+async function refreshClips() {
+  try {
+    const res = await fetch(`${REC_URL}index.json`, { cache: "no-store" });
+    if (!res.ok) throw new Error(String(res.status));
+    const data = (await res.json()) as { events?: unknown };
+    clips = (Array.isArray(data.events) ? data.events : [])
+      .filter((x): x is string => typeof x === "string" && /^\d{4}-\d{2}-\d{2}_\d{6}_/.test(x))
+      .map((id) => ({ id, at: clipTimeOf(id) }));
+  } catch {
+    clips = [];                               // 녹화가 없거나 서버에 /recordings 가 없으면 ▶ 없이
+  }
+}
+
 async function refreshIndex() {
+  await refreshClips();
   try {
     const res = await fetch(`${LOG_FILES_URL}index.json`, { cache: "no-store" });
     if (!res.ok) throw new Error(String(res.status));

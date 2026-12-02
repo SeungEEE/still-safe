@@ -1,0 +1,96 @@
+# recorder (블랙박스: 위험 순간 앞뒤 녹화)
+
+중앙이 **3단계(기계 정지)** 가 되는 순간의 **직전 10초 + 직후 10초**를 두 카메라 모두 사진 묶음으로 남긴다. 모니터링 웹의 기록 패널에서 그 줄의 **▶ 영상**으로 돌려 본다.
+
+```
+Pi A :8001 ─┐                       평소: 메모리에 최근 10초만 (초당 5장, 계속 덮어씀). 디스크에 안 씀
+Pi B :8001 ─┼─▶ recorder (Pi C)
+중앙 상태 ──┘   (MQTT 구독)          3단계가 되면: 직전 10초를 꺼내 두고, 직후까지 모아서 끝날 때 한 번에 저장
+                      │
+        recordings/2026-12-02_143011_hand_inner/
+          cam_a/000001.jpg …  cam_b/000001.jpg …  index.json
+                      │
+        web_server.py /recordings/  →  웹 기록 패널 [▶ 영상] → 재생 창 (두 카메라, 시간 막대, 사건 순간)
+```
+
+- 중앙과 **따로 도는** 프로그램이다. 중앙 상태만 듣는다. recorder가 죽어도 위험 판단과 ESP32 정지는 그대로 된다.
+- Pi A·B 코드는 고칠 게 없다. 영상 서버(`common/mjpeg.py`)는 달라고 하는 쪽 누구에게나 준다. recorder는 브라우저처럼 보는 쪽이 하나 늘어나는 것이다.
+- 사진을 그대로 저장한다 (영상 변환 없음). 그래서 Pi C의 CPU 부담이 작다.
+
+## 파일
+| 파일 | 하는 일 |
+| --- | --- |
+| `blackbox.py` | 로직: 스트림에서 JPEG 자르기, 링 버퍼, 사건 규칙, 저장, 보관 정리 + 시험 (`python -m recorder.blackbox`) |
+| `main.py` | 연결: 카메라 스레드, MQTT 상태 듣기, 사건이 끝나면 저장, 1시간마다 정리 |
+| `.env.example` | 설정 예시 (`recorder/.env`로 복사, git에 안 올라감) |
+| `../deploy/stillsafe-recorder.service` | 부팅 때 자동 실행 (중앙보다 낮은 우선순위) |
+
+## 사건 규칙
+| 상황 | 동작 |
+| --- | --- |
+| 단계가 **3이 아닌 값 → 3** | 사건 시작. 메모리의 직전 10초를 꺼내 둠 |
+| 3단계에서 내려감 | 10초 더 모은 뒤 끝 → 한 번에 저장 |
+| 위험이 길게 이어짐 | 전체(직전 포함) **60초**에서 끊고 저장 (`cut: true`) |
+| 직후 10초를 모으는 중 다시 3단계 | 같은 사건으로 이어 붙임 (`reasons`에 이유 추가) |
+| recorder를 켜자마자 받은 첫 상태 | 기준으로만 씀 (부팅 때의 장치 오류 3단계는 녹화 안 함) |
+| retain으로 남은 옛 상태 (`ts`가 3초보다 오래됨) | 무시 (중앙과 같은 Pi라 시계가 같다) |
+| 카메라가 끊겨 있음 | 그 카메라는 있는 만큼만 (끊긴 것 자체가 단서). 2초마다 다시 붙음 |
+
+**끝날 때 한 번 저장**이라, 사건이 끝나기 전에 recorder가 죽거나 전원이 꺼지면 그 사건은 남지 않는다. 대신 디스크 쓰기가 사건당 한 번이고, 저장된 폴더는 항상 완성된 사건이다 (임시 폴더 `.tmp-…`에 다 쓴 뒤 이름을 바꿈).
+
+## 저장 형식
+`recordings/<날짜_시각_이유>/index.json`
+```json
+{"v": 1, "id": "2026-12-02_143011_hand_inner", "reason": "hand_inner", "reasons": ["hand_inner"],
+ "trigger": 1764653411.2, "start": 1764653401.2, "end": 1764653431.2, "fps": 5, "cut": false,
+ "cams": {"cam_a": [{"f": "000001.jpg", "t": 1764653401.25}, ...], "cam_b": [...]}}
+```
+- `t`는 Pi C가 **받은 시각**이다 (실제 촬영보다 수십 ms 늦을 수 있음). 두 카메라를 이 시각으로 맞춰 재생한다.
+- 크기: 사건당 약 2~5MB (초당 5장 × 약 40KB × 2대).
+
+## 보관 (자동 삭제)
+| 언제 | 하는 일 |
+| --- | --- |
+| recorder가 시작될 때 | 30일 지난 사건, 2GB 초과분(오래된 것부터), 저장하다 끊긴 임시 폴더 삭제 |
+| 사건 저장 직후 | 30일, 2GB 정리 |
+| 1시간마다 | 30일, 2GB 정리 |
+
+웹에는 삭제 버튼이 없다 (같은 망이면 누구나 웹을 열 수 있어서, 사고 증거를 지울 수 있으면 안 된다). 직접 지우려면 Pi C에서 `rm -r recordings/<사건 id>`.
+
+## 설정 (`recorder/.env`)
+| 이름 | 기본 | 뜻 |
+| --- | --- | --- |
+| `REC_CAM_A`, `REC_CAM_B` | 없음 (필수) | 녹화할 영상 주소. Pi A·B 표시 영상(8001)의 **랜선 주소** |
+| `REC_FPS` | 5 | 저장하는 초당 장수 |
+| `REC_PRE_SEC`, `REC_POST_SEC`, `REC_MAX_SEC` | 10, 10, 60 | 직전, 직후, 최대 길이 |
+| `REC_DIR` | `recordings` | 저장 위치 (웹 서버의 `REC_DIR`과 같아야 함) |
+| `REC_KEEP_DAYS`, `REC_MAX_MB` | 30, 2048 | 보관 기간, 최대 용량 |
+
+## Pi C 설치 (처음 한 번)
+```bash
+cd ~/still-safe/still-safe
+cp recorder/.env.example recorder/.env
+nano recorder/.env                     # REC_CAM_A, REC_CAM_B 를 Pi A·B 랜선 주소로
+sudo cp deploy/stillsafe-recorder.service deploy/stillsafe-web.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now stillsafe-recorder
+sudo systemctl restart stillsafe-web   # /recordings/ 를 제공하도록
+journalctl -u stillsafe-recorder -f    # "cam_a: 영상 받는 중", "녹화 시작", "녹화 저장"
+```
+
+## 노트북에서 시험
+```bash
+python -m recorder.blackbox                          # 로직 시험
+python -m tools.fake_cam 8000 "CAM A"                # 가짜 카메라 두 대
+python -m tools.fake_cam 8001 "CAM B"
+REC_CAM_A=http://127.0.0.1:8000/stream.mjpg REC_CAM_B=http://127.0.0.1:8001/stream.mjpg python -m recorder.main
+```
+가짜 중앙 상태(`stillsafe/central/state`, `ts`는 지금 시각)를 안전 → 3단계 → 안전으로 보내면 `recordings/`에 사건이 생긴다.
+
+## 부담 (Pi C)
+| 항목 | 예상 |
+| --- | --- |
+| 네트워크 (랜선) | 영상 두 개, 초당 약 1.6MB |
+| CPU | JPEG를 풀지 않고 잘라서 들고만 있음 |
+| 메모리 | 평소 약 4MB, 녹화 중 최대 약 25MB |
+| 디스크 | 사건 때만 2~5MB |
