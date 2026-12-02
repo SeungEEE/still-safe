@@ -15,6 +15,8 @@ import termios
 import time
 import tty
 from rpi_hardware_pwm import HardwarePWM
+import json
+from pathlib import Path
 
 # ------------- 튜닝 값 -------------
 MIN_PULSE, MAX_PULSE = 0.65, 2.35                   # ms (0° ~ 180° 기준 펄스 폭)
@@ -27,6 +29,24 @@ SLOW_DPS = 40                                       # 기본 최고 속도 (도/
 PAN_MIN_STEP = 0.35                                 # pan 미세 각도 갱신 임계값
 # -----------------------------------
 
+STATE_FILE = Path(__file__).resolve().parent / "camera_motion.json"
+
+
+def publish_motion(state, mount=None):
+    data = {
+        "state": state,
+        "timestamp": time.time(),
+    }
+
+    if mount is not None:
+        data["angles"] = dict(mount.angle)
+
+    temporary = STATE_FILE.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps(data),
+        encoding="utf-8",
+    )
+    os.replace(temporary, STATE_FILE)
 
 class HWServo:
     """하드웨어 PWM으로 서보 구동 (소프트웨어 PWM보다 떨림이 적음)
@@ -149,7 +169,12 @@ def read_key(fd):
 
 
 def main():
+    publish_motion("moving")
     m = Mount()
+
+    # 초기 위치 이동 후 1초간 안정화
+    motion_until = time.monotonic() + 1.0
+    last_state_write = 0.0
     deadline = {"pan": 0.0, "tilt": 0.0}
     print("←→/a d = 좌우   ↑↓/w s = 위아래   꾹 누르면 계속 회전")
     print("+ / - = 속도   c = 가운데   q = 종료")
@@ -183,13 +208,33 @@ def main():
                     m.speed = max(10, m.speed - 10)
                     print(f"\r속도 {m.speed:.0f}°/초      ")
                 elif key == "c":
+                    publish_motion("moving", m)
                     m.center()
+                    motion_until = time.monotonic() + 1.0
+                    publish_motion("moving", m)     
                 key = read_key(fd)
 
             for name in ("pan", "tilt"):               # 입력이 끊기면 멈춤
                 if m.dir[name] != 0 and t0 > deadline[name]:
                     m.stop(name)
             m.update()
+
+            # 방향 명령이 있으면 이동 중으로 취급한다.
+            motion_now = time.monotonic()
+
+            if any(m.dir.values()):
+                motion_until = motion_now + 1.0
+
+            # 0.1초마다 상태 기록
+            if motion_now - last_state_write >= 0.1:
+                state = (
+                    "moving"
+                    if motion_now < motion_until
+                    else "stationary"
+            )
+
+            publish_motion(state, m)
+            last_state_write = motion_now
 
             if t0 - last_print > 0.2:
                 sys.stdout.write(f"\r좌우 {m.angle['pan']:5.1f}°   위아래 {m.angle['tilt']:5.1f}°   ")
@@ -199,6 +244,9 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        publish_motion("unavailable", m)
+
+        # 아래의 기존 터미널 복구·서보 종료 코드는 유지
         termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
         for s in m.servo.values():
             s.detach()
