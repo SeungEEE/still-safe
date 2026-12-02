@@ -7,6 +7,8 @@ import numpy as np
 from common.mjpeg import start_mjpeg_server
 from hand.red_line_preview import FrameStore, receive_frames
 
+import json
+from pathlib import Path
 
 DETECT_FPS = 5
 DETECT_WIDTH = 320
@@ -239,6 +241,71 @@ def draw_result(frame, red_line, yellow_line,
 
     return vis, status
 
+MOTION_FILE = Path(__file__).resolve().parent / "camera_motion.json"
+
+MOTION_TIMEOUT = 1.0
+CONFIRM_COUNT = 5
+
+
+def read_motion():
+    """모터 상태와 목표 각도를 읽는다."""
+    try:
+        data = json.loads(
+            MOTION_FILE.read_text(encoding="utf-8")
+        )
+
+        age = time.time() - float(data["timestamp"])
+        state = data["state"]
+
+        if not 0 <= age <= MOTION_TIMEOUT:
+            return "unavailable", None
+
+        if state not in ("moving", "stationary"):
+            return "unavailable", None
+
+        angles = data.get("angles", {})
+        position = (
+            float(angles["pan"]),
+            float(angles["tilt"]),
+        )
+
+        return state, position
+
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ):
+        return "unavailable", None
+
+
+def copy_result(result):
+    red_line, yellow_line, red_mask, yellow_mask = result
+
+    return (
+        tuple(red_line),
+        tuple(yellow_line),
+        red_mask.copy(),
+        yellow_mask.copy(),
+    )
+
+
+def draw_reference_lines(view, lines):
+    """과거 경계는 판정에 사용하지 않는 회색 참고선으로 표시한다."""
+    for line in lines:
+        if line is None:
+            continue
+
+        x1, y1, x2, y2 = line
+
+        cv2.line(
+            view,
+            (int(round(x1)), int(round(y1))),
+            (int(round(x2)), int(round(y2))),
+            (160, 160, 160),
+            2,
+        )
 
 def main():
     store = FrameStore()
@@ -259,19 +326,59 @@ def main():
     worker.start()
 
     previous_version = -1
+    previous_motion = None
+    previous_position = None
+
     last_received = time.monotonic()
     last_log = 0.0
     last_frame = None
 
-    print("빨강·노랑 테이프 경계 시험 시작", flush=True)
-    print("위험: 빨간 선 위쪽", flush=True)
-    print("경고: 빨간 선과 노란 선 사이", flush=True)
-    print("확인: http://<Pi-IP>:8002/", flush=True)
+    locked_result = None
+    locked_shape = None
+
+    samples = []
+    last_lines = (None, None)
+
+    print("모터 상태 연동 테이프 경계 시험 시작", flush=True)
+    print("이동 중: 연속 검출", flush=True)
+    print("정지 후: 연속 5회 확인 후 고정", flush=True)
     print("종료: Ctrl+C", flush=True)
 
     try:
-        while True:
+        while not stop.is_set():
             started = time.monotonic()
+
+            motion, position = read_motion()
+
+            # 이동 시작·종료 또는 목표 각도 변경 시
+            # 이전 확정 경계를 해제한다.
+            state_changed = motion != previous_motion
+
+            position_changed = (
+                previous_position is not None
+                and position is not None
+                and position != previous_position
+            )
+
+            if state_changed or position_changed:
+                locked_result = None
+                locked_shape = None
+                samples.clear()
+
+            if state_changed:
+                print(
+                    f"[모터] {previous_motion} -> {motion}",
+                    flush=True,
+                )
+
+            previous_motion = motion
+            previous_position = position
+
+            if motion == "unavailable":
+                locked_result = None
+                locked_shape = None
+                samples.clear()
+
             frame, version = store.get_raw()
 
             if frame is not None and version != previous_version:
@@ -279,46 +386,219 @@ def main():
                 last_received = started
                 last_frame = frame
 
-                detect_start = time.perf_counter()
-                result = detect_tapes(frame)
-                detect_ms = (
-                    time.perf_counter() - detect_start
-                ) * 1000
+                if (
+                    locked_result is not None
+                    and frame.shape[:2] != locked_shape
+                ):
+                    locked_result = None
+                    locked_shape = None
+                    samples.clear()
+                    last_lines = (None, None)
 
-                view, status = draw_result(frame, *result)
+                detect_ms = None
+
+                if motion == "unavailable":
+                    view = frame.copy()
+                    draw_reference_lines(view, last_lines)
+
+                    mode = "MOTOR STATE UNAVAILABLE"
+                    status = "BOUNDARIES UNAVAILABLE"
+
+                elif locked_result is not None:
+                    # 정지·확정 상태에서는 테이프를 다시 찾지 않는다.
+                    view, status = draw_result(
+                        frame,
+                        *locked_result,
+                    )
+                    mode = "LOCKED"
+
+                else:
+                    detect_start = time.perf_counter()
+                    result = detect_tapes(frame)
+
+                    detect_ms = (
+                        time.perf_counter() - detect_start
+                    ) * 1000
+
+                    view, status = draw_result(frame, *result)
+
+                    valid = status.startswith("BOUNDARIES OK")
+
+                    if valid:
+                        last_lines = (
+                            tuple(result[0]),
+                            tuple(result[1]),
+                        )
+                    else:
+                        # 과거 선은 참고용으로만 표시한다.
+                        draw_reference_lines(view, last_lines)
+
+                    if motion == "moving":
+                        samples.clear()
+                        mode = (
+                            "MOVING - UPDATING"
+                            if valid
+                            else "MOVING - BOUNDARIES UNAVAILABLE"
+                        )
+
+                    else:
+                        mode = "STATIONARY - CALIBRATING"
+
+                        if not valid:
+                            samples.clear()
+
+                        else:
+                            values = np.array(
+                                [*result[0], *result[1]],
+                                dtype=np.float64,
+                            )
+
+                            samples.append(values)
+
+                            # 전체 표본의 좌표 변화량을 확인한다.
+                            tolerance = max(
+                                5.0,
+                                frame.shape[1] * 0.02,
+                            )
+
+                            stacked = np.stack(samples)
+
+                            if np.max(
+                                np.ptp(stacked, axis=0)
+                            ) > tolerance:
+                                samples = [values]
+
+                            if len(samples) >= CONFIRM_COUNT:
+                                median = np.median(
+                                    np.stack(samples),
+                                    axis=0,
+                                )
+
+                                candidate = (
+                                    tuple(median[:4]),
+                                    tuple(median[4:]),
+                                    result[2],
+                                    result[3],
+                                )
+
+                                candidate_view, candidate_status = (
+                                    draw_result(frame, *candidate)
+                                )
+
+                                if candidate_status.startswith(
+                                    "BOUNDARIES OK"
+                                ):
+                                    locked_result = copy_result(
+                                        candidate
+                                    )
+                                    locked_shape = frame.shape[:2]
+
+                                    last_lines = (
+                                        locked_result[0],
+                                        locked_result[1],
+                                    )
+
+                                    view = candidate_view
+                                    status = candidate_status
+                                    mode = "LOCKED"
+
+                                    samples.clear()
+
+                                    print(
+                                        "[경계] 연속 5회 확인 완료 "
+                                        "-> 확정 유지",
+                                        flush=True,
+                                    )
+                                else:
+                                    samples.clear()
+
+                        if mode != "LOCKED":
+                            mode += (
+                                f" {len(samples)}/{CONFIRM_COUNT}"
+                            )
+
+                # 상태 배너
+                cv2.rectangle(
+                    view,
+                    (0, 0),
+                    (view.shape[1], 72),
+                    (30, 30, 30),
+                    -1,
+                )
+
+                color = (
+                    (0, 255, 0)
+                    if mode == "LOCKED"
+                    else (0, 165, 255)
+                )
+
+                cv2.putText(
+                    view,
+                    mode,
+                    (10, 25),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    color,
+                    1,
+                    cv2.LINE_AA,
+                )
+
+                cv2.putText(
+                    view,
+                    status,
+                    (10, 53),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (255, 255, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+
                 store.set_view(view)
 
                 if started - last_log >= 1:
+                    timing = (
+                        "재검출 안 함"
+                        if detect_ms is None
+                        else f"검출 처리={detect_ms:.2f}ms"
+                    )
+
                     print(
-                        f"[TAPE] {status} | "
-                        f"검출 처리={detect_ms:.2f}ms",
+                        f"[TAPE] {mode} | {status} | {timing}",
                         flush=True,
                     )
+
                     last_log = started
 
-            elif (
-                last_frame is not None
-                and started - last_received > 2
-            ):
-                # 수신 중단 시 과거 위험구역을 계속 표시하지 않는다.
-                stale = last_frame.copy()
-                cv2.rectangle(
-                    stale,
-                    (0, 0),
-                    (stale.shape[1], 40),
-                    (0, 0, 0),
-                    -1,
-                )
-                cv2.putText(
-                    stale,
-                    "SOURCE STALE - BOUNDARIES UNAVAILABLE",
-                    (10, 26),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5,
-                    (0, 165, 255),
-                    2,
-                )
-                store.set_view(stale)
+            elif started - last_received > 2:
+                # 영상 수신 중단 시 확정 경계도 해제
+                locked_result = None
+                locked_shape = None
+                samples.clear()
+                last_lines = (None, None)
+
+                if last_frame is not None:
+                    stale = last_frame.copy()
+
+                    cv2.rectangle(
+                        stale,
+                        (0, 0),
+                        (stale.shape[1], 40),
+                        (0, 0, 0),
+                        -1,
+                    )
+
+                    cv2.putText(
+                        stale,
+                        "SOURCE STALE - BOUNDARIES UNAVAILABLE",
+                        (10, 26),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.45,
+                        (0, 165, 255),
+                        1,
+                    )
+
+                    store.set_view(stale)
 
             stop.wait(
                 max(
