@@ -172,8 +172,20 @@ def draw_result(frame, red_line, yellow_line,
         red_y = line_y_at(red_line, xx)
         yellow_y = line_y_at(yellow_line, xx)
 
-        danger = yy <= red_y
-        warning = (yy > red_y) & (yy <= yellow_y)
+        # 검출한 테이프 양끝의 x 좌표
+        red_left, red_right = sorted((red_line[0], red_line[2]))
+        yellow_left, yellow_right = sorted(
+            (yellow_line[0], yellow_line[2])
+        )
+
+        # 테이프 길이 안쪽에서만 구역을 만든다.
+        red_width = (xx >= red_left) & (xx <= red_right)
+        yellow_width = (xx >= yellow_left) & (xx <= yellow_right)
+
+        danger = red_width & (yy <= red_y)
+
+        # 위험구역을 우선하고 나머지를 경고로 처리한다.
+        warning = yellow_width & (yy <= yellow_y) & ~danger
 
         # 위험구역: 빨간 경계 위쪽
         vis[danger] = (
