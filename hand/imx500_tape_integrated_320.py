@@ -1,23 +1,17 @@
+"""IMX500 손 마스크 + 모터 연동 테이프 구역 + MQTT + 원본/관제 스트림."""
 import time
-from hand.hand_mqtt_runtime import HandMQTT
+import threading
+import copy
+
 import cv2
 import numpy as np
-from picamera2 import Picamera2
-from picamera2.devices import IMX500
-from hand.tape_zone_preview import detect_tapes, line_y_at
-from hand.tape_zone_preview import read_motion
 
-
-import threading
 from common.mjpeg import start_mjpeg_server
-# ArUco 검출기: 프로그램 시작 시 한 번만 생성
-ARUCO_DICT = cv2.aruco.getPredefinedDictionary(
-    cv2.aruco.DICT_4X4_50
-)
-ARUCO_PARAMS = cv2.aruco.DetectorParameters()
-ARUCO_DETECTOR = cv2.aruco.ArucoDetector(
-    ARUCO_DICT, ARUCO_PARAMS
-)
+from hand.tape_zones import TapeZoneTracker, read_motion, draw_zones
+
+SIZE = 320
+CONF = 0.5
+MODEL = "/home/linux/stillsafe/models/v4_320/packaged/network.rpk"
 
 class CameraWorker:
     def __init__(self, camera, device):
@@ -55,7 +49,7 @@ class CameraWorker:
                     self.latest_frame = frame
                     if outputs is not None:
                         # 밀린 결과를 쌓지 않고 최신 결과만 보관한다.
-                        self.packet = (outputs, frame)
+                        self.packet = (outputs, frame, time.monotonic())
                         self.version += 1
                     self.condition.notify_all()
         except Exception as error:
@@ -100,537 +94,228 @@ class CameraWorker:
             self.condition.notify_all()
         self.thread.join(timeout=2)
 
-def draw_preview(frame, mask, boxes, keep, scores, zone,
-                 danger_pixels, warning_pixels):
-    """관제 화면: 슬림 상태 배너 + 구역 경계 + 손 마스크/위치."""
-    vis = frame.copy()
-    height, width = vis.shape[:2]
-    # 마스크·구역을 그리기 전 원본 640×480 영상에서 검출
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    marker_corners, marker_ids, _ = (
-        ([], None, [])
+
+def restore_hand_mask(outputs, shape):
+    boxes, scores, classes, coeffs, proto = outputs
+    keep = np.flatnonzero(
+        (scores >= CONF) & (classes == 0) & np.isfinite(boxes).all(axis=1)
     )
+    height, width = shape
+    union_mask = np.zeros((height, width), dtype=bool)
+    yy, xx = np.ogrid[:SIZE, :SIZE]
+    proto_flat = proto.reshape(proto.shape[0], -1)
+    for i in keep:
+        logits = (coeffs[i] @ proto_flat).reshape(proto.shape[1:])
+        logits = cv2.resize(logits, (SIZE, SIZE))
+        x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
+        mask = ((logits > 0) & (xx >= x1) & (xx < x2)
+                & (yy >= y1) & (yy < y2))
+        mask = cv2.resize(mask.astype(np.uint8), (width, height),
+                          interpolation=cv2.INTER_NEAREST)
+        union_mask |= mask.astype(bool)
+    return union_mask, boxes, keep
 
-    # 1. 상태별 배너: Pi B와 동일한 색상
-    if zone == "inner":
-        status = "DANGER"
-        banner_bg = (30, 30, 220)
-        hand_color = (30, 30, 230)
-    elif zone == "middle":
-        status = "WARNING"
-        banner_bg = (0, 140, 255)
-        hand_color = (0, 165, 255)
-    elif zone == "unavailable":
-        status = "BOUNDARIES UNAVAILABLE"
-        banner_bg = (90, 90, 90)
-        hand_color = (160, 160, 160)
-    else:
-        status = "SAFE"
-        banner_bg = (40, 150, 40)
-        hand_color = (60, 210, 60)
 
-    banner_text = f"{status} | Hands: {len(keep)}"
-
-    # 2. 손 영역: 연한 마스크 + 얇은 외곽선
-    vis[mask] = (
-        vis[mask] * 0.75
-        + np.array(hand_color, dtype=np.float32) * 0.25
-    ).astype(np.uint8)
-
-    contours, _ = cv2.findContours(
-        mask.astype(np.uint8),
-        cv2.RETR_EXTERNAL,
-        cv2.CHAIN_APPROX_SIMPLE,
-    )
-    cv2.drawContours(vis, contours, -1, hand_color, 1)
-
-    # 3. 판정에 사용하는 테이프 경계 표시
-    boundaries_valid = TAPE["masks"][0] is not None
-
-    for line, color in zip(
-        TAPE["lines"],
-        ((0, 0, 255), (0, 255, 255)),
-    ):
-        if line is None:
-            continue
-
-        x1, y1, x2, y2 = line
-
-        cv2.line(
-            vis,
-            (int(round(x1)), int(round(y1))),
-            (int(round(x2)), int(round(y2))),
-            color if boundaries_valid else (160, 160, 160),
-            2,
-        )
-
-    # 고정·이동·확인 중 상태를 배너에 함께 표시
-    if TAPE["locked"]:
-        tape_status = "LOCKED"
-    elif zone == "unavailable":
-        tape_status = f"CHECKING {len(TAPE['samples'])}/5"
-    else:
-        tape_status = "MOVING"
-
-    banner_text += f" | {tape_status}"
-
-    # 4. 손 위치: 바운딩 박스만 표시
+def draw_preview(frame, mask, boxes, keep, tracker, result):
+    vis = draw_zones(frame, tracker)
+    height, width = frame.shape[:2]
+    zone = result[0] if result is not None else None
+    color = ((30, 30, 220) if zone == "inner" else
+             (0, 165, 255) if zone == "middle" else
+             (40, 150, 40) if zone is not None else (100, 100, 100))
+    vis[mask] = (vis[mask] * 0.75 + np.array(color) * 0.25).astype(np.uint8)
+    contours, _ = cv2.findContours(mask.astype(np.uint8),
+                                   cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(vis, contours, -1, color, 1)
     for i in keep:
         x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
-        p1 = (
-            int(np.clip(round(x1 * width / SIZE), 0, width - 1)),
-            int(np.clip(round(y1 * height / SIZE), 0, height - 1)),
-        )
-        p2 = (
-            int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
-            int(np.clip(round(y2 * height / SIZE), 0, height - 1)),
-        )
-        cv2.rectangle(vis, p1, p2, hand_color, 2)
-
-    # 5. 좌측 상단 슬림 배너: Pi B와 동일한 설정
-    # 마지막에 그려 구역 경계선이 글자를 가리지 않게 한다.
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    font_scale = 0.65
-    thickness = 2
-    (tw, th), _ = cv2.getTextSize(
-        banner_text, font, font_scale, thickness
-    )
-    pad_x, pad_y = 12, 8
-    box_w, box_h = tw + pad_x * 2, th + pad_y * 2
-
-    overlay = vis.copy()
-    cv2.rectangle(
-        overlay,
-        (10, 10),
-        (10 + box_w, 10 + box_h),
-        banner_bg,
-        -1,
-    )
-    cv2.addWeighted(overlay, 0.80, vis, 0.20, 0, vis)
-    cv2.putText(
-        vis,
-        banner_text,
-        (10 + pad_x, 10 + pad_y + th),
-        font,
-        font_scale,
-        (255, 255, 255),
-        thickness,
-        cv2.LINE_AA,
-    )
-        # 임시 시험 구역: ID 0, 1, 2, 3이 모두 보일 때 표시
-    marker_centers = {}
-    if marker_ids is not None:
-        for corners, marker_id in zip(
-            marker_corners, marker_ids.flatten()
-        ):
-            marker_centers[int(marker_id)] = (
-                corners.reshape(4, 2).mean(axis=0)
-            )
-
-    if all(i in marker_centers for i in (0, 1, 2, 3)):
-        # 종이 기준: 왼쪽 위 → 오른쪽 위 → 오른쪽 아래 → 왼쪽 아래
-        image_points = np.array(
-            [marker_centers[i] for i in (0, 1, 2, 3)],
-            dtype=np.float32,
-        )
-        reference_points = np.array(
-            [[0, 0], [1, 0], [1, 1], [0, 1]],
-            dtype=np.float32,
-        )
-
-        transform = cv2.getPerspectiveTransform(
-            reference_points, image_points
-        )
-
-        # 마커 중심으로 둘러싸인 영역에서 안쪽에 시험 구역 설정
-        test_points = np.array(
-            [[[0.2, 0.2], [0.8, 0.2],
-              [0.8, 0.8], [0.2, 0.8]]],
-            dtype=np.float32,
-        )
-        projected = cv2.perspectiveTransform(
-            test_points, transform
-        )
-        polygon = np.rint(projected[0]).astype(np.int32)
-
-        cv2.polylines(
-            vis, [polygon], True, (255, 0, 255), 2,
-            cv2.LINE_AA,
-        )
-        cv2.putText(
-            vis,
-            "TEST ZONE",
-            tuple(polygon[0]),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            (255, 0, 255),
-            2,
-            cv2.LINE_AA,
-        )
-    # 모든 관제 표시를 그린 뒤 마커 테두리·ID 표시
-    if marker_ids is not None:
-        cv2.aruco.drawDetectedMarkers(
-            vis, marker_corners, marker_ids
-        )
-        detected_ids = sorted(
-            int(marker_id) for marker_id in marker_ids.flatten()
-        )
-        aruco_text = "ArUco IDs: " + ", ".join(
-            str(marker_id) for marker_id in detected_ids
-        )
-    else:
-        aruco_text = "ArUco IDs: none"
-
-    # 하단에 현재 검출된 ID 표시
-    cv2.putText(
-        vis,
-        aruco_text,
-        (10, height - 15),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.6,
-        (0, 0, 0),
-        3,
-        cv2.LINE_AA,
-    )
-    cv2.putText(
-        vis,
-        aruco_text,
-        (10, height - 15),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.6,
-        (255, 255, 255),
-        1,
-        cv2.LINE_AA,
-    )
-
+        p1 = (int(np.clip(round(x1 * width / SIZE), 0, width - 1)),
+              int(np.clip(round(y1 * height / SIZE), 0, height - 1)))
+        p2 = (int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
+              int(np.clip(round(y2 * height / SIZE), 0, height - 1)))
+        cv2.rectangle(vis, p1, p2, color, 1)
+    status = ("BOUNDARIES UNAVAILABLE" if zone is None else
+              "DANGER" if zone == "inner" else
+              "WARNING" if zone == "middle" else "SAFE")
+    cv2.rectangle(vis, (0, 0), (width, 64), color, -1)
+    cv2.putText(vis, f"{status} | Hands: {len(keep)}", (10, 25),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+    cv2.putText(vis, tracker.mode, (10, 52),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
     return vis
 
-MODEL = "/home/linux/stillsafe/models/v4_320/packaged/network.rpk"
-SIZE = 320
-CONF = 0.5
-WARNING = (107, 0, 533, 120)
-DANGER = (213, 0, 427, 60)
-
-LABELS = {
-    "none": "손 미검출",
-    "visible": "구역 밖",
-    "middle": "경고",
-    "inner": "위험",
-    "unavailable": "구역 확인 중",
-}
-
-imx500 = IMX500(MODEL)
-picam2 = Picamera2(imx500.camera_num)
-yy, xx = np.ogrid[:SIZE, :SIZE]
 
 
-def overlap_pixels(mask, rect):
-    x1, y1, x2, y2 = rect
-    return int(np.count_nonzero(mask[y1:y2, x1:x2]))
+class PreviewWorker:
+    """Render only the latest immutable snapshot, at most 15 times per second."""
+    def __init__(self, camera_worker, fps=15):
+        self.camera_worker = camera_worker
+        self.interval = 1.0 / fps
+        self.condition = threading.Condition()
+        self.stop_event = threading.Event()
+        self.pending = None
+        self.timings = []
+        self.error = None
+        self.thread = threading.Thread(target=self.run, daemon=True)
 
-def make_tape_zones(frame, red_line, yellow_line):
-    if red_line is None or yellow_line is None:
-        return None, None
+    def start(self):
+        self.thread.start()
 
-    height, width = frame.shape[:2]
+    def submit(self, frame, mask, boxes, keep, tracker, result):
+        # Arrays are replaced, never modified, after submission. Copy only
+        # tracker attributes so the renderer never reads changing state.
+        snapshot = copy.copy(tracker)
+        with self.condition:
+            self.pending = (frame, mask, boxes, keep, snapshot, result)
+            self.condition.notify()
 
-    # 수직선·잘못된 좌표 제외
-    for line in (red_line, yellow_line):
-        if not np.isfinite(line).all() or line[2] <= line[0]:
-            return None, None
-
-    # 빨간 선이 노란 선보다 위에 있는지 확인
-    if not all(
-        line_y_at(red_line, x) + 2 < line_y_at(yellow_line, x)
-        for x in (0, width - 1)
-    ):
-        return None, None
-
-    yy, xx = np.ogrid[:height, :width]
-
-    danger = (
-        (xx >= red_line[0])
-        & (xx <= red_line[2])
-        & (yy <= line_y_at(red_line, xx))
-    )
-
-    warning = (
-        (xx >= yellow_line[0])
-        & (xx <= yellow_line[2])
-        & (yy <= line_y_at(yellow_line, xx))
-        & ~danger
-    )
-
-    return danger, warning
-
-TAPE = {
-    "motion": None,
-    "shape": None,
-    "last_detect": float("-inf"),
-    "last_update": None,
-    "samples": [],
-    "locked": False,
-    "lines": (None, None),
-    "masks": (None, None),
-}
-
-
-def update_tape_zones(frame):
-    now = time.monotonic()
-    motion = read_motion()  # (상태, 각도)
-    state, position = motion
-    shape = frame.shape[:2]
-
-    # 모터 상태·각도·영상 크기 변경 또는 영상 중단 후 고정 해제
-    source_gap = (
-        TAPE["last_update"] is not None
-        and now - TAPE["last_update"] > 2.0
-    )
-
-    if (
-        motion != TAPE["motion"]
-        or shape != TAPE["shape"]
-        or source_gap
-    ):
-        TAPE["samples"].clear()
-        TAPE["locked"] = False
-        TAPE["masks"] = (None, None)
-        TAPE["lines"] = (None, None)
-        TAPE["last_detect"] = float("-inf")
-
-    TAPE["motion"] = motion
-    TAPE["shape"] = shape
-    TAPE["last_update"] = now
-
-    if state == "unavailable" or position is None:
-        TAPE["masks"] = (None, None)
-        return TAPE["masks"]
-
-    # 고정 상태에서는 손이 테이프를 가려도 재검출하지 않는다.
-    if TAPE["locked"]:
-        return TAPE["masks"]
-
-    # 테이프 검출은 초당 최대 5회
-    if now - TAPE["last_detect"] < 0.2:
-        return TAPE["masks"]
-
-    TAPE["last_detect"] = now
-    red, yellow, _, _ = detect_tapes(frame)
-    danger, warning = make_tape_zones(frame, red, yellow)
-
-    if danger is None:
-        TAPE["samples"].clear()
-        TAPE["masks"] = (None, None)
-        return TAPE["masks"]
-
-    TAPE["lines"] = (red, yellow)
-
-    if state == "moving":
-        TAPE["samples"].clear()
-        TAPE["masks"] = (danger, warning)
-        return TAPE["masks"]
-
-    # 정지 후 안정적인 좌표가 연속 5회 나오는지 확인
-    values = np.array([*red, *yellow], dtype=float)
-    TAPE["samples"].append(values)
-
-    tolerance = max(5.0, shape[1] * 0.02)
-    if np.max(np.ptp(np.stack(TAPE["samples"]), axis=0)) > tolerance:
-        TAPE["samples"] = [values]
-
-    TAPE["masks"] = (None, None)
-
-    if len(TAPE["samples"]) >= 5:
-        median = np.median(np.stack(TAPE["samples"]), axis=0)
-        red = tuple(median[:4])
-        yellow = tuple(median[4:])
-        masks = make_tape_zones(frame, red, yellow)
-
-        if masks[0] is not None:
-            TAPE["lines"] = (red, yellow)
-            TAPE["masks"] = masks
-            TAPE["locked"] = True
-            print("[테이프] 연속 5회 확인 완료 → 구역 고정", flush=True)
-
-        TAPE["samples"].clear()
-
-    return TAPE["masks"]
-
-sender = None
-camera_worker = None
-raw_server = None   # [추가] 8000번 원본 서버용 변수
-web_server = None
-
-try:
-    sender = HandMQTT()
-    config = picam2.create_preview_configuration(
-        main={"size": (640, 480), "format": "RGB888"},
-        controls={"FrameRate": 30},
-        buffer_count=4,
-    )
-    picam2.configure(config)
-    full_sensor = (0, 0, 4056, 3040)
-    imx500.set_inference_roi_abs(full_sensor)
-    picam2.set_controls({"ScalerCrop": full_sensor})
-
-    imx500.show_network_fw_progress_bar()
-    picam2.start()
-    print("준비 중 — 3초 후 시작합니다.", flush=True)
-    time.sleep(3)
-    camera_worker = CameraWorker(picam2, imx500)
-    camera_worker.start()
-
-    # [추가] 8000번: 원본 영상 송출
-    raw_server = start_mjpeg_server(
-        camera_worker.get_frame, port=8000, fps=30
-    )
-    # [수정] 8001번: 마스킹 관제 영상 송출
-    web_server = start_mjpeg_server(
-        camera_worker.get_view, port=8001, fps=30
-    )
-    print("원본 영상: http://<Pi-A-IP>:8000/", flush=True)
-    print("관제 영상: http://<Pi-A-IP>:8001/", flush=True)
-    
-    perf_start = time.perf_counter()
-    perf_post = []
-    perf_draw = []
-    
-    previous = None
-    last_print = 0.0
-    last_missing_print = 0.0
-    first_output = True
-    processed = 0
-
-    print("MQTT 연속 판정을 시작합니다. 중단: Ctrl+C", flush=True)
-
-    while True:
-        packet = camera_worker.next_result()
-        if packet is None:
-            continue
-        outputs, frame = packet
-
-        if first_output:
-            print("출력 크기:", [np.asarray(o).shape for o in outputs],
-                  flush=True)
-            first_output = False
-        
-        post_start = time.perf_counter()
-        boxes, scores, classes, coeffs, proto = outputs
-        keep = np.flatnonzero(
-            (scores >= CONF)
-            & (classes == 0)
-            & np.isfinite(boxes).all(axis=1)
-        )
-
-        height, width = frame.shape[:2]
-        union_mask = np.zeros((height, width), dtype=bool)
-        proto_flat = proto.reshape(proto.shape[0], -1)
-
-        for i in keep:
-            logits = coeffs[i] @ proto_flat
-            logits = logits.reshape(proto.shape[1:])
-            logits = cv2.resize(logits, (SIZE, SIZE))
-
-            x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
-            mask = (
-                (logits > 0)
-                & (xx >= x1) & (xx < x2)
-                & (yy >= y1) & (yy < y2)
-            )
-            mask = cv2.resize(
-                mask.astype(np.uint8), (width, height),
-                interpolation=cv2.INTER_NEAREST,
-            )
-            union_mask |= mask.astype(bool)
-
-        danger_area, warning_area = update_tape_zones(frame)
-
-        if danger_area is None:
-            danger_pixels = 0
-            warning_pixels = 0
-            zone = "unavailable"
-        else:
-            danger_pixels = int(
-                np.count_nonzero(union_mask & danger_area)
-            )
-            warning_pixels = int(
-                np.count_nonzero(union_mask & warning_area)
-            )
-
-            if danger_pixels > 0:
-                zone = "inner"
-            elif warning_pixels > 0:
-                zone = "middle"
-            elif union_mask.any():
-                zone = "visible"
-            else:
-                zone = "none"
-            
-        post_end = time.perf_counter()
-        if zone == "unavailable":
-            sender.invalidate()
-        else:
-            sender.update(
-                zone, len(keep), danger_pixels, warning_pixels
-            )
-        draw_start = time.perf_counter()
-
-        view = draw_preview(
-            frame, union_mask, boxes, keep, scores, zone,
-            danger_pixels, warning_pixels,
-        )
-        camera_worker.set_view(view)
-
-        draw_end = time.perf_counter()
-
-        perf_post.append((post_end - post_start) * 1000)
-        perf_draw.append((draw_end - draw_start) * 1000)
-        elapsed = draw_end - perf_start
-
-        if elapsed >= 5:
-            print(
-                f"[PERF] 판정FPS={len(perf_post) / elapsed:.2f} | "
-                f"후처리·판정 평균={np.mean(perf_post):.2f}ms "
-                f"P95={np.percentile(perf_post, 95):.2f}ms | "
-                f"관제화면 생성 평균={np.mean(perf_draw):.2f}ms",
-                flush=True,
-            )
-            perf_post.clear()
-            perf_draw.clear()
-            perf_start = time.perf_counter()
-
-        processed += 1
-        now = time.monotonic()
-        if zone != previous or now - last_print >= 1:
-            print(
-                f"판정={LABELS[zone]} ({zone}) | "
-                f"손 후보={len(keep)} | "
-                f"위험 픽셀={danger_pixels} | "
-                f"경고 픽셀={warning_pixels}",
-                flush=True,
-            )
-            previous = zone
-            last_print = now
-
-except KeyboardInterrupt:
-    print("\n사용자가 중단했습니다.", flush=True)
-finally:
-    try:
+    def run(self):
+        next_draw = 0.0
         try:
-            if raw_server is not None:
-                raw_server.shutdown()
-                raw_server.server_close()
-            if web_server is not None:
-                web_server.shutdown()
-                web_server.server_close()
+            while not self.stop_event.is_set():
+                with self.condition:
+                    self.condition.wait_for(
+                        lambda: self.pending is not None or self.stop_event.is_set())
+                if self.stop_event.wait(max(0.0, next_draw - time.monotonic())):
+                    break
+                with self.condition:
+                    if self.stop_event.is_set():
+                        break
+                    packet, self.pending = self.pending, None
+                started = time.perf_counter()
+                self.camera_worker.set_view(draw_preview(*packet))
+                duration = (time.perf_counter() - started) * 1000
+                with self.condition:
+                    self.timings.append(duration)
+                    self.timings = self.timings[-300:]
+                next_draw = time.monotonic() + self.interval
+        except Exception as error:
+            self.error = error
+
+    def take_timings(self):
+        if self.error is not None:
+            raise RuntimeError("관제 화면 생성 실패") from self.error
+        with self.condition:
+            timings, self.timings = self.timings, []
+        return timings
+
+    def close(self):
+        self.stop_event.set()
+        with self.condition:
+            self.condition.notify_all()
+        self.thread.join(timeout=2)
+
+
+def main():
+    # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
+    from picamera2 import Picamera2
+    from picamera2.devices import IMX500
+    from hand.hand_mqtt_runtime import HandMQTT
+
+    sender = worker = preview = picam2 = None
+    servers = []
+    tracker = TapeZoneTracker()
+    try:
+        imx500 = IMX500(MODEL)
+        picam2 = Picamera2(imx500.camera_num)
+        config = picam2.create_preview_configuration(
+            main={"size": (640, 480), "format": "RGB888"},
+            controls={"FrameRate": 30}, buffer_count=4,
+        )
+        picam2.configure(config)
+        full_sensor = (0, 0, 4056, 3040)
+        imx500.set_inference_roi_abs(full_sensor)
+        picam2.set_controls({"ScalerCrop": full_sensor})
+        imx500.show_network_fw_progress_bar()
+        picam2.start()
+        print("준비 중 — 3초 후 시작합니다.", flush=True)
+        time.sleep(3)
+        sender = HandMQTT()
+        worker = CameraWorker(picam2, imx500)
+        worker.start()
+        preview = PreviewWorker(worker)
+        preview.start()
+        servers.append(start_mjpeg_server(worker.get_frame, port=8000, fps=10))
+        servers.append(start_mjpeg_server(worker.get_view, port=8001, fps=15))
+        print("원본: http://<Pi-A-IP>:8000/ | 관제: http://<Pi-A-IP>:8001/", flush=True)
+        print("모터: 별도 터미널에서 python3 -m hand.camera_tilt", flush=True)
+        previous = None
+        last_log = last_output = time.monotonic()
+        last_frame = None
+        perf_start = time.perf_counter()
+        perf_post, perf_age = [], []
+        while True:
+            packet = worker.next_result()
+            now = time.monotonic()
+            if packet is None:
+                if now - last_output > 2:
+                    tracker.invalidate()
+                    sender.invalidate()
+                    if last_frame is not None:
+                        empty = np.zeros(last_frame.shape[:2], dtype=bool)
+                        preview.submit(
+                            last_frame, empty, np.empty((0, 4)), [], tracker, None,
+                        )
+                continue
+            last_output = now
+            outputs, frame, received_at = packet
+            last_frame = frame
+            started = time.perf_counter()
+            tracker.update(frame, read_motion(), now)
+            mask, boxes, keep = restore_hand_mask(outputs, frame.shape[:2])
+            result = tracker.classify(mask)
+            if result is None:
+                sender.invalidate()
+            else:
+                zone, danger_pixels, warning_pixels = result
+                sender.update(zone, len(keep), danger_pixels, warning_pixels)
+            post_end = time.perf_counter()
+            preview.submit(frame, mask, boxes, keep, tracker, result)
+            ended = time.perf_counter()
+            perf_post.append((post_end - started) * 1000)
+            perf_age.append((time.monotonic() - received_at) * 1000)
+            state = (tracker.mode, None if result is None else result[0])
+            if state != previous or now - last_log >= 1:
+                print(f"[HAND] {tracker.mode} | result={result} | hands={len(keep)}",
+                      flush=True)
+                previous, last_log = state, now
+            elapsed = ended - perf_start
+            if elapsed >= 5:
+                draw_times = preview.take_timings()
+                draw_mean = float(np.mean(draw_times)) if draw_times else 0.0
+                print(
+                    f"[PERF] 판정FPS={len(perf_post) / elapsed:.2f} | "
+                    f"테이프·후처리·판정 평균={np.mean(perf_post):.2f}ms "
+                    f"P95={np.percentile(perf_post, 95):.2f}ms | "
+                    f"관제화면 생성 평균={draw_mean:.2f}ms | "
+                    f"수신→판정제출 P95={np.percentile(perf_age, 95):.2f}ms",
+                    flush=True,
+                )
+                perf_post.clear()
+                perf_age.clear()
+                perf_start = time.perf_counter()
+    except KeyboardInterrupt:
+        print("\\n사용자가 중단했습니다.", flush=True)
+    finally:
+        # 정리 과정에서도 기존 판정을 재전송하지 않는다.
+        if sender is not None:
+            sender.invalidate()
+            sender.close()
+        try:
+            for server in servers:
+                server.shutdown()
+                server.server_close()
         finally:
             try:
-                if camera_worker is not None:
-                    camera_worker.close()
+                if preview is not None:
+                    preview.close()
+                if worker is not None:
+                    worker.close()
             finally:
-                picam2.close()
-    finally:
-        if sender is not None:
-            sender.close()
+                if picam2 is not None:
+                    picam2.close()
 
-print("연속 판정 종료", flush=True)
+
+if __name__ == "__main__":
+    main()
+
