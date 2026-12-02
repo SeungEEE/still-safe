@@ -1,4 +1,4 @@
-TWO_PERSON_SEC = 3
+TWO_PERSON_SEC = 10   # 2인 1조: 1명 이하가 이 시간(초) 이어지면 1단계(주의)
 
 def decide_level(hand, fall, all_ok, short_sec):
     """hand, fall: 마지막으로 받은 메시지 (딕셔너리)
@@ -81,7 +81,7 @@ CASES = [
     ("경고 구역",               make_hand(middle=True), make_fall(),                True,  0,   2, "hand_middle"),
     ("위험 구역",               make_hand(inner=True),  make_fall(),                True,  0,   3, "hand_inner"),
     ("쓰러짐",                  make_hand(),            make_fall(fall=True),       True,  0,   3, "fall"),
-    ("인원 부족 10초",           make_hand(),            make_fall(people=1),        True,  10,   1, "two_people"),
+    ("인원 부족 15초",           make_hand(),            make_fall(people=1),        True,  15,   1, "two_people"),
     ("장치 이상",               make_hand(),            make_fall(),                False, 0,   3, "device_error"),
 
     # 우선순위: 둘 이상 동시에 걸릴 때 (높은 단계, 같은 단계면 위에서 먼저 검사한 것)
@@ -92,9 +92,10 @@ CASES = [
     ("쓰러짐 + 사람 1명",       make_hand(),            make_fall(fall=True, people=1), True, 5, 3, "fall"),
     ("경고 구역 + 인원 부족",   make_hand(middle=True), make_fall(people=1),        True,  5,   2, "hand_middle"),
 
-    # 경계값: TWO_PERSON_SEC = 3
-    ("인원 부족 2.9초",         make_hand(),            make_fall(people=1),        True,  2.9, 0, "safe"),
-    ("인원 부족 정확히 3초",    make_hand(),            make_fall(people=1),        True,  3,   1, "two_people"),
+    # 경계값: TWO_PERSON_SEC = 10
+    ("인원 부족 9.9초",         make_hand(),            make_fall(people=1),        True,  9.9, 0, "safe"),
+    ("인원 부족 정확히 10초",   make_hand(),            make_fall(people=1),        True,  10,  1, "two_people"),
+    ("인원 부족 5초는 아직 안전", make_hand(),          make_fall(people=1),        True,  5,   0, "safe"),
     ("인원 부족 1초",           make_hand(),            make_fall(people=1),        True,  1,   0, "safe"),
 
     # zone과 signal이 다를 때: 판단은 확정값(signal)으로만 한다
@@ -122,8 +123,8 @@ RESTART_CASES = [
 ACTIVE_CASES = [
     ("안전",                    make_hand(),            make_fall(),                True,  0, ["safe"]),
     ("위험 구역 + 쓰러짐",      make_hand(inner=True),  make_fall(fall=True),       True,  0, ["hand_inner", "fall"]),
-    ("쓰러짐 + 경고 + 인원 부족", make_hand(middle=True), make_fall(fall=True, people=1), True, 5, ["fall", "hand_middle", "two_people"]),
-    ("경고 구역 + 인원 부족",   make_hand(middle=True), make_fall(people=1),        True,  5, ["hand_middle", "two_people"]),
+    ("쓰러짐 + 경고 + 인원 부족", make_hand(middle=True), make_fall(fall=True, people=1), True, 12, ["fall", "hand_middle", "two_people"]),
+    ("경고 구역 + 인원 부족",   make_hand(middle=True), make_fall(people=1),        True,  12, ["hand_middle", "two_people"]),
     ("장치 이상이면 그것만",    make_hand(inner=True),  make_fall(fall=True),       False, 0, ["device_error"]),
 ]
 

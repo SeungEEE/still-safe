@@ -162,7 +162,7 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 | 3 | `hand_inner` | 손 위험 구역 (`signal.inner`) |
 | 3 | `fall` | 쓰러짐 확정 (`signal.fall`) |
 | 2 | `hand_middle` | 손 경고 구역 (`signal.middle`) |
-| 1 | `two_people` | `people < 2`가 3초 이상 이어짐 |
+| 1 | `two_people` | `people < 2`가 10초 이상 이어짐 |
 | 0 | `safe` | 해당 없음 |
 
 - 판단은 확정값 `signal`로만 한다. `zone`(한 프레임 값)이 `inner`여도 `signal.inner`가 `false`면 아직 안전이다.
@@ -176,7 +176,7 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 | --- | --- | --- |
 | `TIMEOUT_SEC` | 3 | 장치 끊김 기준 |
 | `HOLD_SEC` | 2 | 주의·경고 유지 시간 |
-| `TWO_PERSON_SEC` | 3 | 인원 부족 지속 기준 (**팀 미정**, 임시값) |
+| `TWO_PERSON_SEC` | 10 | 인원 부족 지속 기준 (초). 잠깐 가려지거나 자리를 비울 때 주의가 뜨지 않게 |
 | `PING_SEC` | 0.2 | `PING` 보내는 간격 |
 | `PONG_TIMEOUT_SEC` | 1 | 이 시간 넘게 `PONG`이 없으면 응답 없음 |
 | `REOPEN_SEC` | 2 | 포트가 닫혔을 때 다시 열어 보는 간격 |
