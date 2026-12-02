@@ -8,7 +8,14 @@ from picamera2.devices import IMX500
 
 import threading
 from common.mjpeg import start_mjpeg_server
-
+# ArUco 검출기: 프로그램 시작 시 한 번만 생성
+ARUCO_DICT = cv2.aruco.getPredefinedDictionary(
+    cv2.aruco.DICT_4X4_50
+)
+ARUCO_PARAMS = cv2.aruco.DetectorParameters()
+ARUCO_DETECTOR = cv2.aruco.ArucoDetector(
+    ARUCO_DICT, ARUCO_PARAMS
+)
 
 class CameraWorker:
     def __init__(self, camera, device):
@@ -96,6 +103,11 @@ def draw_preview(frame, mask, boxes, keep, scores, zone,
     """관제 화면: 슬림 상태 배너 + 구역 경계 + 손 마스크/위치."""
     vis = frame.copy()
     height, width = vis.shape[:2]
+    # 마스크·구역을 그리기 전 원본 640×480 영상에서 검출
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    marker_corners, marker_ids, _ = (
+        ARUCO_DETECTOR.detectMarkers(gray)
+    )
 
     # 1. 상태별 배너: Pi B와 동일한 색상
     if zone == "inner":
@@ -181,6 +193,41 @@ def draw_preview(frame, mask, boxes, keep, scores, zone,
         font_scale,
         (255, 255, 255),
         thickness,
+        cv2.LINE_AA,
+    )
+    # 모든 관제 표시를 그린 뒤 마커 테두리·ID 표시
+    if marker_ids is not None:
+        cv2.aruco.drawDetectedMarkers(
+            vis, marker_corners, marker_ids
+        )
+        detected_ids = sorted(
+            int(marker_id) for marker_id in marker_ids.flatten()
+        )
+        aruco_text = "ArUco IDs: " + ", ".join(
+            str(marker_id) for marker_id in detected_ids
+        )
+    else:
+        aruco_text = "ArUco IDs: none"
+
+    # 하단에 현재 검출된 ID 표시
+    cv2.putText(
+        vis,
+        aruco_text,
+        (10, height - 15),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (0, 0, 0),
+        3,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        vis,
+        aruco_text,
+        (10, height - 15),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (255, 255, 255),
+        1,
         cv2.LINE_AA,
     )
 
