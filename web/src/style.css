@@ -316,6 +316,16 @@ body.no-scroll { overflow: hidden; }
 .chip.l3 { background: var(--red-weak); } .chip.l3 b { color: var(--red); }
 .chip.l2 { background: var(--orange-weak); } .chip.l2 b { color: var(--orange); }
 .chip.l1 { background: var(--yellow-weak); } .chip.l1 b { color: var(--yellow-ink); }
+/* 기록 CSV 내려받기 */
+.log-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.file-btn {
+  display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border-radius: 10px;
+  background: var(--blue); color: #fff; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer;
+}
+.file-btn.ghost { background: var(--grey-100); color: var(--grey-700); }
+.file-btn[aria-disabled="true"] { background: var(--grey-100); color: var(--grey-400); cursor: default; pointer-events: none; }
+.file-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.log-files-msg { font-size: 13px; color: var(--grey-500); }
 
 /* ---------- 중앙 응답 없음 ---------- */
 .dim { position: fixed; inset: 0; z-index: 40; background: var(--dim); display: flex; align-items: center; justify-content: center; padding: 24px; }

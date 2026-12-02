@@ -1,7 +1,8 @@
 import mqtt from "mqtt";
 import "./style.css";
 import {
-  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_TOPIC, MQTT_URL, RESULT_TOPIC,
+  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_FILES_REFRESH_MS, LOG_FILES_URL,
+  LOG_TOPIC, MQTT_URL, RESULT_TOPIC,
   RESULT_WAIT_MS, SCREEN_AUTO_QUERY, STALE_MS, STATE_TOPIC, VIEW,
 } from "./config";
 import {
@@ -110,7 +111,47 @@ function renderLog(snap: LogSnapshot) {
     return tr;
   });
   if (rows.length) body.replaceChildren(...rows);
+
+  refreshLogFiles(); // 새 기록이 생겼으니 오늘 파일이 막 만들어졌을 수 있음
 }
+
+// ---------- 기록 CSV 내려받기 ----------
+// "오늘"은 접속한 기기 시계가 아니라 Pi C 서버가 알려 준 날짜 (중앙이 파일 이름을 정하는 기준과 같음)
+
+async function refreshLogFiles() {
+  const btn = $<HTMLAnchorElement>("log-today");
+  const msg = $("log-files-msg");
+  const off = (text: string) => {
+    btn.removeAttribute("href");
+    btn.removeAttribute("download");
+    btn.setAttribute("aria-disabled", "true");
+    msg.textContent = text;
+  };
+  try {
+    const res = await fetch(`${LOG_FILES_URL}index.json`, { cache: "no-store" });
+    if (!res.ok) throw new Error(String(res.status));
+    const data: unknown = await res.json();
+    if (typeof data !== "object" || data === null) throw new Error("형식");
+    const { today, files } = data as { today?: unknown; files?: unknown };
+    if (typeof today !== "string" || !Array.isArray(files)) throw new Error("형식");
+
+    const name = `${today}.csv`;
+    btn.textContent = `오늘(${today.slice(5)}) 기록 받기 (CSV)`;
+    if (files.includes(name)) {
+      btn.href = `${LOG_FILES_URL}${name}`;
+      btn.setAttribute("download", name);
+      btn.removeAttribute("aria-disabled");
+      msg.textContent = `파일 ${files.length}개 보관 중`;
+    } else {
+      off("오늘 기록이 아직 없어요. 중앙이 첫 기록을 남기면 받을 수 있어요");
+    }
+  } catch {
+    off("기록 파일은 Pi C 웹 서버로 열었을 때만 받을 수 있어요");
+  }
+}
+
+refreshLogFiles();
+setInterval(refreshLogFiles, LOG_FILES_REFRESH_MS);
 
 // ---------- 중앙 상태 ----------
 

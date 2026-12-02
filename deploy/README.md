@@ -6,7 +6,8 @@
 | 파일 | 하는 일 |
 | --- | --- |
 | `stillsafe-central.service` | 중앙(`python -m central.main`). 죽으면 2초 뒤 다시 켬 |
-| `stillsafe-web.service` | 모니터링 웹(`web/dist`)을 8080 포트로 제공 |
+| `stillsafe-web.service` | `web_server.py`로 모니터링 웹(`web/dist`)과 기록 CSV(`/logs/`)를 8080 포트로 제공 |
+| `web_server.py` | 웹 서버 (파이썬 기본 기능만). `/` = `web/dist`, `/logs/` = 날짜별 기록 목록, `/logs/YYYY-MM-DD.csv` = 내려받기 |
 | `stillsafe-speaker.service` | USB 스피커 음성 안내(`python -m speaker.main`). 스피커 이름 설정은 `speaker/README.md` |
 
 사용자 `linux`, 레포 위치 `/home/linux/still-safe/still-safe` 기준이다. 다르면 파일 안의 경로를 고친다.

@@ -146,6 +146,12 @@
         </div>
         <!-- 오늘 요약 (위험 몇 번 등), 기록을 받으면 채움 -->
         <div class="log-sum" id="log-sum" hidden></div>
+        <!-- 기록 CSV 내려받기 (Pi C 웹 서버 deploy/web_server.py 의 /logs/). 기록 패널 안이라 7인치에서는 같이 숨겨짐 -->
+        <div class="log-files">
+          <a id="log-today" class="file-btn" aria-disabled="true">오늘 기록 받기 (CSV)</a>
+          <a id="log-all" class="file-btn ghost" href="/logs/" target="_blank" rel="noopener">지난 기록</a>
+          <span id="log-files-msg" class="log-files-msg">기록 파일을 확인하고 있어요</span>
+        </div>
         <div class="table-wrap">
           <table class="table">
             <thead><tr><th>시각</th><th>구분</th><th>내용</th></tr></thead>

@@ -31,6 +31,7 @@ TypeScript + Vite.
 - 위쪽 칩: **오늘 요약** (위험·경고·주의로 올라간 횟수, 재가동, 재가동 거부, 장치 끊김)
 - 표: 최근 30개, 새 것이 위. 구분 칸은 단계 변화면 단계 배지, 아니면 `장치`·`재가동`·`기계`·`ESP32`·`중앙`
 - 위험이 겹쳤으면 내용에 "(함께: 쓰러진 사람이 있어요)"처럼 같이 보여 준다.
+- **오늘 기록 받기 (CSV)** 버튼: Pi C 웹 서버의 `/logs/index.json`에서 Pi C 날짜와 파일 목록을 받아, 오늘 파일이 있으면 내려받기(원본 이름), 없으면 "오늘 기록이 아직 없어요". **지난 기록**은 `/logs/` 목록을 새 탭으로. 노트북 개발 서버(`npm run dev`)에서는 `/logs/`가 없어서 안내 문구만 나온다
 - 기록 형식과 CSV 파일은 `central/README.md` "기록 (7단계)"
 
 ```
@@ -113,7 +114,7 @@ npm run build        # web/dist 가 만들어진다
 ```
 `web/dist` 폴더를 Pi C로 옮겨서 웹 서버로 제공한다. 간단히는
 ```bash
-python3 -m http.server 8080 -d web/dist
+python3 deploy/web_server.py        # 레포 맨 위에서. web/dist + 기록 /logs/ (서비스: deploy/stillsafe-web.service)
 ```
 휴대폰에서 `http://<Pi C 주소>:8080/?cam_a=...&cam_b=...`. 브로커 주소는 페이지를 연 Pi C로 자동으로 잡힌다.
 
