@@ -81,7 +81,7 @@ CASES = [
     ("경고 구역",               make_hand(middle=True), make_fall(),                True,  0,   2, "hand_middle"),
     ("위험 구역",               make_hand(inner=True),  make_fall(),                True,  0,   3, "hand_inner"),
     ("쓰러짐",                  make_hand(),            make_fall(fall=True),       True,  0,   3, "fall"),
-    ("인원 부족 5초",           make_hand(),            make_fall(people=1),        True,  5,   1, "two_people"),
+    ("인원 부족 10초",           make_hand(),            make_fall(people=1),        True,  10,   1, "two_people"),
     ("장치 이상",               make_hand(),            make_fall(),                False, 0,   3, "device_error"),
 
     # 우선순위: 둘 이상 동시에 걸릴 때 (높은 단계, 같은 단계면 위에서 먼저 검사한 것)
