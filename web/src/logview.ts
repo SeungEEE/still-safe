@@ -167,7 +167,8 @@ async function load() {
   const seq = ++loadSeq;
   if (!serverOk) {
     events = snap?.events ?? [];
-    note = "";
+    // 날짜 칸이 지난 날짜로 남아 있어도 목록은 MQTT 최근 기록이라는 걸 알린다
+    note = "기록 파일에 연결하지 못해서, 중앙이 보낸 최근 기록만 보여요.";
     render();
     return;
   }
@@ -200,13 +201,23 @@ async function refreshIndex() {
     const data: unknown = await res.json();
     const { today: t, files: f } = (data ?? {}) as { today?: unknown; files?: unknown };
     if (typeof t !== "string" || !Array.isArray(f)) throw new Error("형식");
+    const recovered = !serverOk;              // 직전까지 /logs 를 못 써서 MQTT 기록을 보여 주고 있었음
     const wasToday = selected === null || selected === today;
     serverOk = true;
     today = t;
     files = f.filter((x): x is string => typeof x === "string");
-    if (wasToday) selected = today;          // 오늘을 보고 있었으면 날짜가 바뀌어도 오늘을 따라감
+    let moved = false;
+    if (wasToday) {
+      moved = selected !== today;             // 오늘을 보고 있었으면 날짜가 바뀌어도(자정) 오늘을 따라감
+      selected = today;
+    } else if (!files.includes(`${selected}.csv`)) {
+      selected = today;                       // 보던 지난 날짜 파일이 지워졌으면(보관 기간) 오늘로
+      expanded = false;
+      moved = true;
+    }
     renderDates();
-    if (selected === today) await load();     // 오늘은 계속 바뀌므로 다시 읽음 (지난 날짜는 그대로)
+    // 다시 읽는 경우: 오늘(계속 바뀜), 연결 복구(목록이 MQTT 기록이었음), 날짜가 바뀜. 그 밖의 지난 날짜는 그대로
+    if (selected === today || recovered || moved) await load();
     else render();
   } catch {
     serverOk = false;
