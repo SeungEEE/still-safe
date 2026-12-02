@@ -106,7 +106,7 @@ def draw_preview(frame, mask, boxes, keep, scores, zone,
     # 마스크·구역을 그리기 전 원본 640×480 영상에서 검출
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     marker_corners, marker_ids, _ = (
-        ARUCO_DETECTOR.detectMarkers(gray)
+        ([], None, [])
     )
 
     # 1. 상태별 배너: Pi B와 동일한 색상
