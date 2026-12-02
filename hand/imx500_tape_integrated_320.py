@@ -144,19 +144,35 @@ def draw_preview(frame, mask, boxes, keep, scores, zone,
     )
     cv2.drawContours(vis, contours, -1, hand_color, 1)
 
-    # 3. 경고·위험 구역: 기존 판정 좌표 그대로 표시
-    for rect, color in (
-        (WARNING, (0, 140, 255)),
-        (DANGER, (30, 30, 220)),
+    # 3. 판정에 사용하는 테이프 경계 표시
+    boundaries_valid = TAPE["masks"][0] is not None
+
+    for line, color in zip(
+        TAPE["lines"],
+        ((0, 0, 255), (0, 255, 255)),
     ):
-        x1, y1, x2, y2 = rect
-        cv2.rectangle(
+        if line is None:
+            continue
+
+        x1, y1, x2, y2 = line
+
+        cv2.line(
             vis,
-            (x1, y1),
-            (x2 - 1, y2 - 1),
-            color,
-            1,
+            (int(round(x1)), int(round(y1))),
+            (int(round(x2)), int(round(y2))),
+            color if boundaries_valid else (160, 160, 160),
+            2,
         )
+
+    # 고정·이동·확인 중 상태를 배너에 함께 표시
+    if TAPE["locked"]:
+        tape_status = "LOCKED"
+    elif zone == "unavailable":
+        tape_status = f"CHECKING {len(TAPE['samples'])}/5"
+    else:
+        tape_status = "MOVING"
+
+    banner_text += f" | {tape_status}"
 
     # 4. 손 위치: 바운딩 박스만 표시
     for i in keep:
