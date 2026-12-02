@@ -231,10 +231,9 @@ def main():
                     "moving"
                     if motion_now < motion_until
                     else "stationary"
-            )
-
-            publish_motion(state, m)
-            last_state_write = motion_now
+                )
+                publish_motion(state, m)
+                last_state_write = motion_now
 
             if t0 - last_print > 0.2:
                 sys.stdout.write(f"\r좌우 {m.angle['pan']:5.1f}°   위아래 {m.angle['tilt']:5.1f}°   ")
