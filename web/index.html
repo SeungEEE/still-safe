@@ -142,12 +142,14 @@
       <section class="panel" id="log">
         <div class="panel-head">
           <h3>기록</h3>
-          <span class="panel-aside">이 화면을 연 뒤의 단계 변화</span>
+          <span class="panel-aside" id="log-date">중앙이 남긴 기록</span>
         </div>
+        <!-- 오늘 요약 (위험 몇 번 등), 기록을 받으면 채움 -->
+        <div class="log-sum" id="log-sum" hidden></div>
         <div class="table-wrap">
           <table class="table">
-            <thead><tr><th>시각</th><th>단계</th><th>내용</th></tr></thead>
-            <tbody id="log-body"><tr class="empty"><td colspan="3">아직 변화가 없어요</td></tr></tbody>
+            <thead><tr><th>시각</th><th>구분</th><th>내용</th></tr></thead>
+            <tbody id="log-body"><tr class="empty"><td colspan="3">아직 기록이 없어요</td></tr></tbody>
           </table>
         </div>
       </section>

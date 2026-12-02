@@ -22,3 +22,6 @@ c_cpp_properties.json
 node_modules/
 web/dist/
 .env
+
+# 중앙 사건 기록 (central/eventlog.py)
+logs/

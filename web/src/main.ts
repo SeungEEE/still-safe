@@ -1,15 +1,16 @@
 import mqtt from "mqtt";
 import "./style.css";
 import {
-  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, MQTT_URL, RESULT_TOPIC,
+  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_TOPIC, MQTT_URL, RESULT_TOPIC,
   RESULT_WAIT_MS, SCREEN_AUTO_QUERY, STALE_MS, STATE_TOPIC, VIEW,
 } from "./config";
 import {
-  type CentralState, type FallMsg, type HandMsg, type Level,
-  LEVEL_NAME, LEVEL_TITLE, ZONE_TEXT, parseFall, parseHand, parseResult, parseState, reasonText, restartReasonText,
+  type CentralState, type FallMsg, type HandMsg, type Level, type LogSnapshot,
+  KIND_TAG, LEVEL_NAME, LEVEL_TITLE, ZONE_TEXT, eventText, parseFall, parseHand, parseLog, parseResult, parseState,
+  reasonText, restartReasonText,
 } from "./state";
 
-const MAX_LOG = 20;
+const MAX_LOG = 30;
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -56,29 +57,62 @@ function setDevice(id: string, ok: boolean | null, sub?: string) {
   if (sub !== undefined) row.querySelector("small")!.textContent = sub;
 }
 
-// ---------- 기록 표 ----------
+// ---------- 기록 표 + 오늘 요약 ----------
+// 중앙이 남긴 기록(stillsafe/central/log, retain)을 그대로 그린다. 새로고침하거나 휴대폰으로 새로 열어도 같다.
 
-function addLog(level: Level, reason: string) {
+const SUMMARY: [key: string, label: string, tone: string][] = [
+  ["danger", "위험", "l3"],
+  ["warning", "경고", "l2"],
+  ["caution", "주의", "l1"],
+  ["restart_ok", "재가동", ""],
+  ["restart_fail", "재가동 거부", ""],
+  ["device_lost", "장치 끊김", "l3"],
+];
+
+function renderLog(snap: LogSnapshot) {
+  // 오늘 요약
+  const sum = $("log-sum");
+  sum.replaceChildren(
+    ...SUMMARY.map(([key, label, tone]) => {
+      const n = snap.counts[key] ?? 0;
+      const chip = document.createElement("span");
+      chip.className = n > 0 && tone ? `chip ${tone}` : "chip";
+      chip.append(`${label} `);
+      const b = document.createElement("b");
+      b.textContent = String(n);
+      chip.append(b);
+      return chip;
+    }),
+  );
+  sum.hidden = false;
+  $("log-date").textContent = `${snap.date} 기준 · 중앙이 남긴 기록`;
+
+  // 최근 기록 (새 것이 위로)
   const body = $("log-body");
-  body.querySelector(".empty")?.remove();
-  const tr = document.createElement("tr");
-  const tTime = document.createElement("td");
-  tTime.textContent = timeText(new Date());
-  const tLevel = document.createElement("td");
-  const lv = document.createElement("span");
-  lv.className = `lv l${level}`;
-  lv.textContent = LEVEL_NAME[level];
-  tLevel.append(lv);
-  const tWhat = document.createElement("td");
-  tWhat.textContent = reasonText(reason);
-  tr.append(tTime, tLevel, tWhat);
-  body.prepend(tr);
-  while (body.children.length > MAX_LOG) body.lastElementChild?.remove();
+  const rows = snap.events.slice(-MAX_LOG).reverse().map((e) => {
+    const tr = document.createElement("tr");
+    const tTime = document.createElement("td");
+    // 오늘 것은 시각만, 지난 날짜는 월-일까지
+    tTime.textContent = e.time.startsWith(snap.date) ? e.time.slice(11) : e.time.slice(5, 16);
+    const tKind = document.createElement("td");
+    const tag = document.createElement("span");
+    if (e.kind === "level" && e.level !== null && e.level >= 0 && e.level <= 3) {
+      tag.className = `lv l${e.level}`;
+      tag.textContent = LEVEL_NAME[e.level as Level];
+    } else {
+      tag.className = "tag";
+      tag.textContent = KIND_TAG[e.kind] ?? e.kind;
+    }
+    tKind.append(tag);
+    const tWhat = document.createElement("td");
+    tWhat.textContent = eventText(e);
+    tr.append(tTime, tKind, tWhat);
+    return tr;
+  });
+  if (rows.length) body.replaceChildren(...rows);
 }
 
 // ---------- 중앙 상태 ----------
-
-let lastKey: string | null = null;
 
 function renderState(s: CentralState) {
   const level = s.level;
@@ -104,12 +138,6 @@ function renderState(s: CentralState) {
   setDevice("dev-hand", s.devices.hand);
   setDevice("dev-fall", s.devices.fall);
   setDevice("dev-esp32", s.devices.esp32);
-
-  const key = `${level}:${s.reason}`;
-  if (key !== lastKey) {
-    addLog(level, s.reason);
-    lastKey = key;
-  }
 
   lastState = s;
   updateRestart();
@@ -257,7 +285,8 @@ client.on("connect", () => {
   brokerOk = true;
   live.textContent = "실시간";
   live.className = "live ok";
-  client.subscribe(CONTROL ? [STATE_TOPIC, HAND_TOPIC, FALL_TOPIC, RESULT_TOPIC] : [STATE_TOPIC, HAND_TOPIC, FALL_TOPIC]);
+  const topics = [STATE_TOPIC, HAND_TOPIC, FALL_TOPIC, LOG_TOPIC];
+  client.subscribe(CONTROL ? [...topics, RESULT_TOPIC] : topics);
   checkStale();
 });
 
@@ -283,6 +312,11 @@ client.on("message", (topic, payload) => {
   if (topic === RESULT_TOPIC) {
     const r = parseResult(text);
     if (r) onRestartResult(r.ok, r.reason, r.by);
+    return;
+  }
+  if (topic === LOG_TOPIC) {
+    const l = parseLog(text);
+    if (l) renderLog(l);
     return;
   }
   const s = parseState(text);

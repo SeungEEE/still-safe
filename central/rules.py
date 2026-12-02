@@ -27,6 +27,23 @@ def decide_level(hand, fall, all_ok, short_sec):
     return 0, "safe"
 
 
+def active_reasons(hand, fall, all_ok, short_sec):
+    """지금 걸려 있는 이유를 전부, decide_level 과 같은 순서(위험한 것부터)로 돌려준다. 기록용.
+    첫 번째가 decide_level 의 이유와 같다. 장치 이상이면 다른 값은 믿을 수 없으므로 그것 하나만."""
+    if not all_ok:
+        return ["device_error"]
+    found = []
+    if hand["signal"]["inner"]:
+        found.append("hand_inner")
+    if fall["signal"]["fall"]:
+        found.append("fall")
+    if hand["signal"]["middle"]:
+        found.append("hand_middle")
+    if short_sec >= TWO_PERSON_SEC:
+        found.append("two_people")
+    return found or ["safe"]
+
+
 def restart_block(level, all_ok, esp_ok, sent_level):
     """재가동 요청을 받았을 때 막아야 하면 이유를, 해도 되면 None 을 돌려준다.
     level: 지금 중앙이 정한 단계 (유지 규칙까지 적용한 값)
@@ -101,8 +118,19 @@ RESTART_CASES = [
 ]
 
 
+# 기록용 겹친 이유: (설명, hand, fall, all_ok, short_sec, 기대 목록)
+ACTIVE_CASES = [
+    ("안전",                    make_hand(),            make_fall(),                True,  0, ["safe"]),
+    ("위험 구역 + 쓰러짐",      make_hand(inner=True),  make_fall(fall=True),       True,  0, ["hand_inner", "fall"]),
+    ("쓰러짐 + 경고 + 인원 부족", make_hand(middle=True), make_fall(fall=True, people=1), True, 5, ["fall", "hand_middle", "two_people"]),
+    ("경고 구역 + 인원 부족",   make_hand(middle=True), make_fall(people=1),        True,  5, ["hand_middle", "two_people"]),
+    ("장치 이상이면 그것만",    make_hand(inner=True),  make_fall(fall=True),       False, 0, ["device_error"]),
+]
+
+
 if __name__ == "__main__":
     passed = 0
+    total = len(CASES) + len(RESTART_CASES) + len(ACTIVE_CASES) + len(CASES)
     for desc, hand, fall, all_ok, short_sec, want_level, want_reason in CASES:
         got = decide_level(hand, fall, all_ok, short_sec)
         if got == (want_level, want_reason):
@@ -119,4 +147,21 @@ if __name__ == "__main__":
             print(f"실패 (재가동): {desc}")
             print(f"  기대 {want}, 결과 {got}")
 
-    print(f"통과 {passed} / 전체 {len(CASES) + len(RESTART_CASES)}")
+    for desc, hand, fall, all_ok, short_sec, want in ACTIVE_CASES:
+        got = active_reasons(hand, fall, all_ok, short_sec)
+        if got == want:
+            passed += 1
+        else:
+            print(f"실패 (겹친 이유): {desc}")
+            print(f"  기대 {want}, 결과 {got}")
+
+    # 모든 판단 시험에서 active_reasons 의 첫 번째가 decide_level 의 이유와 같아야 한다
+    for desc, hand, fall, all_ok, short_sec, _, want_reason in CASES:
+        got = active_reasons(hand, fall, all_ok, short_sec)[0]
+        if got == want_reason:
+            passed += 1
+        else:
+            print(f"실패 (첫 이유 불일치): {desc}")
+            print(f"  기대 {want_reason}, 결과 {got}")
+
+    print(f"통과 {passed} / 전체 {total}")

@@ -130,6 +130,90 @@ export function parseResult(text: string): RestartResult | null {
   return s as unknown as RestartResult;
 }
 
+// ---------- 기록 (stillsafe/central/log, 형식은 central/eventlog.py) ----------
+
+export interface LogEvent {
+  time: string;          // "2026-12-02 14:03:11" (Pi C 시각)
+  kind: string;          // start / level / device / restart / machine / esp32
+  level: number | null;
+  code: string;
+  detail: string;
+}
+
+export interface LogSnapshot {
+  date: string;                     // 요약을 센 날짜 (Pi C 기준)
+  counts: Record<string, number>;   // danger, warning, caution, restart_ok, restart_fail, device_lost
+  events: LogEvent[];               // 오래된 것부터
+}
+
+export function parseLog(text: string): LogSnapshot | null {
+  const s = parseObject(text);
+  if (!s || typeof s.date !== "string" || !isObj(s.counts) || !Array.isArray(s.events)) return null;
+  const events = s.events.filter(
+    (e): e is LogEvent =>
+      isObj(e) && typeof e.time === "string" && typeof e.kind === "string" &&
+      typeof e.code === "string" && typeof e.detail === "string" &&
+      (e.level === null || typeof e.level === "number"),
+  );
+  return { date: s.date, counts: s.counts as Record<string, number>, events };
+}
+
+// 구분 칸에 쓰는 이름 (단계 변화는 단계 배지로 따로 보여 줌)
+export const KIND_TAG: Record<string, string> = {
+  start: "중앙",
+  device: "장치",
+  restart: "재가동",
+  machine: "기계",
+  esp32: "ESP32",
+};
+
+const DEVICE_NAME: Record<string, string> = {
+  hand: "손 감지(Pi A)",
+  fall: "쓰러짐 감지(Pi B)",
+  esp32: "기계 제어(ESP32)",
+};
+
+const MACHINE_TEXT: Record<string, string> = {
+  motor_on: "모터가 돌기 시작했어요",
+  motor_off: "모터가 멈췄어요",
+  latched: "정지 잠금이 걸렸어요",
+  unlatched: "정지 잠금이 풀렸어요",
+};
+
+const ESP32_ERR_TEXT: Record<string, string> = {
+  danger: "위험 단계라 멈추고 잠갔어요",
+  heartbeat_lost: "중앙 신호가 끊겨 멈추고 잠갔어요",
+  still_danger: "아직 위험이라 잠금을 풀지 않았어요",
+  start_blocked: "잠겨 있어 시작하지 않았어요",
+  switch_released: "시작 스위치가 내려가 멈췄어요",
+};
+
+export function eventText(e: LogEvent): string {
+  switch (e.kind) {
+    case "start":
+      return "중앙이 켜졌어요";
+    case "level": {
+      // detail: 겹친 이유 전부 (첫 번째가 code). 나머지가 있으면 같이 보여 준다
+      const extra = e.detail.split(",").filter((r) => r && r !== e.code && r !== "safe");
+      return reasonText(e.code) + (extra.length ? ` (함께: ${extra.map(reasonText).join(", ")})` : "");
+    }
+    case "device": {
+      const i = e.code.lastIndexOf("_");
+      const name = e.code.slice(0, i);
+      return `${DEVICE_NAME[name] ?? name} ${e.code.slice(i + 1) === "ok" ? "연결됐어요" : "연결이 끊겼어요"}`;
+    }
+    case "restart": {
+      const who = e.detail === "switch" ? "시작 스위치로" : "화면 버튼으로";
+      return e.code === "ok" ? `${who} 다시 돌렸어요` : `${who} 재가동 거부: ${restartReasonText(e.code)}`;
+    }
+    case "machine":
+      return MACHINE_TEXT[e.code] ?? e.code;
+    case "esp32":
+      return ESP32_ERR_TEXT[e.code] ?? `ESP32 오류 (${e.code})`;
+  }
+  return `${e.kind} ${e.code}`;
+}
+
 // 받은 글자를 CentralState 로 바꾼다. 형식이 틀리면 null (그 메시지는 버림)
 export function parseState(text: string): CentralState | null {
   let data: unknown;

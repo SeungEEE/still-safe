@@ -2,8 +2,9 @@ import paho.mqtt.client as mqtt
 import json
 import time
 import os
-from central.rules import decide_level, restart_block
+from central.rules import active_reasons, decide_level, restart_block
 from central.esp32 import Esp32
+from central.eventlog import EventLog
 from common.messages import SCHEMA, check
 
 TIMEOUT_SEC = 3    # 이 시간 동안 정상 메시지 없을 시 장치 이상
@@ -18,6 +19,8 @@ STATE_TOPIC = "stillsafe/central/state"   # 화면, 웹이 구독하는 중앙 �
 STATE_SEC = 1          # 상태가 그대로여도 이 간격마다 한 번씩 발행
 CMD_TOPIC = "stillsafe/central/cmd"       # 재가동 요청 ("start"). 7인치 화면 버튼, 시험용 mosquitto_pub
 RESULT_TOPIC = "stillsafe/central/cmd_result"  # 재가동 결과 (화면에 성공/거부 이유 표시용)
+LOG_TOPIC = "stillsafe/central/log"       # 최근 기록 + 오늘 요약 (retain, 기록이 생길 때마다)
+ERR_LOG_SEC = 10       # 같은 ESP32 오류는 이 시간 안에 다시 기록하지 않음 (잡음으로 쏟아질 때)
 
 last_seen = {}     # 마지막으로 정상 메시지 받은 시각
 device_ok = {}     # 지난번 체크 시 장치 정상 여부
@@ -34,6 +37,10 @@ last_state_pub = 0 # 마지막으로 상태 발행한 시각
 cmd_start = False  # MQTT 로 재가동 요청이 옴 (수신 스레드가 True, 메인 루프가 처리 후 False)
 last_level_send = 0  # 마지막으로 ESP32 에 LEVEL 을 보낸 시각
 pending = None     # ESP32 확인을 기다리는 재가동 (who, 보낸 시각). 없으면 None
+last_motor = None  # 지난번 모터 상태 (바뀌면 기록)
+last_latched = None
+err_logged = {}    # ESP32 오류 이유 -> 마지막으로 기록한 시각
+log = EventLog(os.getenv("LOG_DIR", "logs"))   # 사건 기록 (날짜별 CSV)
 
 def on_connect(client, userdata, flags, reason_code, properties):
     print("접속 결과: ", reason_code)
@@ -105,6 +112,14 @@ client.on_connect = on_connect
 client.on_message = on_message
 client.connect(os.getenv("MQTT_HOST", "localhost"), 1883)
 
+
+def finish_restart(who, why, now, level):
+    """재가동 결과를 출력하고, 화면에 알리고, 기록한다. why 가 None 이면 성공."""
+    print(f"재가동 ({who}):", "모터 동작 확인" if why is None else f"실패 {why}")
+    client.publish(RESULT_TOPIC, json.dumps(
+        {"v": 1, "ok": why is None, "reason": why, "by": who, "ts": now}))
+    log.add("restart", "ok" if why is None else why, level, who)
+
 # MQTT 메시지 수신 루프 시작
 client.loop_start()
 
@@ -128,6 +143,8 @@ while True:
     ok = esp.alive and now - esp.last_pong <= PONG_TIMEOUT_SEC
     if ok != esp_ok:
         print("ESP32", "정상" if ok else "응답 없음")
+        if esp_ok is not None or ok:       # 켜자마자 "응답 없음"은 기록하지 않음
+            log.add("device", "esp32_ok" if ok else "esp32_lost")
         esp_ok = ok
 
     # 포트는 열려 있는데 PONG 이 오래 안 오면 (글자가 깨져 들어오는 등) 닫는다 -> 위에서 다시 연다.
@@ -149,6 +166,9 @@ while True:
                 print(topic, "정상")
             else:
                 print(topic, "장치 이상")
+            if before is not None or ok:   # 켜자마자 "아직 안 옴"은 기록하지 않음
+                name = topic.split("/")[-1]     # hand, fall
+                log.add("device", f"{name}_ok" if ok else f"{name}_lost")
             device_ok[topic] = ok
 
     all_ok = device_ok["stillsafe/hand"] and device_ok["stillsafe/fall"]
@@ -180,6 +200,13 @@ while True:
 
     if (level, reason) != last_level:
         print(f"단계 {level} ({reason})")
+        if last_level is None:
+            # 켜자마자의 첫 판단(보통 장치를 아직 못 받아 3단계)은 "중앙 켜짐"으로 남기고 위험 횟수로 세지 않는다
+            log.add("start", reason, level)
+        else:
+            # 겹친 이유도 전부 남긴다 (화면에는 가장 위험한 이유 하나만 나감). 유지 중이라 이유가 다르면 비움
+            found = active_reasons(hand, fall, all_ok, short_sec)
+            log.add("level", reason, level, ",".join(found) if found[0] == reason else "")
         last_level = (level, reason)
 
     # 4) ESP32 에 단계 알림: 바뀌면 바로, 그대로여도 LEVEL_SEC 마다 다시 보낸다.
@@ -208,9 +235,7 @@ while True:
                 else:
                     why = "send_failed"
             if why is not None:
-                print(f"재가동 ({who}): 거부 {why}")
-                client.publish(RESULT_TOPIC, json.dumps(
-                    {"v": 1, "ok": False, "reason": why, "by": who, "ts": now}))
+                finish_restart(who, why, now, level)
 
     # 5-2) ESP32 확인: 보낸 뒤 MOTOR:1 이 오면 성공, 거부 이유(ERR)가 오면 실패, CONFIRM_SEC 안에 둘 다 없으면 실패
     if pending is not None:
@@ -226,9 +251,20 @@ while True:
             done = False
         if done:
             pending = None
-            print(f"재가동 ({who}):", "모터 동작 확인" if why is None else f"실패 {why}")
-            client.publish(RESULT_TOPIC, json.dumps(
-                {"v": 1, "ok": why is None, "reason": why, "by": who, "ts": now}))
+            finish_restart(who, why, now, level)
+
+    # 5-3) ESP32 쪽 기록: 모터·잠금이 바뀌면, 오류(ERR)가 오면 (같은 오류는 ERR_LOG_SEC 안에 한 번만)
+    if esp.motor is not None and esp.motor != last_motor:
+        log.add("machine", "motor_on" if esp.motor else "motor_off", level)
+    last_motor = esp.motor
+    if esp.latched is not None and esp.latched != last_latched:
+        log.add("machine", "latched" if esp.latched else "unlatched", level)
+    last_latched = esp.latched
+    while esp.errors:
+        code = esp.errors.popleft()
+        if now - err_logged.get(code, 0) >= ERR_LOG_SEC:
+            log.add("esp32", code, level)
+            err_logged[code] = now
 
     # 6) 상태 발행 (화면, 웹용): 무엇이든 바뀌면 바로, 아니면 STATE_SEC 마다
     state = {
@@ -248,5 +284,10 @@ while True:
         client.publish(STATE_TOPIC, json.dumps({**state, "ts": now}), retain=True)
         last_state = state
         last_state_pub = now
+
+    # 7) 기록이 새로 생겼으면 최근 기록 + 오늘 요약 발행 (retain: 화면을 새로 열어도 바로 보임)
+    if log.changed:
+        client.publish(LOG_TOPIC, json.dumps(log.snapshot(), ensure_ascii=False), retain=True)
+        log.changed = False
 
     time.sleep(0.1)
