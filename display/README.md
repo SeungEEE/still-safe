@@ -80,4 +80,4 @@ chromium --ozone-platform=wayland --password-store=basic --kiosk --noerrdialogs 
 ```
 - 무엇이든 바뀌면 바로, 그대로면 1초마다 발행한다.
 - `motor`, `latched`, `esp32`는 아직 모르면 `null`이다 (화면에는 "확인 중").
-- `reason`: `safe`, `two_people`, `hand_middle`, `hand_inner`, `fall`, `device_error`
+- `reason`: `safe`, `two_people`, `no_people`, `hand_middle`, `hand_inner`, `fall`, `device_error`

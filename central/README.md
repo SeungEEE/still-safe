@@ -161,8 +161,9 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 | 3 | `device_error` | 장치 하나라도 정상 메시지가 3초 넘게 없음 (한 번도 못 받은 것 포함), 또는 `offline` 수신 |
 | 3 | `hand_inner` | 손 위험 구역 (`signal.inner`) |
 | 3 | `fall` | 쓰러짐 확정 (`signal.fall`) |
+| 3 | `no_people` | 작업자 0명 (`people == 0`). **기다리지 않고 바로** (1명은 10초 기다려 주의) |
 | 2 | `hand_middle` | 손 경고 구역 (`signal.middle`) |
-| 1 | `two_people` | `people < 2`가 10초 이상 이어짐 |
+| 1 | `two_people` | 1명이 10초 이상 이어짐 |
 | 0 | `safe` | 해당 없음 |
 
 - 판단은 확정값 `signal`로만 한다. `zone`(한 프레임 값)이 `inner`여도 `signal.inner`가 `false`면 아직 안전이다.
