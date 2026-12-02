@@ -4,6 +4,8 @@ import cv2
 import numpy as np
 from picamera2 import Picamera2
 from picamera2.devices import IMX500
+from hand.tape_zone_preview import detect_tapes, line_y_at
+from hand.tape_zone_preview import read_motion
 
 
 import threading
@@ -118,6 +120,10 @@ def draw_preview(frame, mask, boxes, keep, scores, zone,
         status = "WARNING"
         banner_bg = (0, 140, 255)
         hand_color = (0, 165, 255)
+    elif zone == "unavailable":
+        status = "BOUNDARIES UNAVAILABLE"
+        banner_bg = (90, 90, 90)
+        hand_color = (160, 160, 160)
     else:
         status = "SAFE"
         banner_bg = (40, 150, 40)
@@ -294,6 +300,7 @@ LABELS = {
     "visible": "구역 밖",
     "middle": "경고",
     "inner": "위험",
+    "unavailable": "구역 확인 중",
 }
 
 imx500 = IMX500(MODEL)
@@ -305,6 +312,133 @@ def overlap_pixels(mask, rect):
     x1, y1, x2, y2 = rect
     return int(np.count_nonzero(mask[y1:y2, x1:x2]))
 
+def make_tape_zones(frame, red_line, yellow_line):
+    if red_line is None or yellow_line is None:
+        return None, None
+
+    height, width = frame.shape[:2]
+
+    # 수직선·잘못된 좌표 제외
+    for line in (red_line, yellow_line):
+        if not np.isfinite(line).all() or line[2] <= line[0]:
+            return None, None
+
+    # 빨간 선이 노란 선보다 위에 있는지 확인
+    if not all(
+        line_y_at(red_line, x) + 2 < line_y_at(yellow_line, x)
+        for x in (0, width - 1)
+    ):
+        return None, None
+
+    yy, xx = np.ogrid[:height, :width]
+
+    danger = (
+        (xx >= red_line[0])
+        & (xx <= red_line[2])
+        & (yy <= line_y_at(red_line, xx))
+    )
+
+    warning = (
+        (xx >= yellow_line[0])
+        & (xx <= yellow_line[2])
+        & (yy <= line_y_at(yellow_line, xx))
+        & ~danger
+    )
+
+    return danger, warning
+
+TAPE = {
+    "motion": None,
+    "shape": None,
+    "last_detect": float("-inf"),
+    "last_update": None,
+    "samples": [],
+    "locked": False,
+    "lines": (None, None),
+    "masks": (None, None),
+}
+
+
+def update_tape_zones(frame):
+    now = time.monotonic()
+    motion = read_motion()  # (상태, 각도)
+    state, position = motion
+    shape = frame.shape[:2]
+
+    # 모터 상태·각도·영상 크기 변경 또는 영상 중단 후 고정 해제
+    source_gap = (
+        TAPE["last_update"] is not None
+        and now - TAPE["last_update"] > 2.0
+    )
+
+    if (
+        motion != TAPE["motion"]
+        or shape != TAPE["shape"]
+        or source_gap
+    ):
+        TAPE["samples"].clear()
+        TAPE["locked"] = False
+        TAPE["masks"] = (None, None)
+        TAPE["lines"] = (None, None)
+        TAPE["last_detect"] = float("-inf")
+
+    TAPE["motion"] = motion
+    TAPE["shape"] = shape
+    TAPE["last_update"] = now
+
+    if state == "unavailable" or position is None:
+        TAPE["masks"] = (None, None)
+        return TAPE["masks"]
+
+    # 고정 상태에서는 손이 테이프를 가려도 재검출하지 않는다.
+    if TAPE["locked"]:
+        return TAPE["masks"]
+
+    # 테이프 검출은 초당 최대 5회
+    if now - TAPE["last_detect"] < 0.2:
+        return TAPE["masks"]
+
+    TAPE["last_detect"] = now
+    red, yellow, _, _ = detect_tapes(frame)
+    danger, warning = make_tape_zones(frame, red, yellow)
+
+    if danger is None:
+        TAPE["samples"].clear()
+        TAPE["masks"] = (None, None)
+        return TAPE["masks"]
+
+    TAPE["lines"] = (red, yellow)
+
+    if state == "moving":
+        TAPE["samples"].clear()
+        TAPE["masks"] = (danger, warning)
+        return TAPE["masks"]
+
+    # 정지 후 안정적인 좌표가 연속 5회 나오는지 확인
+    values = np.array([*red, *yellow], dtype=float)
+    TAPE["samples"].append(values)
+
+    tolerance = max(5.0, shape[1] * 0.02)
+    if np.max(np.ptp(np.stack(TAPE["samples"]), axis=0)) > tolerance:
+        TAPE["samples"] = [values]
+
+    TAPE["masks"] = (None, None)
+
+    if len(TAPE["samples"]) >= 5:
+        median = np.median(np.stack(TAPE["samples"]), axis=0)
+        red = tuple(median[:4])
+        yellow = tuple(median[4:])
+        masks = make_tape_zones(frame, red, yellow)
+
+        if masks[0] is not None:
+            TAPE["lines"] = (red, yellow)
+            TAPE["masks"] = masks
+            TAPE["locked"] = True
+            print("[테이프] 연속 5회 확인 완료 → 구역 고정", flush=True)
+
+        TAPE["samples"].clear()
+
+    return TAPE["masks"]
 
 sender = None
 camera_worker = None
@@ -393,22 +527,36 @@ try:
             )
             union_mask |= mask.astype(bool)
 
-        danger_pixels = overlap_pixels(union_mask, DANGER)
-        warning_pixels = overlap_pixels(union_mask, WARNING)
+                danger_area, warning_area = update_tape_zones(frame)
 
-        if danger_pixels > 0:
-            zone = "inner"
-        elif warning_pixels > 0:
-            zone = "middle"
-        elif union_mask.any():
-            zone = "visible"
+        if danger_area is None:
+            danger_pixels = 0
+            warning_pixels = 0
+            zone = "unavailable"
         else:
-            zone = "none"
+            danger_pixels = int(
+                np.count_nonzero(union_mask & danger_area)
+            )
+            warning_pixels = int(
+                np.count_nonzero(union_mask & warning_area)
+            )
+
+            if danger_pixels > 0:
+                zone = "inner"
+            elif warning_pixels > 0:
+                zone = "middle"
+            elif union_mask.any():
+                zone = "visible"
+            else:
+                zone = "none"
             
         post_end = time.perf_counter()
-        sender.update(
-            zone, len(keep), danger_pixels, warning_pixels
-        )
+        if zone == "unavailable":
+            sender.invalidate()
+        else:
+            sender.update(
+                zone, len(keep), danger_pixels, warning_pixels
+            )
         draw_start = time.perf_counter()
 
         view = draw_preview(

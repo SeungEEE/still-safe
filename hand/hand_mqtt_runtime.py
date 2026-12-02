@@ -77,6 +77,11 @@ class HandMQTT:
         with self.lock:
             self.latest = (time.monotonic(), data)
         self.wake.set()
+    
+    def invalidate(self):
+        with self.lock:
+            self.latest = None
+        self.wake.set()
 
     def _run(self):
         while not self.stop_event.is_set():
