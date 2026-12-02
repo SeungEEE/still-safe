@@ -25,3 +25,6 @@ web/dist/
 
 # 중앙 사건 기록 (central/eventlog.py)
 logs/
+
+# 블랙박스(위험 순간 앞뒤 녹화) (recorder/)
+recordings/

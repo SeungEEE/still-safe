@@ -35,6 +35,7 @@ export const LEVEL_TITLE: Record<Level, string> = {
 const REASON_TEXT: Record<string, string> = {
   safe: "이상 없이 작업 중이에요",
   two_people: "2인 1조 인원이 부족해요",
+  no_people: "작업자가 아무도 없어요",
   hand_middle: "손이 경고 구역에 들어왔어요",
   hand_inner: "손이 위험 구역에 들어왔어요",
   fall: "쓰러진 사람이 있어요",

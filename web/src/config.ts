@@ -52,7 +52,9 @@ export const STATE_TOPIC = "stillsafe/central/state";
 export const LOG_TOPIC = "stillsafe/central/log";
 // 기록 CSV: 이 페이지를 준 Pi C 웹 서버(deploy/web_server.py)의 /logs/. "오늘"은 Pi C 날짜로 서버가 알려 준다
 export const LOG_FILES_URL = "/logs/";
-export const LOG_FILES_REFRESH_MS = 30000;   // 오늘 파일이 새로 생겼는지 다시 확인하는 간격
+export const LOG_FILES_REFRESH_MS = 30000;
+// 블랙박스(위험 순간 앞뒤 녹화) (recorder/ 가 저장, 웹 서버의 /recordings/). 3단계 기록 줄의 [▶ 영상] 으로 재생
+export const REC_URL = "/recordings/";   // 오늘 파일이 새로 생겼는지 다시 확인하는 간격
 // 현장 정보(인원, 손 위치, 누운 시간)를 보여 주려고 Pi A·B 메시지도 직접 받는다. 판단은 중앙 상태만 따른다.
 export const HAND_TOPIC = "stillsafe/hand";
 export const FALL_TOPIC = "stillsafe/fall";

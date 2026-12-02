@@ -9,6 +9,7 @@ import {
   LEVEL_TITLE, ZONE_TEXT, parseFall, parseHand, parseLog, parseResult, parseState, reasonText, restartReasonText,
 } from "./state";
 import { initLogView, onLogSnapshot } from "./logview";
+import { initPlayer } from "./player";
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -58,6 +59,7 @@ function setDevice(id: string, ok: boolean | null, sub?: string) {
 // ---------- 기록 (web/src/logview.ts) ----------
 
 initLogView();
+initPlayer();
 
 // ---------- 중앙 상태 ----------
 

@@ -6,8 +6,11 @@
 //   /logs 가 없을 때(노트북 npm run dev): MQTT 로 받은 최근 기록(최대 50개)만 그린다. 날짜·다운로드는 꺼짐.
 // "오늘"은 접속한 기기 시계가 아니라 Pi C 날짜 (중앙이 파일 이름을 정하는 기준과 같음).
 
-import { LOG_FILES_REFRESH_MS, LOG_FILES_URL } from "./config";
+import { LOG_FILES_REFRESH_MS, LOG_FILES_URL, REC_URL } from "./config";
+import { openPlayer } from "./player";
+import { type ClipRef, matchClip } from "./clipframes";
 import { type Level, type LogEvent, type LogSnapshot, LEVEL_NAME, countEvents, eventText, parseCsvLog } from "./state";
+
 
 const SHOW = 10;          // 접혀 있을 때
 const SHOW_MAX = 500;     // 펼쳤을 때 화면에 그리는 최대 수 (나머지는 CSV 로)
@@ -44,6 +47,11 @@ let expanded = false;
 let note = "";
 let loadSeq = 0;                   // 늦게 도착한 옛 응답을 버리기 위한 번호
 let reloadTimer: number | undefined;
+let clips: ClipRef[] = [];   // 블랙박스 녹화 (recorder): 사건 id 와 3단계 진입 시각(ms, Pi C 시각 글자를 같은 방식으로 읽은 값)
+
+// "2026-12-02 14:30:11" 또는 "2026-12-02 14:30:11.250" (Pi C 시각 글자). 기록 줄과 녹화 진입 시각을 같은 방식으로 읽어서
+// 휴대폰 시간대와 상관없이 비교한다
+const timeOf = (s: string) => Date.parse(`${s.slice(0, 10)}T${s.slice(11)}`);
 
 // ---------- 그리기 ----------
 
@@ -83,6 +91,21 @@ function row(e: LogEvent, date: string | null): HTMLLIElement {
   text.textContent = eventText(e);
 
   li.append(time, mark, text);
+
+  // 블랙박스: 3단계 줄에 그 순간 녹화가 있으면 [▶ 영상] (사건 안의 진입 시각 중 가장 가까운 것)
+  if (isLevel && e.level === 3) {
+    const m = matchClip(clips, timeOf(e.time));
+    if (m) {
+      const { id, idx } = m;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "clip-btn";
+      btn.append(iconSvg("#i-play"), "영상");
+      btn.setAttribute("aria-label", `${time.textContent} 녹화 보기`);
+      btn.addEventListener("click", () => openPlayer(id, `${e.time.slice(11)} ${text.textContent}`, btn, idx));
+      li.append(btn);
+    }
+  }
   return li;
 }
 
@@ -194,7 +217,24 @@ async function load() {
   render();
 }
 
+async function refreshClips() {
+  try {
+    const res = await fetch(`${REC_URL}index.json`, { cache: "no-store" });
+    if (!res.ok) throw new Error(String(res.status));
+    const data = (await res.json()) as { events?: unknown };
+    clips = (Array.isArray(data.events) ? data.events : []).flatMap((x): ClipRef[] => {
+      const ev = x as { id?: unknown; entries?: unknown };
+      if (typeof ev?.id !== "string" || !/^\d{4}-\d{2}-\d{2}_\d{6}_/.test(ev.id) || !Array.isArray(ev.entries)) return [];
+      const entries = ev.entries.filter((t): t is string => typeof t === "string").map(timeOf).filter((t) => !Number.isNaN(t));
+      return entries.length ? [{ id: ev.id, entries }] : [];
+    });
+  } catch {
+    clips = [];                               // 녹화가 없거나 서버에 /recordings 가 없으면 ▶ 없이
+  }
+}
+
 async function refreshIndex() {
+  await refreshClips();
   try {
     const res = await fetch(`${LOG_FILES_URL}index.json`, { cache: "no-store" });
     if (!res.ok) throw new Error(String(res.status));
