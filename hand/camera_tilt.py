@@ -1,0 +1,209 @@
+# ===================================================
+#  Pi A 카메라 마운트 - 꾹 누르면 부드럽게 회전
+#  GPIO12 (32번 핀) = 좌우,  GPIO13 (33번 핀) = 위아래
+#
+#  ※ 하드웨어 PWM 버전 (config.txt에 pwm-2chan 설정 필요)
+#  사용법: python3 motor_smooth.py   (Enter 필요 없음)
+#    ← → 또는 a d : 좌우      ↑ ↓ 또는 w s : 위아래
+#    꾹 누르고 있으면 계속 부드럽게 돌고, 떼면 멈춤
+#    + / - : 속도 조절      c : 가운데      q : 종료
+# ===================================================
+import os
+import select
+import sys
+import termios
+import time
+import tty
+from rpi_hardware_pwm import HardwarePWM
+
+# ------------- 튜닝 값 -------------
+MIN_PULSE, MAX_PULSE = 0.65, 2.35                   # ms (0° ~ 180° 기준 펄스 폭)
+LIMITS = {"pan": (10, 170), "tilt": (20, 200)}        # 축별 (최소각, 최대각) 제한
+CENTER_ANG = {"pan": 40.0, "tilt": 105.0}           # c 키 / 시작 기준 중앙 각도
+PAN_INVERT = True                                   # 좌우 키 방향 반전 여부
+TILT_INVERT = False                                 # 위아래 키 방향 반전 여부
+TICK = 0.03                                         # 0.03초마다 각도 갱신
+SLOW_DPS = 40                                       # 기본 최고 속도 (도/초)
+PAN_MIN_STEP = 0.35                                 # pan 미세 각도 갱신 임계값
+# -----------------------------------
+
+
+class HWServo:
+    """하드웨어 PWM으로 서보 구동 (소프트웨어 PWM보다 떨림이 적음)
+    Pi 4: 채널 0 = GPIO12, 채널 1 = GPIO13"""
+
+    def __init__(self, channel):
+        self.pwm = HardwarePWM(pwm_channel=channel, hz=50, chip=0)
+        self.on = False
+
+    @property
+    def angle(self):
+        return None
+
+    @angle.setter
+    def angle(self, a):
+        pulse_ms = MIN_PULSE + (MAX_PULSE - MIN_PULSE) * (a / 180.0)
+        duty = (pulse_ms / 20.0) * 100.0            # 50Hz = 20ms 주기
+        if not self.on:
+            self.pwm.start(duty)
+            self.on = True
+        else:
+            self.pwm.change_duty_cycle(duty)
+
+    def detach(self):
+        if self.on:
+            self.pwm.stop()
+            self.on = False
+
+
+class Mount:
+    """마운트 제어 부분 (시작 시 저장된 위치 없이 CENTER_ANG으로 초기화)"""
+
+    def __init__(self):
+        self.servo = {"pan": HWServo(0), "tilt": HWServo(1)}   # GPIO12, GPIO13
+        self.angle = dict(CENTER_ANG)
+        self.dir = {"pan": 0, "tilt": 0}                      # -1, 0, +1
+        self.since = {"pan": 0.0, "tilt": 0.0}                # 움직이기 시작한 시각
+        self.last_move = {"pan": 0.0, "tilt": 0.0}
+        self.attached = {"pan": False, "tilt": False}
+        self.speed = float(SLOW_DPS)                          # 최고 속도 (도/초)
+        self.reset_to_start()
+
+    def reset_to_start(self):
+        for name in ("pan", "tilt"):
+            min_a, max_a = LIMITS[name]
+            start_a = max(min_a, min(max_a, CENTER_ANG[name]))
+            self.angle[name] = start_a
+            self.servo[name].angle = start_a
+            time.sleep(0.4)
+            self.servo[name].detach()
+            self.attached[name] = False
+
+    # 웹 버튼을 누를 때 = start, 뗄 때 = stop 으로 쓰면 됨
+    def start(self, name, direction):
+        if name == "tilt" and TILT_INVERT:
+            direction = -direction
+        elif name == "pan" and PAN_INVERT:
+            direction = -direction
+        if self.dir[name] != direction:
+            self.since[name] = time.time()
+        self.dir[name] = direction
+
+    def stop(self, name):
+        self.dir[name] = 0
+
+    def update(self):
+        """TICK마다 호출: 누르고 있는 방향으로 조금씩 회전"""
+        now = time.time()
+        for name in ("pan", "tilt"):
+            if self.dir[name] == 0:
+                # 멈춘 지 0.5초 지나면 신호 끄기 (떨림·전류 줄이기)
+                if self.attached[name] and now - self.last_move[name] > 0.5:
+                    self.servo[name].detach()
+                    self.attached[name] = False
+                continue
+
+            min_a, max_a = LIMITS[name]
+            # 처음엔 천천히 → 0.5초 동안 최고 속도까지 가속
+            ramp = min(1.0, 0.25 + (now - self.since[name]) / 0.5)
+            step = self.dir[name] * self.speed * ramp * TICK
+            new = max(min_a, min(max_a, self.angle[name] + step))
+            min_step = PAN_MIN_STEP if name == "pan" else 0.0
+            if abs(new - self.angle[name]) >= min_step and new != self.angle[name]:
+                self.angle[name] = new
+                self.servo[name].angle = new
+                self.attached[name] = True
+                self.last_move[name] = now
+
+    def center(self):
+        for name in ("pan", "tilt"):
+            min_a, max_a = LIMITS[name]
+            target = max(min_a, min(max_a, CENTER_ANG[name]))
+            self.angle[name] = target
+            self.servo[name].angle = target
+            time.sleep(0.4)
+            self.servo[name].detach()
+            self.attached[name] = False
+
+
+# ---------------- 키보드 (터미널) 부분 ----------------
+KEYMAP = {
+    "a": ("pan", +1), "d": ("pan", -1), "w": ("tilt", -1), "s": ("tilt", +1),
+    "\x1b[D": ("pan", +1), "\x1b[C": ("pan", -1),      # ← →
+    "\x1b[A": ("tilt", -1), "\x1b[B": ("tilt", +1),    # ↑ ↓
+}
+FIRST_WAIT = 0.55   # 처음 누른 뒤 키 반복이 시작될 때까지 기다리는 시간
+REPEAT_WAIT = 0.18  # 키 반복 중에 이 시간 동안 입력 없으면 뗀 걸로 봄
+
+
+def read_key(fd):
+    if not select.select([fd], [], [], 0)[0]:
+        return None
+    ch = os.read(fd, 1).decode(errors="ignore")
+    if ch == "\x1b":                                   # 화살표 키는 3글자
+        while select.select([fd], [], [], 0.005)[0]:
+            ch += os.read(fd, 1).decode(errors="ignore")
+            if len(ch) >= 3:
+                break
+    return ch
+
+
+def main():
+    m = Mount()
+    deadline = {"pan": 0.0, "tilt": 0.0}
+    print("←→/a d = 좌우   ↑↓/w s = 위아래   꾹 누르면 계속 회전")
+    print("+ / - = 속도   c = 가운데   q = 종료")
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    tty.setcbreak(fd)                                  # Enter 없이 키 바로 읽기
+    last_print = 0
+    try:
+        while True:
+            t0 = time.time()
+            key = read_key(fd)
+            while key:
+                if key == "q":
+                    raise KeyboardInterrupt
+                if key in KEYMAP:
+                    name, d = KEYMAP[key]
+                    if name == "tilt" and TILT_INVERT:
+                        effective_d = -d
+                    elif name == "pan" and PAN_INVERT:
+                        effective_d = -d
+                    else:
+                        effective_d = d
+                    first = m.dir[name] != effective_d
+                    m.start(name, d)
+                    deadline[name] = t0 + (FIRST_WAIT if first else REPEAT_WAIT)
+                elif key in ("+", "="):
+                    m.speed = min(120, m.speed + 10)
+                    print(f"\r속도 {m.speed:.0f}°/초      ")
+                elif key == "-":
+                    m.speed = max(10, m.speed - 10)
+                    print(f"\r속도 {m.speed:.0f}°/초      ")
+                elif key == "c":
+                    m.center()
+                key = read_key(fd)
+
+            for name in ("pan", "tilt"):               # 입력이 끊기면 멈춤
+                if m.dir[name] != 0 and t0 > deadline[name]:
+                    m.stop(name)
+            m.update()
+
+            if t0 - last_print > 0.2:
+                sys.stdout.write(f"\r좌우 {m.angle['pan']:5.1f}°   위아래 {m.angle['tilt']:5.1f}°   ")
+                sys.stdout.flush()
+                last_print = t0
+            time.sleep(max(0, TICK - (time.time() - t0)))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
+        for s in m.servo.values():
+            s.detach()
+        print(f"\n종료 완료: 좌우 {m.angle['pan']:.0f}°, 위아래 {m.angle['tilt']:.0f}°")
+
+
+if __name__ == "__main__":
+    main()
