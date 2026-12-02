@@ -543,7 +543,7 @@ try:
             )
             union_mask |= mask.astype(bool)
 
-                danger_area, warning_area = update_tape_zones(frame)
+        danger_area, warning_area = update_tape_zones(frame)
 
         if danger_area is None:
             danger_pixels = 0
