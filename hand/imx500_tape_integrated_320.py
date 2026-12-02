@@ -8,7 +8,14 @@ from picamera2.devices import IMX500
 
 import threading
 from common.mjpeg import start_mjpeg_server
-
+# ArUco 검출기: 프로그램 시작 시 한 번만 생성
+ARUCO_DICT = cv2.aruco.getPredefinedDictionary(
+    cv2.aruco.DICT_4X4_50
+)
+ARUCO_PARAMS = cv2.aruco.DetectorParameters()
+ARUCO_DETECTOR = cv2.aruco.ArucoDetector(
+    ARUCO_DICT, ARUCO_PARAMS
+)
 
 class CameraWorker:
     def __init__(self, camera, device):
@@ -96,6 +103,11 @@ def draw_preview(frame, mask, boxes, keep, scores, zone,
     """관제 화면: 슬림 상태 배너 + 구역 경계 + 손 마스크/위치."""
     vis = frame.copy()
     height, width = vis.shape[:2]
+    # 마스크·구역을 그리기 전 원본 640×480 영상에서 검출
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    marker_corners, marker_ids, _ = (
+        ([], None, [])
+    )
 
     # 1. 상태별 배너: Pi B와 동일한 색상
     if zone == "inner":
@@ -183,6 +195,91 @@ def draw_preview(frame, mask, boxes, keep, scores, zone,
         thickness,
         cv2.LINE_AA,
     )
+        # 임시 시험 구역: ID 0, 1, 2, 3이 모두 보일 때 표시
+    marker_centers = {}
+    if marker_ids is not None:
+        for corners, marker_id in zip(
+            marker_corners, marker_ids.flatten()
+        ):
+            marker_centers[int(marker_id)] = (
+                corners.reshape(4, 2).mean(axis=0)
+            )
+
+    if all(i in marker_centers for i in (0, 1, 2, 3)):
+        # 종이 기준: 왼쪽 위 → 오른쪽 위 → 오른쪽 아래 → 왼쪽 아래
+        image_points = np.array(
+            [marker_centers[i] for i in (0, 1, 2, 3)],
+            dtype=np.float32,
+        )
+        reference_points = np.array(
+            [[0, 0], [1, 0], [1, 1], [0, 1]],
+            dtype=np.float32,
+        )
+
+        transform = cv2.getPerspectiveTransform(
+            reference_points, image_points
+        )
+
+        # 마커 중심으로 둘러싸인 영역에서 안쪽에 시험 구역 설정
+        test_points = np.array(
+            [[[0.2, 0.2], [0.8, 0.2],
+              [0.8, 0.8], [0.2, 0.8]]],
+            dtype=np.float32,
+        )
+        projected = cv2.perspectiveTransform(
+            test_points, transform
+        )
+        polygon = np.rint(projected[0]).astype(np.int32)
+
+        cv2.polylines(
+            vis, [polygon], True, (255, 0, 255), 2,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            vis,
+            "TEST ZONE",
+            tuple(polygon[0]),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (255, 0, 255),
+            2,
+            cv2.LINE_AA,
+        )
+    # 모든 관제 표시를 그린 뒤 마커 테두리·ID 표시
+    if marker_ids is not None:
+        cv2.aruco.drawDetectedMarkers(
+            vis, marker_corners, marker_ids
+        )
+        detected_ids = sorted(
+            int(marker_id) for marker_id in marker_ids.flatten()
+        )
+        aruco_text = "ArUco IDs: " + ", ".join(
+            str(marker_id) for marker_id in detected_ids
+        )
+    else:
+        aruco_text = "ArUco IDs: none"
+
+    # 하단에 현재 검출된 ID 표시
+    cv2.putText(
+        vis,
+        aruco_text,
+        (10, height - 15),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (0, 0, 0),
+        3,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        vis,
+        aruco_text,
+        (10, height - 15),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (255, 255, 255),
+        1,
+        cv2.LINE_AA,
+    )
 
     return vis
 
@@ -243,7 +340,11 @@ try:
     )
     print("원본 영상: http://<Pi-A-IP>:8000/", flush=True)
     print("관제 영상: http://<Pi-A-IP>:8001/", flush=True)
-
+    
+    perf_start = time.perf_counter()
+    perf_post = []
+    perf_draw = []
+    
     previous = None
     last_print = 0.0
     last_missing_print = 0.0
@@ -262,7 +363,8 @@ try:
             print("출력 크기:", [np.asarray(o).shape for o in outputs],
                   flush=True)
             first_output = False
-
+        
+        post_start = time.perf_counter()
         boxes, scores, classes, coeffs, proto = outputs
         keep = np.flatnonzero(
             (scores >= CONF)
@@ -302,15 +404,36 @@ try:
             zone = "visible"
         else:
             zone = "none"
-
+            
+        post_end = time.perf_counter()
         sender.update(
             zone, len(keep), danger_pixels, warning_pixels
         )
+        draw_start = time.perf_counter()
+
         view = draw_preview(
             frame, union_mask, boxes, keep, scores, zone,
             danger_pixels, warning_pixels,
         )
         camera_worker.set_view(view)
+
+        draw_end = time.perf_counter()
+
+        perf_post.append((post_end - post_start) * 1000)
+        perf_draw.append((draw_end - draw_start) * 1000)
+        elapsed = draw_end - perf_start
+
+        if elapsed >= 5:
+            print(
+                f"[PERF] 판정FPS={len(perf_post) / elapsed:.2f} | "
+                f"후처리·판정 평균={np.mean(perf_post):.2f}ms "
+                f"P95={np.percentile(perf_post, 95):.2f}ms | "
+                f"관제화면 생성 평균={np.mean(perf_draw):.2f}ms",
+                flush=True,
+            )
+            perf_post.clear()
+            perf_draw.clear()
+            perf_start = time.perf_counter()
 
         processed += 1
         now = time.monotonic()
