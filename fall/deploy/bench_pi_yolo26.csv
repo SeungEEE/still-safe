@@ -1,0 +1,15 @@
+mode,model,batch,threads,level,size_kb,mean_ms,p50_ms,p95_ms,fps,imgs_per_s
+sweep,yolo11n-pose_int8.onnx,1,1,DISABLE,3375.4,366.09,366.11,366.78,2.73,2.73
+sweep,fall_arfdnet.onnx,1,1,DISABLE,125.7,0.26,0.25,0.28,3902.2,3902.2
+sweep,yolo11n-pose_int8.onnx,1,2,DISABLE,3375.4,250.02,250.11,250.59,4.0,4.0
+sweep,fall_arfdnet.onnx,1,2,DISABLE,125.7,0.24,0.24,0.27,4154.75,4154.75
+sweep,yolo11n-pose_int8.onnx,1,4,DISABLE,3375.4,197.82,197.8,198.53,5.06,5.06
+sweep,fall_arfdnet.onnx,1,4,DISABLE,125.7,0.23,0.23,0.25,4352.02,4352.02
+sweep,yolo11n-pose_int8.onnx,1,1,ALL,3375.4,141.63,141.61,141.81,7.06,7.06
+sweep,fall_arfdnet.onnx,1,1,ALL,125.7,0.24,0.24,0.25,4205.07,4205.07
+sweep,yolo11n-pose_int8.onnx,1,2,ALL,3375.4,83.68,83.68,83.81,11.95,11.95
+sweep,fall_arfdnet.onnx,1,2,ALL,125.7,0.22,0.21,0.24,4644.37,4644.37
+sweep,yolo11n-pose_int8.onnx,1,4,ALL,3375.4,55.89,55.88,56.03,17.89,17.89
+sweep,fall_arfdnet.onnx,1,4,ALL,125.7,0.2,0.2,0.22,4913.24,4913.24
+e2e,e2e_pipeline,1,1,ALL,3501.0,152.04,152.15,152.54,6.58,6.58
+e2e,e2e_pipeline,1,2,ALL,3501.0,94.08,94.08,94.5,10.63,10.63

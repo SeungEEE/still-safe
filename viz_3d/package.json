@@ -1,0 +1,23 @@
+{
+  "name": "still-safe-viz-3d",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Still Safe 3D System Digital Twin, Pi B AI X-Ray Pipeline & Codebase Architecture Visualizer",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@react-three/drei": "^9.117.3",
+    "@react-three/fiber": "^8.17.10",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.169.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.3",
+    "vite": "^5.4.11"
+  }
+}

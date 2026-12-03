@@ -23,6 +23,9 @@ node_modules/
 web/dist/
 .env
 
+# 3D System Visualization
+viz_3d/node_modules/
+viz_3d/dist/
 # 중앙 사건 기록 (central/eventlog.py)
 logs/
 
