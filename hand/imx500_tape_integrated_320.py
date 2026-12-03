@@ -134,14 +134,58 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
         p2 = (int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
               int(np.clip(round(y2 * height / SIZE), 0, height - 1)))
         cv2.rectangle(vis, p1, p2, color, 1)
-    status = ("BOUNDARIES UNAVAILABLE" if zone is None else
-              "DANGER" if zone == "inner" else
-              "WARNING" if zone == "middle" else "SAFE")
-    cv2.rectangle(vis, (0, 0), (width, 64), color, -1)
-    cv2.putText(vis, f"{status} | Hands: {len(keep)}", (10, 25),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
-    cv2.putText(vis, tracker.mode, (10, 52),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        # 상태에 따라 배너 색상 변경.
+    banner_color = (
+        (0, 0, 230) if zone == "inner" else
+        (0, 145, 255) if zone == "middle" else
+        (0, 160, 0) if zone is not None else
+        (100, 100, 100)
+    )
+    status = (
+        "BOUNDARIES UNAVAILABLE" if zone is None else
+        "DANGER" if zone == "inner" else
+        "WARNING" if zone == "middle" else
+        "SAFE"
+    )
+
+    text = f"{status} | Hands: {len(keep)}"
+
+    text = f"{status} | Hands: {len(keep)}"
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.65
+    thickness = 2
+
+    # 긴 상태 문구도 화면 안에 들어오도록 조정.
+    while True:
+        (text_width, text_height), baseline = cv2.getTextSize(
+            text, font, font_scale, thickness,
+        )
+        if text_width + 20 <= width - 20 or font_scale <= 0.3:
+            break
+        font_scale -= 0.05
+
+    x, y = 10, 10
+    banner_width = text_width + 20
+    banner_height = text_height + baseline + 14
+
+    cv2.rectangle(
+        vis,
+        (x, y),
+        (x + banner_width, y + banner_height),
+        banner_color,
+        -1,
+    )
+
+    cv2.putText(
+        vis,
+        text,
+        (x + 10, y + 7 + text_height),
+        font,
+        font_scale,
+        (255, 255, 255),
+        thickness,
+        cv2.LINE_AA,
+    )
     return vis
 
 
