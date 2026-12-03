@@ -135,6 +135,105 @@ def draw_multi_hud(
 
     return canvas
 
+def draw_control_hud(
+    frame: np.ndarray,
+    res: dict,
+    boxes: np.ndarray,
+    kpts_all: np.ndarray,
+) -> np.ndarray:
+    """관제 디스플레이 송출용 미니멀 HUD (1줄 슬림 상태 배너 + 구역 경계 + 바운딩 박스/스켈레톤)"""
+    vis = frame.copy()
+    h, w = vis.shape[:2]
+
+    # 0. 작업 구역 ROI 경계선 (얇게 표시)
+    xmin, ymin, xmax, ymax = WORK_ZONE_ROI
+    rx1, ry1 = int(round(xmin * w)), int(round(ymin * h))
+    rx2, ry2 = int(round(xmax * w)), int(round(ymax * h))
+    zone_color = (30, 30, 220) if res.get("fall_confirmed") else (220, 200, 60)
+    cv2.rectangle(vis, (rx1, ry1), (rx2, ry2), zone_color, 1)
+
+    people = int(res.get("people", 0))
+    lying = bool(res.get("lying", False))
+    lying_sec = float(res.get("lying_sec", 0.0))
+    fall_confirmed = bool(res.get("fall_confirmed", False))
+
+    # 1. 상태별 배너 텍스트 및 색상 결정 (BGR)
+    if fall_confirmed:
+        banner_text = f"FALLEN ({lying_sec:.1f}s) | People: {people}"
+        banner_bg = (30, 30, 220)      # 빨강
+    elif lying:
+        banner_text = f"LYING ({lying_sec:.1f}s) | People: {people}"
+        banner_bg = (0, 140, 255)      # 주황
+    else:
+        banner_text = f"SAFE | People: {people}"
+        banner_bg = (40, 150, 40)      # 초록
+
+    # 2. 좌측 상단 1줄 슬림 배너 (반투명 배경)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.65
+    thickness = 2
+    (tw, th), _ = cv2.getTextSize(banner_text, font, font_scale, thickness)
+    pad_x, pad_y = 12, 8
+    box_w, box_h = tw + pad_x * 2, th + pad_y * 2
+
+    overlay = vis.copy()
+    cv2.rectangle(overlay, (10, 10), (10 + box_w, 10 + box_h), banner_bg, -1)
+    cv2.addWeighted(overlay, 0.80, vis, 0.20, 0, vis)
+    cv2.putText(
+        vis,
+        banner_text,
+        (10 + pad_x, 10 + pad_y + th),
+        font,
+        font_scale,
+        (255, 255, 255),
+        thickness,
+        cv2.LINE_AA,
+    )
+
+    # 3. 개별 인물 바운딩 박스 · 얇은 스켈레톤 · 상태 라벨 (ID/확률 제거)
+    for tr in res.get("active_tracks", []):
+        if getattr(tr, "missed", 0) > 0 or getattr(tr, "box", None) is None:
+            continue
+        x1, y1, x2, y2 = [int(round(v)) for v in tr.box]
+        state = tr.tracker.state
+        t_sec = float(getattr(tr, "lying_sec", 0.0))
+
+        if state == STATE_FALLEN and t_sec >= 5.0:
+            color = (30, 30, 230)
+            label = f"FALLEN {t_sec:.1f}s"
+        elif state in (STATE_FALLEN, STATE_FALLING):
+            color = (0, 165, 255)
+            label = f"LYING {t_sec:.1f}s" if t_sec > 0 else "FALLING"
+        else:
+            color = (60, 210, 60)
+            label = "NORMAL"
+
+        cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2)
+
+        # 얇은 스켈레톤 뼈대
+        kpts = _find_track_kpts(tr.box, boxes, kpts_all)
+        if kpts is not None:
+            for i, j in SKELETON:
+                if kpts[i, 2] > CONF_THRESH and kpts[j, 2] > CONF_THRESH:
+                    p1 = (int(round(kpts[i, 0])), int(round(kpts[i, 1])))
+                    p2 = (int(round(kpts[j, 0])), int(round(kpts[j, 1])))
+                    cv2.line(vis, p1, p2, color, 1)
+
+        (lw, lh), _ = cv2.getTextSize(label, font, 0.52, 2)
+        ly1 = max(0, y1 - lh - 8)
+        cv2.rectangle(vis, (x1, ly1), (x1 + lw + 8, ly1 + lh + 8), color, -1)
+        cv2.putText(
+            vis,
+            label,
+            (x1 + 4, ly1 + lh + 4),
+            font,
+            0.52,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+    return vis
 
 def main():
     parser = argparse.ArgumentParser(description="다중 인원 ARFDNetLite + 좌측 상단 HUD 시각화 영상 생성기")

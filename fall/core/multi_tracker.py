@@ -15,7 +15,13 @@ from configs.config import (
 from core.state_tracker import FallStateTracker
 
 
-def _compute_iou(box_a: np.ndarray, box_b: np.ndarray) -> float:
+def _compute_iou(
+        box_a: np.ndarray,  # (4, )
+        box_b: np.ndarray   # (4, )
+) -> float:
+    """
+        box_a와 box_b의 iou반환
+    """
     x1 = max(float(box_a[0]), float(box_b[0]))
     y1 = max(float(box_a[1]), float(box_b[1]))
     x2 = min(float(box_a[2]), float(box_b[2]))
@@ -29,17 +35,31 @@ def _compute_iou(box_a: np.ndarray, box_b: np.ndarray) -> float:
     return inter / union if union > 0.0 else 0.0
 
 
-def _match_score(box_a: np.ndarray, box_b: np.ndarray, frame_diag: float) -> float:
-    iou = _compute_iou(box_a, box_b)
-    ca_x, ca_y = 0.5 * (box_a[0] + box_a[2]), 0.5 * (box_a[1] + box_a[3])
-    cb_x, cb_y = 0.5 * (box_b[0] + box_b[2]), 0.5 * (box_b[1] + box_b[3])
+def _match_score(
+        prev_box: np.ndarray,  # (4, )
+        curr_box: np.ndarray,  # (4, )
+        frame_diag: float   # float
+) -> float:
+    iou = _compute_iou(prev_box, curr_box)
+    
+    ca_x, ca_y = 0.5 * (prev_box[0] + prev_box[2]), 0.5 * (prev_box[1] + prev_box[3])
+    cb_x, cb_y = 0.5 * (curr_box[0] + curr_box[2]), 0.5 * (curr_box[1] + curr_box[3])
+    
     dist = float(np.hypot(ca_x - cb_x, ca_y - cb_y))
     dist_score = max(0.0, 1.0 - dist / max(frame_diag * 0.35, 1.0))
+    
     return 0.5 * iou + 0.5 * dist_score
 
 
-def get_foot_point(box: np.ndarray, kpts: np.ndarray, conf_thresh: float = CONF_THRESH) -> tuple[float, float]:
-    """발목 관절(15, 16)이 유효하면 발 위치, 아니면 박스 하단 중앙 반환"""
+def get_foot_point(
+        box: np.ndarray,                    # (4, )
+        kpts: np.ndarray,                   # (17, 3)
+        conf_thresh: float = CONF_THRESH    # float
+) -> tuple[float, float]:
+    """
+        발목 관절(15, 16)이 유효하면 발 위치, 
+        아니면 박스 하단 중앙 반환
+    """
     l_ok = kpts[15, 2] >= conf_thresh
     r_ok = kpts[16, 2] >= conf_thresh
     if l_ok and r_ok:
@@ -52,12 +72,15 @@ def get_foot_point(box: np.ndarray, kpts: np.ndarray, conf_thresh: float = CONF_
 
 
 def is_in_work_zone(
-    box: np.ndarray,
-    kpts: np.ndarray,
-    frame_w: int,
-    frame_h: int,
+    box: np.ndarray,    # (4, )
+    kpts: np.ndarray,   # (17, 3)
+    frame_w: int,       # int
+    frame_h: int,       # int
     roi: tuple[float, float, float, float] = WORK_ZONE_ROI,
 ) -> bool:
+    """
+        발목 중점이 roi안에 들어있는지 여부 반환
+    """
     fx, fy = get_foot_point(box, kpts)
     nx = fx / max(frame_w, 1)
     ny = fy / max(frame_h, 1)
@@ -67,6 +90,10 @@ def is_in_work_zone(
 
 @dataclass
 class PersonTrack:
+    """
+        화면에 잡힌 사람 한명당
+        부여되는 데이터 클래스
+    """
     track_id: int
     box: np.ndarray
     dq: deque = field(default_factory=lambda: deque(maxlen=WINDOW_SIZE))
@@ -87,7 +114,9 @@ class PersonTrack:
 
 class MultiPersonFallManager:
     """
-    다중 인원(2인 1조) 독립 추적 + ARFDNetLite/FallStateTracker 실행 + 최위험 요약 집계
+        다중 인원(2인 1조) 독립 추적 
+        + ARFDNetLite/FallStateTracker 실행 
+        + 최위험 요약 집계
     """
 
     def __init__(self, sess_fall, fall_in_name: str, feature_fn):
