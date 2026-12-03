@@ -174,15 +174,18 @@ def valid_lines(lines, shape):
 
 
 def make_zone_masks(shape, lines):
-    """경계를 화면 전체 폭으로 연장하여 구역을 만든다."""
+    """각 테이프 경계의 양끝 사이에서만 구역을 만든다."""
     if not valid_lines(lines, shape):
         return None, None
 
     red, yellow = lines
     yy, xx = np.ogrid[:shape[0], :shape[1]]
 
-    danger = yy <= line_y_at(red, xx)
-    warning = (yy <= line_y_at(yellow, xx)) & ~danger
+    red_span = (xx >= red[0]) & (xx <= red[2])
+    yellow_span = (xx >= yellow[0]) & (xx <= yellow[2])
+
+    danger = red_span & (yy <= line_y_at(red, xx))
+    warning = yellow_span & (yy <= line_y_at(yellow, xx)) & ~danger
 
     return danger, warning
 
@@ -310,11 +313,9 @@ def draw_zones(frame, tracker):
         if line is None:
             continue
 
-        p1 = (0, int(round(line_y_at(line, 0))))
-        p2 = (
-            width - 1,
-            int(round(line_y_at(line, width - 1))),
-        )
+        x1, y1, x2, y2 = line
+        p1 = (int(round(x1)), int(round(y1)))
+        p2 = (int(round(x2)), int(round(y2)))
 
         visible, start, end = cv2.clipLine(
             (0, 0, width, height), p1, p2,
@@ -330,3 +331,4 @@ def draw_zones(frame, tracker):
             )
 
     return vis
+
