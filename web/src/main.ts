@@ -1,7 +1,8 @@
 import mqtt from "mqtt";
 import "./style.css";
 import {
-  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_TOPIC, MQTT_URL, RESULT_TOPIC,
+  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_TOPIC, MOUNT_REPEAT_MS, MOUNT_TOPIC,
+  MQTT_URL, RESULT_TOPIC,
   RESULT_WAIT_MS, SCREEN_AUTO_QUERY, STALE_MS, STATE_TOPIC, VIEW,
 } from "./config";
 import {
@@ -381,3 +382,111 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   document.querySelectorAll<HTMLElement>(".cam.expanded").forEach((item) => setExpanded(item, false));
 });
+
+// ---------- 카메라 방향 (?control=1): Pi A 손 감지 카메라 마운트 ----------
+// 화면 버튼(꾹 누르기)과 키보드(방향키·WASD, C = 처음 위치)로 움직인다. Pi A 의 hand/camera_tilt.py 가 받는다.
+// 누르고 있는 동안 MOUNT_REPEAT_MS 마다 지금 방향을 보내고, 떼면 {x:0, y:0} 을 보낸다.
+// Pi A 는 0.5초 넘게 명령이 없으면 스스로 멈춘다 (와이파이 끊김, 탭 닫힘, '뗌'을 못 보냈을 때도 멈추게).
+// 브로커에 연결이 안 됐으면 보내지 않는다. mqtt.js 는 끊긴 동안 보낸 것을 쌓아 두었다가 다시 연결되면 한꺼번에 보내기 때문이다.
+
+type MountDir = "up" | "down" | "left" | "right";
+const MOUNT_KEYS: Record<string, MountDir> = {
+  arrowup: "up", arrowdown: "down", arrowleft: "left", arrowright: "right",
+  w: "up", s: "down", a: "left", d: "right",
+};
+const mountByPointer = new Map<number, MountDir>();   // 누르고 있는 화면 버튼 (손가락·마우스마다)
+const mountByKey = new Set<MountDir>();                // 누르고 있는 키
+let mountTimer: number | null = null;
+let mountLast = "0,0";                                 // 마지막으로 보낸 방향 (바뀔 때만 바로 보냄. 처음은 멈춤)
+
+function mountSend(msg: object) {
+  if (client.connected) client.publish(MOUNT_TOPIC, JSON.stringify(msg));
+}
+
+function mountVector() {
+  const held = new Set([...mountByPointer.values(), ...mountByKey]);
+  const x = (held.has("right") ? 1 : 0) - (held.has("left") ? 1 : 0);
+  const y = (held.has("down") ? 1 : 0) - (held.has("up") ? 1 : 0);
+  return { held, x, y };
+}
+
+function mountUpdate() {
+  const { held, x, y } = mountVector();
+  document.querySelectorAll<HTMLElement>(".mount-btn[data-dir]").forEach((b) =>
+    b.classList.toggle("on", held.has(b.dataset.dir as MountDir)));
+  const now = `${x},${y}`;
+  if (now !== mountLast) {
+    mountSend({ x, y });                    // 누름, 방향 바뀜, 뗌은 바로
+    mountLast = now;
+  }
+  const moving = x !== 0 || y !== 0;
+  if (moving && mountTimer === null) {
+    mountTimer = window.setInterval(() => {
+      const v = mountVector();
+      mountSend({ x: v.x, y: v.y });
+    }, MOUNT_REPEAT_MS);
+  } else if (!moving && mountTimer !== null) {
+    clearInterval(mountTimer);
+    mountTimer = null;
+  }
+}
+
+function mountReleaseAll() {
+  mountByPointer.clear();
+  mountByKey.clear();
+  mountUpdate();
+}
+
+function mountKey(e: KeyboardEvent): MountDir | "home" | null {
+  if (e.ctrlKey || e.metaKey || e.altKey) return null;
+  const t = e.target as HTMLElement | null;
+  if (t?.closest("input, select, textarea, [contenteditable]")) return null;   // 날짜 고르기 등 입력 중
+  if (!$("player").hidden) return null;                                       // 녹화 재생 창이 열려 있을 때
+  const k = e.key.toLowerCase();
+  return k === "c" ? "home" : MOUNT_KEYS[k] ?? null;
+}
+
+if (CONTROL) {
+  const pad = $("mount");
+  pad.hidden = false;
+  pad.addEventListener("click", (e) => e.stopPropagation());        // 칸 누르기(크게 보기)로 번지지 않게
+  pad.addEventListener("contextmenu", (e) => e.preventDefault());   // 길게 누를 때 메뉴가 뜨지 않게
+
+  pad.querySelectorAll<HTMLButtonElement>(".mount-btn[data-dir]").forEach((btn) => {
+    const dir = btn.dataset.dir as MountDir;
+    btn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      btn.setPointerCapture(e.pointerId);    // 손가락이 버튼 밖으로 미끄러져도 뗄 때까지 이 버튼
+      mountByPointer.set(e.pointerId, dir);
+      mountUpdate();
+    });
+    const release = (e: PointerEvent) => {
+      if (mountByPointer.delete(e.pointerId)) mountUpdate();
+    };
+    btn.addEventListener("pointerup", release);
+    btn.addEventListener("pointercancel", release);
+    btn.addEventListener("lostpointercapture", release);
+  });
+  $("mount-home").addEventListener("click", () => mountSend({ home: true }));
+
+  document.addEventListener("keydown", (e) => {
+    const k = mountKey(e);
+    if (!k) return;
+    e.preventDefault();                      // 방향키로 화면이 스크롤되지 않게
+    if (k === "home") {
+      if (!e.repeat) mountSend({ home: true });
+    } else if (!mountByKey.has(k)) {
+      mountByKey.add(k);
+      mountUpdate();
+    }
+  });
+  document.addEventListener("keyup", (e) => {
+    const k = MOUNT_KEYS[e.key.toLowerCase()];
+    if (k && mountByKey.delete(k)) mountUpdate();
+  });
+  // 창을 떠나면 '뗌' 신호가 안 오므로 바로 멈춘다
+  window.addEventListener("blur", mountReleaseAll);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) mountReleaseAll();
+  });
+}

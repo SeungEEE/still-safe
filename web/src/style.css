@@ -269,6 +269,34 @@ h1, h2, h3, p { margin: 0; }
 .cam-mode:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .cam.expanded .cam-mode { bottom: calc(16px + env(safe-area-inset-bottom, 0px)); left: calc(16px + env(safe-area-inset-left, 0px)); font-size: 14px; padding: 8px 14px; }
 
+/* 카메라 방향 (?control=1): 아래 가운데 십자. 꾹 누르면 돌고 떼면 멈춤 */
+.mount {
+  --mb: 32px;
+  position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+  display: grid; gap: 3px;
+  grid-template-columns: repeat(3, var(--mb)); grid-template-rows: repeat(3, var(--mb));
+  grid-template-areas: ". up ." "left home right" ". down .";
+}
+.mount-btn {
+  padding: 0; border: 0; border-radius: 9px;
+  display: grid; place-items: center;
+  background: rgba(0, 0, 0, 0.55); color: #fff; cursor: pointer;
+  backdrop-filter: blur(6px);
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.mount-btn .ic { width: 55%; height: 55%; }
+.mount-btn.up { grid-area: up; }
+.mount-btn.down { grid-area: down; }
+.mount-btn.left { grid-area: left; }
+.mount-btn.right { grid-area: right; }
+.mount-btn.home { grid-area: home; }
+.mount-btn.down .ic { transform: rotate(180deg); }
+.mount-btn.left .ic { transform: rotate(-90deg); }
+.mount-btn.right .ic { transform: rotate(90deg); }
+.mount-btn.on, .mount-btn:active { background: var(--blue); }
+.mount-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.cam.expanded .mount { --mb: 52px; gap: 6px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+
 /* 크게 보기: 같은 영상을 화면 가득 (영상 접속이 늘지 않게 요소를 그대로 키운다) */
 .cam.expanded .cam-box {
   position: fixed; inset: 0; z-index: 30;
@@ -415,6 +443,8 @@ html.screen .cam-tag { bottom: 4px; right: 4px; font-size: clamp(11px, 1.6vh, 18
 html.screen .cam-btn { top: 4px; right: 4px; width: clamp(28px, 4vh, 44px); height: clamp(28px, 4vh, 44px); }
 html.screen .cam-btn .ic { width: 50%; height: 50%; }
 html.screen .cam-mode { bottom: 4px; left: 4px; min-height: clamp(28px, 4vh, 44px); font-size: clamp(11px, 1.6vh, 18px); padding: 3px 10px; }
+html.screen .mount { --mb: clamp(26px, 5vh, 48px); gap: 2px; bottom: 4px; }
+html.screen .cam.expanded .mount { --mb: clamp(44px, 9vh, 72px); gap: 6px; }
 
 /* 숫자 카드: 오른쪽에 세로 목록 (이름 왼쪽, 값 오른쪽) */
 html.screen .kpis { grid-area: kpis; grid-template-columns: 1fr; grid-auto-rows: 1fr; gap: 6px; min-height: 0; }
