@@ -280,6 +280,8 @@ python -m deploy.eval_yolo_single --model deploy/models/yolo11n-pose.onnx --tag 
 # 3. 양자화 ONNX (INT8)
 python -m deploy.eval_yolo_single --model deploy/models/yolo11n-pose_int8.onnx --tag "ONNX_INT8"
 
+----------------------------------------------------------------------------------------------------------------
+
 # 1. 원본 PyTorch (.pt, 640)
 python -m deploy.eval_yolo_single --model yolo11n-pose.pt --imgsz 640 --tag "PyTorch_FP32_640" --out-csv output/yolo_bench_metrics_640.csv
 
@@ -288,5 +290,11 @@ python -m deploy.eval_yolo_single --model deploy/models/yolo11n-pose_640.onnx --
 
 # 3. 양자화 ONNX (INT8, 640)
 python -m deploy.eval_yolo_single --model deploy/models/yolo11n-pose_640_int8.onnx --imgsz 640 --tag "ONNX_INT8_640" --out-csv output/yolo_bench_metrics_640.csv
+
+----------------------------------------------------------------------------------------------------------------
+
+python -m deploy.eval_yolo_single --model yolo26n-pose.pt --tag "YOLO26_PyTorch_FP32" --out-csv output/yolo26_bench_metrics.csv
+python -m deploy.eval_yolo_single --model deploy/models/yolo26n-pose.onnx --tag "YOLO26_ONNX_FP32" --out-csv output/yolo26_bench_metrics.csv
+python -m deploy.eval_yolo_single --model deploy/models/yolo26n-pose_int8.onnx --tag "YOLO26_ONNX_INT8" --out-csv output/yolo26_bench_metrics.csv
 
 """

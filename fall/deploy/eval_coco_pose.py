@@ -223,4 +223,10 @@ python -m deploy.eval_coco_pose --model deploy/models/yolo11n-pose_640.onnx --im
 # 3 640x640 ONNX INT8 평가
 python -m deploy.eval_coco_pose --model deploy/models/yolo11n-pose_640_int8.onnx --imgsz 640 --tag "ONNX_INT8_640"
 
+----------------------------------------------------------------------------------------------------
+
+python -m deploy.eval_coco_pose --model yolo26n-pose.pt --tag "YOLO26_PyTorch_FP32" --out-csv output/coco_pose_yolo26.csv
+python -m deploy.eval_coco_pose --model deploy/models/yolo26n-pose.onnx --tag "YOLO26_ONNX_FP32" --out-csv output/coco_pose_yolo26.csv
+python -m deploy.eval_coco_pose --model deploy/models/yolo26n-pose_int8.onnx --tag "YOLO26_ONNX_INT8" --out-csv output/coco_pose_yolo26.csv
+
 """

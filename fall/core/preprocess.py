@@ -139,6 +139,24 @@ def decode_pose_yolo(
     return boxes[keep], conf[m][keep], kpts[m][keep]
 
 
+def decode_pose_yolo26(out, conf_thr=CONF_THRESH):
+    """YOLO26n-pose (NMS-free) 전용 디코더: (1, 300, 57) -> (boxes_xyxy, scores, kpts)"""
+    p = np.asarray(out)[0]  # (300, 57): [x1, y1, x2, y2, conf, cls, kpts(51)]
+    conf = p[:, 4]
+    m = conf > conf_thr
+    if not np.any(m):
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0, 17, 3), dtype=np.float32),
+        )
+
+    boxes = p[m, :4].astype(np.float32)
+    scores = conf[m].astype(np.float32)
+    kpts = p[m, 6:57].reshape(-1, 17, 3).astype(np.float32)
+    return boxes, scores, kpts
+
+
 def letterbox(
         img: np.ndarray,        # (H, W, 3)
         size: int = IMG_SIZE,   # int

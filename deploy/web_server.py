@@ -1,6 +1,7 @@
 """Pi C 웹 서버: 모니터링 웹(web/dist) + 중앙 기록 CSV(logs/) + 블랙박스(위험 순간 앞뒤 녹화)(recordings/).
 
   /                      web/dist (python -m http.server 와 같음)
+  /3d/                   viz_3d/dist (3D 구조 보기. 없으면 404. 웹 위쪽 "3D 구조" 링크가 여기로 감)
   /logs/index.json       {"today": Pi C 오늘 날짜, "files": [...]}  (웹 기록 패널의 날짜 고르기용)
   /logs/2026-12-02.csv   첨부 다운로드 (원본 이름). 웹 기록 패널이 읽어서 그리기도 한다
   그 밖의 /logs 주소     404 (목록 페이지는 따로 두지 않는다. 날짜 고르기는 웹 기록 패널에서)
@@ -19,7 +20,7 @@
 - "오늘"은 이 서버(Pi C)의 날짜다. 중앙(central/eventlog.py)이 파일 이름을 정하는 기준과 같다.
 - 파이썬 기본 기능만 쓴다.
 
-실행 (레포 맨 위에서): python3 deploy/web_server.py   (포트 PORT=8080, 폴더 WEB_DIR=web/dist, LOG_DIR=logs, REC_DIR=recordings)
+실행 (레포 맨 위에서): python3 deploy/web_server.py   (포트 PORT=8080, 폴더 WEB_DIR=web/dist, VIZ_DIR=viz_3d/dist, LOG_DIR=logs, REC_DIR=recordings)
 """
 
 import io
@@ -34,6 +35,7 @@ from urllib.parse import unquote, urlsplit
 
 PORT = int(os.getenv("PORT", "8080"))
 WEB_DIR = os.path.abspath(os.getenv("WEB_DIR", "web/dist"))
+VIZ_DIR = os.path.abspath(os.getenv("VIZ_DIR", "viz_3d/dist"))   # /3d/ 아래 (3D 구조 보기)
 LOG_DIR = os.path.abspath(os.getenv("LOG_DIR", "logs"))   # 중앙과 같은 LOG_DIR 을 써야 한다
 LOG_NAME = re.compile(r"\d{4}-\d{2}-\d{2}\.csv")          # 중앙이 만드는 파일 이름
 REC_DIR = os.path.abspath(os.getenv("REC_DIR", "recordings"))  # recorder 와 같은 REC_DIR 을 써야 한다
@@ -183,8 +185,20 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_rec(path[len("/recordings/"):])
         return super().send_head()
 
+    def translate_path(self, path):
+        # /3d, /3d/... 는 viz_3d/dist 에서 찾는다. 나머지(../ 막기 등)는 기본 처리 그대로
+        p = urlsplit(path).path
+        if p == "/3d" or p.startswith("/3d/"):
+            web_dir = self.directory
+            self.directory = VIZ_DIR
+            try:
+                return super().translate_path(path[3:] or "/")
+            finally:
+                self.directory = web_dir
+        return super().translate_path(path)
+
     def list_directory(self, path):
-        # web/dist 안의 폴더 목록은 보여 주지 않는다
+        # web/dist, viz_3d/dist 안의 폴더 목록은 보여 주지 않는다
         self.send_error(HTTPStatus.NOT_FOUND)
         return None
 
