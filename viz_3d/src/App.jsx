@@ -67,21 +67,20 @@ export default function App() {
           camera={{ position: [0.5, 11.2, 14.2], fov: 44, near: 0.1, far: 120 }}
           onPointerMissed={() => setSelectedItem(null)}
         >
-          <color attach="background" args={['#060b14']} />
-          <fog attach="fog" args={['#060b14', 24, 52]} />
+          <color attach="background" args={['#f2f4f6']} />
+          <fog attach="fog" args={['#f2f4f6', 28, 60]} />
 
-          {/* 산업용 스튜디오 조명 (외부 HDRI 환경맵 없이 순수 Three.js 라이트 구성) */}
-          <ambientLight intensity={0.62} />
-          <hemisphereLight args={['#93c5fd', '#0f172a', 0.55]} />
+          {/* 밝고 깨끗한 스튜디오 라이트 조명 (web/ #f2f4f6 배경과 자연스럽게 조화) */}
+          <ambientLight intensity={0.95} />
+          <hemisphereLight args={['#ffffff', '#dce2ea', 0.85]} />
           <directionalLight
-            position={[10, 18, 12]}
-            intensity={1.35}
+            position={[10, 20, 14]}
+            intensity={1.45}
             castShadow
             shadow-mapSize-width={1024}
             shadow-mapSize-height={1024}
           />
-          <pointLight position={[-8, 6, -5]} intensity={0.75} color="#38bdf8" />
-          <pointLight position={[8, 6, 6]} intensity={0.7} color="#f59e0b" />
+          <directionalLight position={[-12, 12, -10]} intensity={0.45} color="#e8f3ff" />
 
           <CameraRig activeView={activeView} resetNonce={resetNonce} />
 
@@ -119,30 +118,30 @@ export default function App() {
           </div>
           {activeView === 1 && (
             <div className="legend-items">
-              <span><i style={{ background: '#22c55e' }} /> GPIO 3.3V 안전 / <i style={{ background: '#ef4444' }} /> 0V 차단</span>
-              <span><i style={{ background: '#38bdf8' }} /> MQTT TCP :1883</span>
-              <span><i style={{ background: '#fbbf24' }} /> USB Serial 115200</span>
-              <span><i style={{ background: '#a855f7' }} /> WebSocket :9001</span>
-              <span><i style={{ background: '#2dd4bf' }} /> MJPEG :8000 / :8001</span>
-              <span><i style={{ background: '#f97316' }} /> L293D PWM 모터 구동</span>
+              <span><i style={{ background: '#03b26c' }} /> GPIO 3.3V 안전 / <i style={{ background: '#f04452' }} /> 0V 차단</span>
+              <span><i style={{ background: '#3182f6' }} /> MQTT TCP :1883</span>
+              <span><i style={{ background: '#d97706' }} /> USB Serial 115200</span>
+              <span><i style={{ background: '#7c3aed' }} /> WebSocket :9001</span>
+              <span><i style={{ background: '#0d9488' }} /> MJPEG :8000 / :8001</span>
+              <span><i style={{ background: '#ea580c' }} /> L293D PWM 모터 구동</span>
             </div>
           )}
           {activeView === 2 && (
             <div className="legend-items">
-              <span><i style={{ background: '#2dd4bf' }} /> letterbox 320×320 (~7.55 ms)</span>
-              <span><i style={{ background: '#818cf8' }} /> YOLOv11n-pose INT8 (~85.12 ms)</span>
-              <span><i style={{ background: '#34d399' }} /> 38D 피처 변환 (~0.43 ms)</span>
-              <span><i style={{ background: '#f97316' }} /> ARFDNetLite ONNX (~0.63 ms)</span>
-              <span><i style={{ background: '#ef4444' }} /> 3-State FSM + 5초 확정 (~0.10 ms)</span>
+              <span><i style={{ background: '#0d9488' }} /> letterbox 320×320 (~7.55 ms)</span>
+              <span><i style={{ background: '#4f46e5' }} /> YOLOv11n-pose INT8 (~85.12 ms)</span>
+              <span><i style={{ background: '#03b26c' }} /> 38D 피처 변환 (~0.43 ms)</span>
+              <span><i style={{ background: '#ea580c' }} /> ARFDNetLite ONNX (~0.63 ms)</span>
+              <span><i style={{ background: '#f04452' }} /> 3-State FSM + 5초 확정 (~0.10 ms)</span>
             </div>
           )}
           {activeView === 3 && (
             <div className="legend-items">
-              <span><i style={{ background: '#2dd4bf' }} /> Python import (common/·core/)</span>
-              <span><i style={{ background: '#38bdf8' }} /> MQTT 토픽 발행/구독</span>
-              <span><i style={{ background: '#fbbf24' }} /> USB Serial / 시뮬레이터</span>
-              <span><i style={{ background: '#fb7185' }} /> GPIO 하드웨어 직통 백업</span>
-              <span><i style={{ background: '#a855f7' }} /> WebSocket :9001 관제</span>
+              <span><i style={{ background: '#0d9488' }} /> Python import (common/·core/)</span>
+              <span><i style={{ background: '#3182f6' }} /> MQTT 토픽 발행/구독</span>
+              <span><i style={{ background: '#d97706' }} /> USB Serial / 시뮬레이터</span>
+              <span><i style={{ background: '#e11d48' }} /> GPIO 하드웨어 직통 백업</span>
+              <span><i style={{ background: '#7c3aed' }} /> WebSocket :9001 관제</span>
             </div>
           )}
         </div>

@@ -40,17 +40,17 @@ function ModuleNode({ node, selected, onSelect }) {
       <mesh ref={meshRef} castShadow>
         <boxGeometry args={[0.72, 0.46, 0.72]} />
         <meshStandardMaterial
-          color={selected ? '#ffffff' : node.color}
-          emissive={node.color}
-          emissiveIntensity={selected ? 1.4 : hovered ? 0.9 : 0.35}
+          color={selected ? '#191f28' : node.color}
+          emissive={selected ? '#3182f6' : node.color}
+          emissiveIntensity={selected ? 0.65 : hovered ? 0.4 : 0.15}
           roughness={0.25}
-          metalness={0.4}
+          metalness={0.2}
         />
       </mesh>
       <CanvasLabel
         position={[0, 0.68, 0]}
         title={node.short}
-        accent={selected ? '#ffffff' : node.color}
+        accent={selected ? '#3182f6' : node.color}
         scale={[1.85, 0.48]}
         onClick={onSelect}
       />
@@ -103,16 +103,16 @@ function DependencyEdge({ edge, fromNode, toNode, selected, onSelect }) {
         }}
       >
         <meshStandardMaterial
-          color={selected ? '#ffffff' : edge.color}
-          emissive={edge.color}
-          emissiveIntensity={selected ? 1.8 : hovered ? 1.1 : 0.5}
+          color={selected ? '#191f28' : edge.color}
+          emissive={selected ? '#3182f6' : edge.color}
+          emissiveIntensity={selected ? 0.75 : hovered ? 0.45 : 0.18}
           transparent
-          opacity={edge.kind === 'import' ? 0.55 : 0.88}
+          opacity={edge.kind === 'import' ? 0.65 : 0.92}
         />
       </mesh>
       <mesh ref={dotRef}>
-        <sphereGeometry args={[edge.kind === 'import' ? 0.055 : 0.085, 8, 8]} />
-        <meshBasicMaterial color={edge.color} />
+        <sphereGeometry args={[edge.kind === 'import' ? 0.065 : 0.095, 8, 8]} />
+        <meshBasicMaterial color="#191f28" />
       </mesh>
     </group>
   );
@@ -132,24 +132,24 @@ export function View3CodebaseGraph({ selectedItem, onSelect }) {
 
   return (
     <group>
-      <gridHelper args={[24, 30, '#1e293b', '#0d1522']} position={[0, -2.55, 0]} />
+      <gridHelper args={[24, 30, '#d1d6db', '#e5e8eb']} position={[0, -2.55, 0]} />
 
-      {/* 7개 폴더 클러스터 플랫폼 */}
+      {/* 7개 폴더 클러스터 플랫폼 (화이트 건축 플랫폼) */}
       {CODEBASE_CLUSTERS.map((cl) => (
         <group key={cl.id} position={cl.center}>
           <mesh receiveShadow>
             <boxGeometry args={cl.size} />
             <meshStandardMaterial
-              color="#0f172a"
-              roughness={0.5}
-              metalness={0.4}
+              color="#ffffff"
+              roughness={0.6}
+              metalness={0.05}
               transparent
-              opacity={0.86}
+              opacity={0.94}
             />
           </mesh>
           <mesh position={[0, cl.size[1] * 0.55, 0]}>
-            <boxGeometry args={[cl.size[0] + 0.06, 0.03, cl.size[2] + 0.06]} />
-            <meshBasicMaterial color={cl.color} transparent opacity={0.55} />
+            <boxGeometry args={[cl.size[0] + 0.06, 0.035, cl.size[2] + 0.06]} />
+            <meshBasicMaterial color={cl.color} transparent opacity={0.75} />
           </mesh>
           <CanvasLabel
             position={[0, -0.45, cl.size[2] * 0.52]}

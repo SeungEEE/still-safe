@@ -237,22 +237,22 @@ function PipelineStageNode({ stage, ai, selected, onSelect }) {
         onSelect();
       }}
     >
-      {/* 반투명 X-Ray 모듈 블록 베이스 */}
+      {/* 반투명 라이트 X-Ray 모듈 블록 베이스 */}
       <mesh position={[0, 0.12, 0]} castShadow receiveShadow>
         <boxGeometry args={[2.15, 0.24, 1.55]} />
         <meshStandardMaterial
-          color="#0f172a"
-          roughness={0.35}
-          metalness={0.5}
+          color="#ffffff"
+          roughness={0.4}
+          metalness={0.1}
           emissive={selected || hovered || isAlert ? color : '#000000'}
-          emissiveIntensity={selected ? 0.55 : hovered ? 0.3 : isAlert ? 0.35 : 0}
+          emissiveIntensity={selected ? 0.35 : hovered ? 0.2 : isAlert ? 0.22 : 0}
         />
       </mesh>
 
-      {/* 네온 상단 테두리 프레임 */}
+      {/* 상단 액센트 테두리 프레임 */}
       <mesh position={[0, 0.25, 0]}>
         <boxGeometry args={[2.18, 0.04, 1.58]} />
-        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={1.1} />
+        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.35} />
       </mesh>
 
       {/* 단계별 특화 3D 내부 시각화 */}
@@ -349,11 +349,11 @@ function TensorFlowPipe({ from, to, color, speed = 1.2 }) {
   return (
     <group>
       <mesh geometry={geo}>
-        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.8} transparent opacity={0.78} />
+        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.25} transparent opacity={0.85} />
       </mesh>
       <mesh ref={dotRef}>
-        <sphereGeometry args={[0.1, 10, 10]} />
-        <meshBasicMaterial color="#ffffff" />
+        <sphereGeometry args={[0.11, 10, 10]} />
+        <meshBasicMaterial color="#191f28" />
       </mesh>
     </group>
   );
@@ -368,17 +368,17 @@ export function View2AiPipelineXRay({ scenario, selectedItem, onSelect }) {
 
   return (
     <group>
-      {/* 확장된 반투명 Pi B X-Ray 섀시 베이스 */}
+      {/* 확장된 라이트 민트 Pi B X-Ray 섀시 베이스 */}
       <mesh position={[-2.2, 0.0, 0.1]} receiveShadow>
         <boxGeometry args={[16.2, 0.14, 7.6]} />
-        <meshStandardMaterial color="#071a14" roughness={0.6} metalness={0.35} />
+        <meshStandardMaterial color="#eaf7f1" roughness={0.7} metalness={0.05} />
       </mesh>
       {/* X-Ray 와이어프레임 외곽 돔 */}
       <mesh position={[-2.2, 1.5, 0.1]}>
         <boxGeometry args={[16.3, 3.0, 7.7]} />
-        <meshBasicMaterial color="#10b981" wireframe transparent opacity={0.14} />
+        <meshBasicMaterial color="#03b26c" wireframe transparent opacity={0.2} />
       </mesh>
-      <gridHelper args={[18, 24, '#0f3d2e', '#0a1f1a']} position={[-2.2, 0.08, 0.1]} />
+      <gridHelper args={[18, 24, '#c4e3d4', '#dcebe4']} position={[-2.2, 0.08, 0.1]} />
 
       {/* 상단 X-Ray 타이틀 헤더 */}
       <CanvasLabel
