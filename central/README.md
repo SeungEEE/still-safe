@@ -8,6 +8,7 @@ Pi C 중앙통제: Pi A(손 끼임), Pi B(쓰러짐)의 탐지 결과를 받아 
 ```
 python -m central.main       # 중앙 프로그램
 python -m central.rules      # 판단 규칙 + 재가동 조건 시험
+python -m central.test_core  # 장면 시험 (유지, 끊김, 재가동 확인 같은 시간 흐름)
 python -m common.messages    # 메시지 형식 검사 시험
 ```
 브로커 주소는 환경 변수 `MQTT_HOST`로 받는다. 없으면 `localhost`.
@@ -38,8 +39,10 @@ python -m central.main
 ## 파일
 | 파일 | 하는 일 |
 | --- | --- |
-| `main.py` | MQTT 수신, 형식 검사, 장치 끊김 감지, 단계 판단, ESP32에 `PING`·`LEVEL` 전송, 재가동, 기록 |
-| `rules.py` | 위험 단계 판단 `decide_level`, 겹친 이유 `active_reasons`, 재가동 조건 `restart_block` + 시험 50개 |
+| `main.py` | 실행: MQTT 연결, ESP32 열기, 0.1초마다 `Central.step()` |
+| `core.py` | 판단 흐름 `Central`: 메시지 받기·형식 검사, 장치 끊김 감지, 단계 판단, ESP32에 `PING`·`LEVEL` 전송, 재가동, 기록, 상태 발행. 설정값도 여기 |
+| `test_core.py` | 장면 시험 30개 (가짜 ESP32, 가짜 시계로 시간 흐름 확인) |
+| `rules.py` | 위험 단계 판단 `decide_level`, 겹친 이유 `active_reasons`, 재가동 조건 `restart_block` + 시험 65개 |
 | `esp32.py` | ESP32 시리얼 연결 `Esp32` (열기, 한 줄 보내기, 받는 스레드, 끊김 처리) |
 | `eventlog.py` | 사건 기록 `EventLog` (날짜별 CSV, 최근 기록과 오늘 요약) |
 | `../tools/fake_esp32.py` | 시험용 가짜 ESP32 (TCP `127.0.0.1:7000`) |
@@ -47,14 +50,23 @@ python -m central.main
 
 ## 흐름
 ```
-[MQTT 수신 스레드]   메시지 -> 형식 검사 -> latest, last_seen 저장
+[MQTT 수신 스레드]   Central.on_message: 메시지 -> 형식 검사 -> latest, last_seen 저장
                      상태 메시지(online/offline) -> offline 목록 갱신
                      재가동 명령(stillsafe/central/cmd) -> cmd_start 표시
 [ESP32 받는 스레드]  한 줄씩 읽기 -> PONG 시각, MOTOR, LATCH 저장, SWITCH:START 표시
-[메인 while, 0.1초]  ESP32 다시 열기 / PING -> 장치 정상 여부 -> 인원 부족 시간
-                     -> decide_level -> 유지 규칙 -> 바뀌면 출력 + LEVEL 전송
-                     -> 재가동 요청 확인 -> 상태 발행 (stillsafe/central/state)
+[메인 while, 0.1초]  Central.step:
+                     _keep_esp32      ESP32 다시 열기 / PING / 응답 확인
+                     _check_devices   장치 정상 여부
+                     _short_sec       인원 부족 시간
+                     _decide          decide_level -> 유지 규칙 -> 바뀌면 출력 + 기록
+                     _send_level      LEVEL 전송
+                     _restart         재가동 요청 확인 -> UNLOCK, START
+                     _confirm_restart ESP32 확인 (MOTOR:1 / ERR / 1.5초)
+                     _log_esp32       모터·잠금 변화, ESP32 오류 기록
+                     _publish_state   상태 발행 (stillsafe/central/state)
+                     _publish_log     기록 발행 (stillsafe/central/log)
 ```
+`core.py`는 MQTT, 시리얼을 직접 쓰지 않는다. `main.py`가 ESP32, 발행 함수, 기록을 넣어 준다. 그래서 시험(`test_core.py`)은 가짜 ESP32와 가짜 시계를 넣어 MQTT, 시리얼 없이 몇 초짜리 장면을 바로 돌린다.
 
 ## 상태 발행 (화면, 웹용)
 - 토픽 `stillsafe/central/state`, retain. 단계, 이유, 모터, 잠금, 장치 연결을 담는다. 형식은 `display/README.md`.
