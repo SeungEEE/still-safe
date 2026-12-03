@@ -7,6 +7,12 @@
 #    ← → 또는 a d : 좌우      ↑ ↓ 또는 w s : 위아래
 #    꾹 누르고 있으면 계속 부드럽게 돌고, 떼면 멈춤
 #    + / - : 속도 조절      c : 가운데      q : 종료
+#
+#  웹 버튼 (MQTT, stillsafe/mount/cmd): 키보드와 같이 쓸 수 있다
+#    브로커: 환경 변수 MQTT_HOST (기본 192.168.10.10). 연결이 안 돼도 키보드는 그대로 된다
+#    {"x": -1|0|1, "y": -1|0|1} 누르고 있는 방향 (x: -1 왼쪽 1 오른쪽, y: -1 위 1 아래)
+#    {"home": true}             c 키와 같음 (가운데)
+#    웹은 누르는 동안 0.15초마다 보낸다. WEB_HOLD(0.5초) 넘게 안 오면 멈춘다
 # ===================================================
 import os
 import select
@@ -16,6 +22,7 @@ import time
 import tty
 from rpi_hardware_pwm import HardwarePWM
 import json
+from collections import deque
 from pathlib import Path
 
 # ------------- 튜닝 값 -------------
@@ -199,9 +206,68 @@ def read_key(fd):
     return ch
 
 
+# ---------------- 웹 버튼 (MQTT) 부분 ----------------
+MQTT_TOPIC = "stillsafe/mount/cmd"
+WEB_HOLD = 0.5      # 웹 방향 명령이 이 시간 넘게 없으면 멈춤 (와이파이 끊김, 탭 닫힘)
+
+
+def parse_web(payload):
+    """웹 명령 -> ("move", x, y) / ("home",) / None (버림)."""
+    try:
+        data = json.loads(payload.decode())
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("home") is True:
+        return ("home",)
+    x, y = data.get("x"), data.get("y")
+    # type 으로 검사: True 가 1 로 통과하지 않게
+    if type(x) is int and type(y) is int and x in (-1, 0, 1) and y in (-1, 0, 1):
+        return ("move", x, y)
+    return None
+
+
+class WebControl:
+    """MQTT 로 웹 버튼 명령을 받아 commands 에 (받은 시각, 명령)으로 쌓는다. 실제로 움직이는 건 main 루프."""
+
+    def __init__(self):
+        self.commands = deque()
+        self.client = None
+        try:
+            import paho.mqtt.client as mqtt
+        except ImportError:
+            print("paho-mqtt 없음: 웹 버튼 없이 키보드만 씀")
+            return
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="stillsafe-camera-tilt")
+        client.on_connect = self._on_connect
+        client.on_message = self._on_message
+        client.reconnect_delay_set(min_delay=1, max_delay=5)
+        client.connect_async(os.getenv("MQTT_HOST", "192.168.10.10"), 1883, keepalive=5)
+        client.loop_start()
+        self.client = client
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties):
+        print(f"\r[MQTT] 웹 버튼 연결: {reason_code}")
+        client.subscribe(MQTT_TOPIC)            # 다시 연결되면 구독도 다시
+
+    def _on_message(self, client, userdata, msg):
+        if msg.retain:                          # 남아 있던 옛 명령은 버림
+            return
+        cmd = parse_web(msg.payload)
+        if cmd is not None:
+            self.commands.append((time.monotonic(), cmd))
+
+    def close(self):
+        if self.client is not None:
+            self.client.loop_stop()
+            self.client.disconnect()
+
+
 def main():
     publish_motion("moving")
     m = Mount()
+    web = WebControl()
 
     # 초기 위치 이동 후 1초간 안정화
     motion_until = time.monotonic() + 1.0
@@ -239,6 +305,25 @@ def main():
                     publish_motion("moving", m)     
                 key = read_key(fd)
 
+            while web.commands:                        # 웹 버튼 (키보드와 같은 방식, 나중에 온 쪽을 따름)
+                at, cmd = web.commands.popleft()
+                if time.monotonic() - at > WEB_HOLD:   # 가운데로 가는 동안 쌓인 옛 명령은 버림
+                    continue
+                if cmd[0] == "home":
+                    publish_motion("moving", m)
+                    m.center()
+                    motion_until = time.monotonic() + 1.0
+                    publish_motion("moving", m)
+                    continue
+                _, x, y = cmd
+                # KEYMAP 과 같은 뜻: 왼쪽 = ("pan", +1), 위 = ("tilt", -1). 반전은 m.start 가 한다
+                for name, d in (("pan", -x), ("tilt", y)):
+                    if d:
+                        m.start(name, d)
+                        deadline[name] = t0 + WEB_HOLD
+                    else:
+                        m.stop(name)
+
             for name in ("pan", "tilt"):               # 입력이 끊기면 멈춤
                 if m.dir[name] != 0 and t0 > deadline[name]:
                     m.stop(name)
@@ -268,6 +353,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        web.close()
         publish_motion("unavailable", m)
 
         # 아래의 기존 터미널 복구·서보 종료 코드는 유지
