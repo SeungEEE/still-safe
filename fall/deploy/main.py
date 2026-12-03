@@ -1,4 +1,5 @@
 import os
+import json
 import cv2
 import argparse
 import time
@@ -6,6 +7,7 @@ import threading
 import numpy as np
 import onnxruntime as ort
 import traceback
+import paho.mqtt.client as mqtt
 
 # --- common 폴더 넣기 ---
 import pathlib
@@ -40,14 +42,90 @@ from deploy.camera import init_camera, read_frame
 from deploy.mqtt_client import FallMqttClient
 from deploy.record_sample import draw_multi_hud, draw_control_hud
 
+SUB_TOPIC_FALL = "stillsafe/fall_sub"
+SUB_TOPIC_STATUS = "stillsafe/status/fall_sub"
+SUB_STALE_SEC = 1.5  # Pi D 메시지가 1.5초 이상 끊기면 무효화(오경보 고착 방지)
+
+
+class SubCameraReceiver:
+    """Pi B(main)에서 Pi D(sub)의 추론 결과를 로컬 Mosquitto(127.0.0.1)로부터 수신"""
+
+    def __init__(self, broker_host: str = "127.0.0.1", broker_port: int = 1883):
+        self.lock = threading.Lock()
+        self.last_rx_ts = 0.0
+        self.state = {
+            "lying": False,
+            "lying_sec": 0.0,
+            "fall_confirmed": False,
+            "people": 0,
+            "conf": 0.0,
+        }
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pib_sub_receiver")
+        self.client.on_connect = self._on_connect
+        self.client.on_message = self._on_message
+        try:
+            self.client.connect_async(broker_host, broker_port, keepalive=10)
+            self.client.loop_start()
+            print(f"[SUB-RX] Pi D 수신기 시작 ({broker_host}:{broker_port}, topic={SUB_TOPIC_FALL})")
+        except Exception as e:
+            print(f"[SUB-RX] Pi D 수신기 초기화 실패 (단독 모드로 계속 진행): {e}")
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties=None):
+        if reason_code == 0:
+            client.subscribe(SUB_TOPIC_FALL, qos=0)
+            print(f"[SUB-RX] 로컬 브로커 구독 완료: {SUB_TOPIC_FALL}")
+
+    def _on_message(self, client, userdata, msg):
+        try:
+            data = json.loads(msg.payload.decode("utf-8"))
+            lying = bool(data.get("lying", False))
+            lying_sec = float(data.get("lying_sec", 0.0))
+            sig = data.get("signal") or {}
+            fall_confirmed = bool(sig.get("fall", False) or (lying and lying_sec >= 5.0))
+            with self.lock:
+                self.state = {
+                    "lying": lying,
+                    "lying_sec": lying_sec,
+                    "fall_confirmed": fall_confirmed,
+                    "people": int(data.get("people", 0)),
+                    "conf": float(data.get("conf", 0.0)),
+                }
+                self.last_rx_ts = time.time()
+        except Exception:
+            pass
+
+    def get_valid_state(self):
+        """최근 1.5초 이내 수신된 유효 상태 반환 (연결 유무, 상태 dict)"""
+        with self.lock:
+            alive = (time.time() - self.last_rx_ts) <= SUB_STALE_SEC
+            if not alive:
+                return False, {
+                    "lying": False,
+                    "lying_sec": 0.0,
+                    "fall_confirmed": False,
+                    "people": 0,
+                    "conf": 0.0,
+                }
+            return True, dict(self.state)
+
+    def close(self):
+        try:
+            self.client.loop_stop()
+            self.client.disconnect()
+        except Exception:
+            pass
+
 
 class FallGpioOutput:
-    """Pi B GPIO17 출력 제어 (안전=HIGH, 5초 쓰러짐 확정=LOW). 비-라즈베리파이 환경에서는 자동 폴백."""
+    """Pi B GPIO17 출력 제어 (안전=HIGH, 5초 쓰러짐 확정=LOW). sub 모드/비-라즈베리파이 환경에서는 자동 비활성."""
 
-    def __init__(self, pin: int):
+    def __init__(self, pin: int, enabled: bool = True):
         self.pin = pin
         self.dev = None
         self.is_safe_high = False
+        if not enabled:
+            print("[GPIO] 보조 카메라(sub) 모드 -> GPIO 출력 비활성")
+            return
         try:
             from gpiozero import DigitalOutputDevice
             self.dev = DigitalOutputDevice(pin, active_high=True, initial_value=False)
@@ -70,14 +148,21 @@ class FallGpioOutput:
 
 
 class FallDetectionSystem:
-    def __init__(self, video_path=None, save_vis=None, save_fps=10.0):
+    def __init__(
+        self,
+        role: str = "main",
+        main_host: str = "192.168.20.21",
+        video_path=None,
+        save_vis=None,
+        save_fps=10.0,
+    ):
+        self.role = role  # "main" (Pi B: 종합 + Pi A 송신) | "sub" (Pi D: 추론 후 Pi B로 송신)
         self.stop_event = threading.Event()
         self.frame_lock = threading.Lock()
         self.latest_frame = None
         self.latest_frame_ts = 0.0
-        self.view_frame = None  # MJPEG 웹 송출용 HUD 프레임
+        self.view_frame = None
 
-        # 실시간 시각화 MP4 저장 설정
         self.save_vis_path = None
         self.save_fps = float(save_fps)
         self.writer = None
@@ -87,7 +172,7 @@ class FallDetectionSystem:
             output_dir = os.path.join(BASE_DIR, "output")
             if save_vis == "AUTO":
                 ts_str = time.strftime("%Y%m%d_%H%M%S")
-                self.save_vis_path = os.path.join(output_dir, f"live_{ts_str}_vis.mp4")
+                self.save_vis_path = os.path.join(output_dir, f"live_{self.role}_{ts_str}_vis.mp4")
             elif os.path.isabs(save_vis):
                 self.save_vis_path = save_vis
             else:
@@ -108,7 +193,7 @@ class FallDetectionSystem:
         else:
             self.video_path = None
             self.picam2 = init_camera(640, 480)
-            print("[모드] 실시간 카메라 (Picamera2 640x480)")
+            print(f"[모드] 실시간 카메라 (Picamera2 640x480) | role={self.role}")
 
         so = ort.SessionOptions()
         so.intra_op_num_threads = 2
@@ -118,13 +203,27 @@ class FallDetectionSystem:
         self.fall_in_name = self.sess_fall.get_inputs()[0].name
         self._warmup()
 
-        self.gpio = FallGpioOutput(pin=GPIO_FALL_PIN)
-        self.mqtt = FallMqttClient(
-            host=MQTT_HOST,
-            port=MQTT_PORT,
-            topic=TOPIC_FALL,
-            status_topic=TOPIC_STATUS,
-        )
+        if self.role == "sub":
+            # Pi D: Pi B(main_host)의 로컬 브로커로 보조 토픽 발행
+            self.gpio = FallGpioOutput(pin=GPIO_FALL_PIN, enabled=False)
+            self.sub_rx = None
+            self.mqtt = FallMqttClient(
+                host=main_host,
+                port=MQTT_PORT,
+                topic=SUB_TOPIC_FALL,
+                status_topic=SUB_TOPIC_STATUS,
+            )
+        else:
+            # Pi B: Pi D 결과를 127.0.0.1에서 수신하고, OR 종합 결과를 중앙 관제(MQTT_HOST)로 발행
+            self.gpio = FallGpioOutput(pin=GPIO_FALL_PIN, enabled=True)
+            self.sub_rx = SubCameraReceiver(broker_host="127.0.0.1", broker_port=MQTT_PORT)
+            self.mqtt = FallMqttClient(
+                host=MQTT_HOST,
+                port=MQTT_PORT,
+                topic=TOPIC_FALL,
+                status_topic=TOPIC_STATUS,
+            )
+
         self.multi_manager = MultiPersonFallManager(
             sess_fall=self.sess_fall,
             fall_in_name=self.fall_in_name,
@@ -132,7 +231,6 @@ class FallDetectionSystem:
         )
 
     def _warmup(self):
-        """ONNX 세션 초기화 및 예열"""
         dummy_yolo = np.zeros((1, 3, IMG_SIZE, IMG_SIZE), dtype=np.float32)
         dummy_fall = np.zeros((1, NUM_FEATURES, WINDOW_SIZE), dtype=np.float32)
         for _ in range(3):
@@ -140,7 +238,6 @@ class FallDetectionSystem:
             self.sess_fall.run(None, {self.fall_in_name: dummy_fall})
 
     def _init_writer_if_needed(self, frame: np.ndarray):
-        """첫 추론 프레임 해상도에 맞춰 H.264 MP4 라이터 초기화"""
         if self.save_vis_path is None or self.writer is not None:
             return
         import imageio_ffmpeg
@@ -156,9 +253,7 @@ class FallDetectionSystem:
         self.writer.send(None)
 
     def _camera_worker(self):
-        """카메라 또는 영상에서 최신 프레임 획득"""
         interval = (1.0 / self.video_fps) if self.video_path else 0.0
-
         try:
             while not self.stop_event.is_set():
                 if self.video_path:
@@ -183,7 +278,6 @@ class FallDetectionSystem:
             traceback.print_exc()
 
     def _inference_worker(self):
-        """TARGET_FPS(10 FPS) 주기로 전처리 -> YOLO -> 다중 트래커(ARFDNetLite + 상태머신) -> GPIO & MQTT 전송"""
         target_interval = 1.0 / TARGET_FPS
         last_processed_ts = 0.0
         started_safe_high = False
@@ -205,7 +299,6 @@ class FallDetectionSystem:
                 if first_frame_ts is None:
                     first_frame_ts = frame_ts
 
-                # 탐지가 실제로 돌기 시작한 첫 프레임에 GPIO17을 안전(HIGH)으로 올림
                 if not started_safe_high:
                     self.gpio.set_safe(True)
                     started_safe_high = True
@@ -215,7 +308,7 @@ class FallDetectionSystem:
                 raw_onnx = self.sess_yolo.run(None, {"images": x})[0]
                 boxes, scores, kpts_all = decode_all_people(raw_onnx, padl, padt, ratio)
 
-                # 2. 다중 인원 추적 + 각 인원별 ARFDNetLite & 상태머신 업데이트
+                # 2. 현재 카메라 다중 인원 추적 및 판정
                 res = self.multi_manager.update(
                     boxes=boxes,
                     scores=scores,
@@ -224,33 +317,59 @@ class FallDetectionSystem:
                     frame_ts=frame_ts,
                 )
 
-                # 3. 5초 쓰러짐 확정 판정 -> GPIO17(안전=HIGH, 위험=LOW) & MQTT 동기화
-                self.gpio.set_safe(not res["fall_confirmed"])
+                # 3. main(Pi B) 모드일 경우 Pi D(sub) 결과와 OR 종합 판정
+                sub_alive = False
+                sub_state = None
+                if self.role == "main" and self.sub_rx is not None:
+                    sub_alive, sub_state = self.sub_rx.get_valid_state()
+
+                if sub_alive and sub_state is not None:
+                    final_people = res["people"]  # 동일 구역 중복 카운트 방지(메인 카메라 기준)
+                    final_lying = bool(res["lying"] or sub_state["lying"])
+                    final_lying_sec = max(res["lying_sec"], sub_state["lying_sec"])
+                    final_confirmed = bool(res["fall_confirmed"] or sub_state["fall_confirmed"])
+                    final_conf = max(res["conf"], sub_state["conf"]) if final_lying else res["conf"]
+                else:
+                    final_people = res["people"]
+                    final_lying = res["lying"]
+                    final_lying_sec = res["lying_sec"]
+                    final_confirmed = res["fall_confirmed"]
+                    final_conf = res["conf"]
+
+                # HUD 표시용 dict에도 종합 결과 반영
+                merged_res = dict(res)
+                merged_res["people"] = final_people
+                merged_res["lying"] = final_lying
+                merged_res["lying_sec"] = final_lying_sec
+                merged_res["fall_confirmed"] = final_confirmed
+                merged_res["conf"] = final_conf
+
+                # 4. GPIO17 & MQTT 발행
+                self.gpio.set_safe(not final_confirmed)
                 infer_ms = int((time.perf_counter() - t0) * 1000)
 
                 self.mqtt.publish_frame(
-                    people=res["people"],
-                    lying=res["lying"],
-                    lying_sec=res["lying_sec"],
-                    fall_confirmed=res["fall_confirmed"],
-                    conf=res["conf"],
+                    people=final_people,
+                    lying=final_lying,
+                    lying_sec=final_lying_sec,
+                    fall_confirmed=final_confirmed,
+                    conf=final_conf,
                     infer_ms=infer_ms,
                     frame_ts=frame_ts,
                 )
 
-                # 4. 웹 MJPEG 스트리밍 및 녹화(--save-vis)용 HUD 프레임 생성
+                # 5. MJPEG & 녹화 HUD 갱신
                 self.view_frame = draw_control_hud(
                     frame=frame,
-                    res=res,
+                    res=merged_res,
                     boxes=boxes,
                     kpts_all=kpts_all,
                 )
 
-                # 4-2. 로컬 디버깅 녹화(--save-vis)가 켜진 경우에만 기존 상세 HUD 기록
                 if self.save_vis_path is not None:
                     debug_frame = draw_multi_hud(
                         frame=frame,
-                        res=res,
+                        res=merged_res,
                         boxes=boxes,
                         kpts_all=kpts_all,
                         frame_idx=self.saved_frames,
@@ -265,10 +384,17 @@ class FallDetectionSystem:
                     f"ID{t.track_id}:{t.tracker.state}({t.lying_sec:.1f}s)"
                     for t in res["active_tracks"]
                 )
+                sub_tag = ""
+                if self.role == "main":
+                    if sub_alive and sub_state is not None:
+                        sub_tag = f" | PiD=ON(lying={sub_state['lying']},{sub_state['lying_sec']:.1f}s)"
+                    else:
+                        sub_tag = " | PiD=OFF"
+
                 print(
-                    f"[seq={self.mqtt.seq - 1}] people={res['people']} | "
-                    f"lying={res['lying']} ({res['lying_sec']:.2f}s) | "
-                    f"fall_gpio_low={res['fall_confirmed']} | {infer_ms}ms | [{track_summary}]"
+                    f"[{self.role.upper()} seq={self.mqtt.seq - 1}] people={final_people} | "
+                    f"lying={final_lying} ({final_lying_sec:.2f}s) | "
+                    f"fall_gpio_low={final_confirmed} | {infer_ms}ms | [{track_summary}]{sub_tag}"
                 )
 
                 elapsed = time.perf_counter() - t0
@@ -286,15 +412,13 @@ class FallDetectionSystem:
         t_cam.start()
         t_inf.start()
 
-        # 포트 8000: 원본 카메라 영상 송출
         start_mjpeg_server(lambda: self.latest_frame, port=8000)
-        # 포트 8001: 좌측 상단 SAFE / People 배너 + 박스·스켈레톤 HUD 영상 송출
         start_mjpeg_server(
             lambda: self.view_frame if self.view_frame is not None else self.latest_frame,
             port=8001,
         )
 
-        print("=== Pi B (카메라 · 다중 추론 · GPIO17 · MQTT · MJPEG) 가동 시작 ===")
+        print(f"=== StillSafe Fall ({self.role.upper()}) 가동 시작 ===")
 
         try:
             while not self.stop_event.is_set():
@@ -318,30 +442,42 @@ class FallDetectionSystem:
                     self.picam2.stop()
                 except Exception:
                     pass
+            if self.sub_rx is not None:
+                self.sub_rx.close()
             self.gpio.close()
             self.mqtt.close()
             print("=== 안전 종료 완료 ===")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="StillSafe 실시간 다중 인원 낙상 감지 시스템 (Pi B)")
+    parser = argparse.ArgumentParser(description="StillSafe 실시간 다중 인원 낙상 감지 시스템 (Pi B / Pi D 공용)")
+    parser.add_argument(
+        "--role",
+        type=str,
+        choices=["main", "sub"],
+        default=os.getenv("FALL_ROLE", "main"),
+        help="실행 역할: main=Pi B(종합 판단 + Pi A 송신), sub=Pi D(보조 카메라 -> Pi B 송신)",
+    )
+    parser.add_argument(
+        "--main-host",
+        type=str,
+        default=os.getenv("MAIN_PI_HOST", "192.168.20.21"),
+        help="sub 모드일 때 결과를 보낼 Pi B의 IP 주소 (기본 192.168.20.21)",
+    )
     parser.add_argument("-v", "--video", type=str, default=None, help="테스트용 영상 파일 경로 (미지정 시 실시간 카메라)")
     parser.add_argument(
         "--save-vis",
         nargs="?",
         const="AUTO",
         default=None,
-        help="실시간 HUD 시각화 MP4 저장 (값 생략 시 output/live_YYYYMMDD_HHMMSS_vis.mp4 자동 생성)",
+        help="실시간 HUD 시각화 MP4 저장",
     )
-    parser.add_argument(
-        "--save-fps",
-        type=float,
-        default=10.0,
-        help="저장 영상 재생 FPS (기본 10.0)",
-    )
+    parser.add_argument("--save-fps", type=float, default=10.0, help="저장 영상 재생 FPS (기본 10.0)")
     args = parser.parse_args()
 
     app = FallDetectionSystem(
+        role=args.role,
+        main_host=args.main_host,
         video_path=args.video,
         save_vis=args.save_vis,
         save_fps=args.save_fps,
