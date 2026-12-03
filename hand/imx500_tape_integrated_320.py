@@ -219,20 +219,31 @@ class PreviewWorker:
             while not self.stop_event.is_set():
                 with self.condition:
                     self.condition.wait_for(
-                        lambda: self.pending is not None or self.stop_event.is_set())
-                if self.stop_event.wait(max(0.0, next_draw - time.monotonic())):
+                        lambda: self.pending is not None
+                        or self.stop_event.is_set()
+                    )
+
+                if self.stop_event.wait(
+                    max(0.0, next_draw - time.monotonic())
+                ):
                     break
+
                 with self.condition:
                     if self.stop_event.is_set():
                         break
                     packet, self.pending = self.pending, None
+
+                draw_started = time.monotonic()
                 started = time.perf_counter()
                 self.camera_worker.set_view(draw_preview(*packet))
                 duration = (time.perf_counter() - started) * 1000
+
                 with self.condition:
                     self.timings.append(duration)
                     self.timings = self.timings[-300:]
-                next_draw = time.monotonic() + self.interval
+
+                next_draw = draw_started + self.interval
+
         except Exception as error:
             self.error = error
 
