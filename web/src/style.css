@@ -290,7 +290,7 @@ h1, h2, h3, p { margin: 0; }
 .mount-btn.right .ic { transform: rotate(90deg); }
 /* 처음 위치: 크게 보기(.cam-btn) 바로 왼쪽, 같은 크기 */
 .mount-btn.home { top: var(--edge); right: calc(var(--edge) + var(--cb) + 6px); width: var(--cb); height: var(--cb); border-radius: 10px; }
-.mount-btn.home .ic { width: 50%; height: 50%; }
+.mount-btn.home .ic { width: 58%; height: 58%; }
 .mount-btn.on, .mount-btn:active { background: var(--blue); }
 .mount-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .cam.expanded .mount { --mb: 52px; --edge: 16px; --cb: 40px; inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
