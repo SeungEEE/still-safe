@@ -12,15 +12,16 @@ from onnxruntime.quantization import (
 )
 from onnxruntime.quantization.shape_inference import quant_pre_process
 
-from configs.config import BASE_DIR, POSE_ONNX_PATH
+from configs.config import BASE_DIR, POSE_ONNX_PATH, IMG_SIZE
 import core.preprocess as proc
 
 
 class Le2iPoseCalibReader(CalibrationDataReader):
     """1_clean_10fps 영상에서 균등 샘플링한 프레임을 전처리해 캘리브레이션 데이터 공급"""
 
-    def __init__(self, le2i_dir: str, input_name: str, scenes: list, num_samples: int = 120):
+    def __init__(self, le2i_dir: str, input_name: str, scenes: list, num_samples: int = 120, imgsz: int = IMG_SIZE):
         self.input_name = input_name
+        self.imgsz = imgsz
         self.samples = self._collect_samples(le2i_dir, scenes, num_samples)
         self._iter = iter(self.samples)
 
@@ -59,7 +60,7 @@ class Le2iPoseCalibReader(CalibrationDataReader):
                     ok, frame = cap.read()
                     if not ok or frame is None:
                         break
-                    _, _, _, x = proc.preprocess_frame(frame)
+                    _, _, _, x = proc.preprocess_frame(frame, size=self.imgsz)
                     data.append({self.input_name: x.astype(np.float32)})
                     frame_idx += 1
 
@@ -73,7 +74,7 @@ class Le2iPoseCalibReader(CalibrationDataReader):
             if len(data) >= num_samples:
                 break
 
-        print(f"[캘리브레이션] 총 {len(data)}장 수집 완료 (씬: {scenes})")
+        print(f"[캘리브레이션] 총 {len(data)}장 수집 완료 (씬: {scenes}, imgsz={self.imgsz})")
         return data
 
     def get_next(self):
@@ -106,6 +107,7 @@ def main():
     )
     parser.add_argument("--num-samples", type=int, default=120, help="캘리브레이션 프레임 수")
     parser.add_argument("--exclude-tail", type=int, default=12, help="양자화 제외할 말단 노드 수")
+    parser.add_argument("--imgsz", type=int, default=IMG_SIZE, help="입력 해상도 (기본 320, 비교용 640)")
     args = parser.parse_args()
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out_int8)), exist_ok=True)
@@ -124,6 +126,7 @@ def main():
         input_name=input_name,
         scenes=args.calib_scenes,
         num_samples=args.num_samples,
+        imgsz=args.imgsz,
     )
 
     print(f"[3/3] INT8 정적 양자화 실행 -> {args.out_int8}")

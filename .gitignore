@@ -22,3 +22,12 @@ c_cpp_properties.json
 node_modules/
 web/dist/
 .env
+
+# 3D System Visualization
+viz_3d/node_modules/
+viz_3d/dist/
+# 중앙 사건 기록 (central/eventlog.py)
+logs/
+
+# 블랙박스(위험 순간 앞뒤 녹화) (recorder/)
+recordings/

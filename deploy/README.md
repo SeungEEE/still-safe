@@ -6,7 +6,10 @@
 | 파일 | 하는 일 |
 | --- | --- |
 | `stillsafe-central.service` | 중앙(`python -m central.main`). 죽으면 2초 뒤 다시 켬 |
-| `stillsafe-web.service` | 모니터링 웹(`web/dist`)을 8080 포트로 제공 |
+| `stillsafe-web.service` | `web_server.py`로 모니터링 웹(`web/dist`)과 기록 CSV(`/logs/`)를 8080 포트로 제공 |
+| `web_server.py` | 웹 서버 (파이썬 기본 기능만). `/` = `web/dist`, `/logs/index.json` = Pi C 날짜와 파일 목록, `/logs/YYYY-MM-DD.csv` = 내려받기 (목록 페이지는 없음), `/recordings/` = 블랙박스(위험 순간 앞뒤 녹화), 사건마다 `export.json`(mp4 상태)·`export.mp4`·`export.zip` |
+| `stillsafe-speaker.service` | USB 스피커 음성 안내(`python -m speaker.main`). 스피커 이름 설정은 `speaker/README.md` |
+| `stillsafe-recorder.service` | 블랙박스 녹화(`python -m recorder.main`). 3단계 앞뒤 영상 저장. 카메라 주소는 `recorder/.env` (`recorder/README.md`) |
 
 사용자 `linux`, 레포 위치 `/home/linux/still-safe/still-safe` 기준이다. 다르면 파일 안의 경로를 고친다.
 
@@ -16,6 +19,9 @@ cd ~/still-safe/still-safe
 sudo cp deploy/stillsafe-*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now stillsafe-central stillsafe-web
+sudo systemctl enable --now stillsafe-speaker     # SPEAKER_DEVICE 를 맞춘 뒤
+sudo apt install -y ffmpeg                        # 블랙박스 영상 내보내기(mp4)용
+sudo systemctl enable --now stillsafe-recorder    # recorder/.env 에 카메라 주소를 넣은 뒤
 ```
 
 **자주 쓰는 명령**
@@ -26,6 +32,23 @@ sudo systemctl enable --now stillsafe-central stillsafe-web
 | 코드 고친 뒤 다시 켜기 | `sudo systemctl restart stillsafe-central` |
 | 잠깐 끄기 (직접 실행해 볼 때) | `sudo systemctl stop stillsafe-central` |
 | 자동 실행 해제 | `sudo systemctl disable --now stillsafe-central` |
+
+## Pi C 7인치 화면 자동 실행 (키오스크)
+부팅하면 데스크톱에 자동 로그인하고, labwc가 `~/.config/labwc/autostart`를 실행해 모니터링 웹을 화면 가득 띄운다. `stillsafe-web`이 켜져 있어야 한다.
+
+**설치 (처음 한 번)**
+```bash
+cd ~/still-safe/still-safe
+sudo raspi-config nonint do_boot_behaviour B4      # 데스크톱 자동 로그인
+sudo raspi-config nonint do_blanking 1             # 화면 꺼짐(절전) 끄기
+mkdir -p ~/.config/labwc
+cat ~/.config/labwc/autostart 2>/dev/null          # 이미 있으면 내용 확인 (덮어쓰지 않게)
+cat deploy/labwc-autostart >> ~/.config/labwc/autostart
+sudo reboot
+```
+- `~/.config/labwc/autostart`가 있으면 기본 데스크톱 자동 실행(작업 표시줄 등) 대신 이 파일만 실행된다. 키오스크에는 오히려 맞다.
+- 끄기: 화면에서 `Alt + F4`, SSH에서 `pkill chromium`. 다시 켜려면 재부팅하거나, SSH에서 `export WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/$(id -u)` 후 `sh deploy/labwc-autostart`
+- 자동 실행 해제: `~/.config/labwc/autostart`에서 그 줄을 지운다.
 
 - 서비스로 돌고 있을 때 `python -m central.main`을 또 켜면 ESP32 포트를 둘이 다투므로, 먼저 `stop` 한다.
 - 웹을 고쳤으면 `cd web && npm run build`만 하면 된다 (서버는 그대로).

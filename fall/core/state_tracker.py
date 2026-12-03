@@ -14,8 +14,23 @@ from configs.config import (
     STATIC_MOTION_THRESH,
 )
 
-LYING_CONFIRM_FRAMES = 5    # 누운 자세 확정 최소 유지 프레임 (0.5초)
-LYING_SETTLE_MOTION = 0.15  # 바닥에 닿아 움직임이 가라앉았다고 보는 상한
+LYING_CONFIRM_FRAMES = 5       # 누운 자세 확정 최소 유지 프레임 (0.5초)
+LYING_SETTLE_MOTION = 0.15     # 바닥에 닿아 움직임이 가라앉았다고 보는 상한
+FALLING_CANCEL_FRAMES = 5      # FALLING 중 정상 자세 유지 시 취소 프레임 (0.5초)
+FALLING_TIMEOUT_FRAMES = 30    # FALLING 후 누움 미확정 시 자동 해제 (3.0초)
+OCCLUSION_BRIDGE_FRAMES = 10   # 누움 직후 관절 일시 유실(엎드림) 브리지 허용 프레임 (1.0초)
+
+DEEP_LYING_TORSO_DEG = 68.0    # AI가 Normal이어도 완전 수평 누움으로 인정하는 최소 각도
+DIAG_LYING_TORSO_DEG = 42.0    # 하체 검출 + AI Fallen/낮은 종횡비일 때 대각선 누움 각도
+UPRIGHT_RECOVER_DEG = 35.0     # 상체가 세워졌다고 보는 복귀 기준 각도
+
+# False 권장(작업 바닥 구도 — 높은 각도에서 옆으로 웅크려 눕는 실제 낙상 보존)
+# 의자에 앉아 앞으로 깊게 숙이는 작업자가 ROI 안에 꼭 포함될 때만 True로 전환
+ENABLE_SEATED_FILTER = False
+SEATED_TORSO_MAX_DEG = 82.0
+SEATED_ANKLE_DROP_MIN = 0.75
+SEATED_SHIN_DROP_MIN = 0.50
+SEATED_SHIN_MAX_DEG = 32.0
 
 
 class FallStateTracker:
@@ -25,71 +40,114 @@ class FallStateTracker:
         static_lying_frames: int = STATIC_LYING_FRAMES,
         recover_frames: int = RECOVER_FRAMES,
         lost_grace_frames: int = LOST_GRACE_FRAMES,
+        enable_seated_filter: bool = ENABLE_SEATED_FILTER,
     ):
-        self.state = STATE_NORMAL
-        self.fall_streak = 0
-        self.fallen_streak = 0
-        self.static_lying_streak = 0
-        self.lying_confirm_streak = 0
-        self.falling_cancel_streak = 0
-        self.recover_streak = 0
-        self.lost_frames = 0
-        self.fall_start_ts = None
-        self.prev_norm_xy = None
-        self.prev_mask = None
-
         self.trigger_streak = trigger_streak
         self.static_lying_frames = static_lying_frames
         self.recover_frames = recover_frames
         self.lost_grace_frames = lost_grace_frames
+        self.enable_seated_filter = enable_seated_filter
+        self._reset()
 
-    def update(self, pred_cls: int, geom: dict, frame_ts: float):
-        # 1. 양 프레임 모두 유효한 관절만 골라 중앙값 이동량(motion) 계산
+    def _calc_motion(self, geom: dict) -> float:
         motion = 0.0
-        cur_xy = geom["norm_xy"]
-        cur_mask = geom.get("valid_joints", np.any(cur_xy != 0, axis=1))
-        if geom["valid"] and self.prev_norm_xy is not None and self.prev_mask is not None:
-            both_valid = cur_mask & self.prev_mask
-            if np.any(both_valid):
-                dists = np.linalg.norm(cur_xy[both_valid] - self.prev_norm_xy[both_valid], axis=1)
-                motion = float(np.median(dists))
-
-        if geom["valid"]:
+        cur_xy = geom.get("norm_xy")
+        if geom.get("valid", False) and cur_xy is not None:
+            cur_mask = geom.get("valid_joints", np.any(cur_xy != 0, axis=1))
+            if self.prev_norm_xy is not None and self.prev_mask is not None:
+                both_valid = cur_mask & self.prev_mask
+                if np.any(both_valid):
+                    dists = np.linalg.norm(
+                        cur_xy[both_valid] - self.prev_norm_xy[both_valid], axis=1
+                    )
+                    motion = float(np.median(dists))
             self.prev_norm_xy = cur_xy.copy()
             self.prev_mask = cur_mask.copy()
         else:
             self.prev_norm_xy = None
             self.prev_mask = None
+        return motion
 
-        # 2. 기하학적 누움/기립 판정
-        is_lying_pose = geom["valid"] and (
-            (geom["torso_deg"] >= LYING_TORSO_DEG)
-            or (geom["torso_deg"] >= 38.0 and geom["aspect_ratio"] < LYING_ASPECT_RATIO)
-            or (pred_cls == 2 and geom["torso_deg"] >= 35.0)
+    def update(self, pred_cls: int, geom: dict, frame_ts: float):
+        valid = bool(geom.get("valid", False))
+        motion = self._calc_motion(geom)
+
+        torso_deg = float(geom.get("torso_deg", 0.0))
+        aspect_ratio = float(geom.get("aspect_ratio", 0.0))
+        has_lower_body = bool(geom.get("has_lower_body", False))
+        ankle_below_hip = float(geom.get("ankle_below_hip", 0.0))
+        has_shin = bool(geom.get("has_shin", False))
+        shin_drop = float(geom.get("shin_drop", 0.0))
+        shin_deg = float(geom.get("shin_deg", 90.0))
+
+        # 1. 선택적 의자 착석 필터 (사무실 의자 환경 전용)
+        is_seated_vertical = (
+            self.enable_seated_filter
+            and valid
+            and has_shin
+            and (ankle_below_hip >= SEATED_ANKLE_DROP_MIN)
+            and (shin_drop >= SEATED_SHIN_DROP_MIN)
+            and (shin_deg <= SEATED_SHIN_MAX_DEG)
+            and (torso_deg < SEATED_TORSO_MAX_DEG)
+        )
+
+        # 2. 기하학적 누움 / 기립 판정
+        is_deep_lying = valid and (not is_seated_vertical) and (torso_deg >= DEEP_LYING_TORSO_DEG)
+
+        is_lying_pose = valid and (not is_seated_vertical) and (
+            is_deep_lying
+            or (has_lower_body and torso_deg >= LYING_TORSO_DEG and pred_cls != 0)
+            or (has_lower_body and torso_deg >= DIAG_LYING_TORSO_DEG and aspect_ratio < LYING_ASPECT_RATIO)
+            or (has_lower_body and pred_cls == 2 and torso_deg >= DIAG_LYING_TORSO_DEG)
         )
         is_settled_lying = is_lying_pose and (motion < LYING_SETTLE_MOTION)
-        is_standing_pose = geom["valid"] and (
-            (geom["torso_deg"] < STAND_TORSO_DEG) and (geom["aspect_ratio"] > STAND_ASPECT_RATIO)
+
+        is_standing_pose = valid and (
+            (torso_deg < STAND_TORSO_DEG) and (aspect_ratio > STAND_ASPECT_RATIO)
+        )
+        is_upright_pose = valid and (not is_lying_pose) and (
+            is_standing_pose or is_seated_vertical or (torso_deg < UPRIGHT_RECOVER_DEG)
         )
 
-        # 3. 3-State 상태 머신 분기
+        # 3. 엎드림 직후 관절 일시 유실 브리지 상태 갱신
+        if valid:
+            self.invalid_frames = 0
+            if is_lying_pose:
+                self.recent_lying_frames = OCCLUSION_BRIDGE_FRAMES
+            elif is_upright_pose:
+                self.recent_lying_frames = 0
+            else:
+                self.recent_lying_frames = max(0, self.recent_lying_frames - 1)
+        else:
+            self.invalid_frames += 1
+            self.recent_lying_frames = max(0, self.recent_lying_frames - 1)
+
+        is_occluded_after_lying = (
+            (not valid)
+            and (self.recent_lying_frames > 0)
+            and (self.invalid_frames <= OCCLUSION_BRIDGE_FRAMES)
+        )
+
+        # 4. 3-State 상태 머신 분기
         if self.state == STATE_NORMAL:
             self.fall_streak = (self.fall_streak + 1) if pred_cls == 1 else 0
-            self.fallen_streak = (self.fallen_streak + 1) if (pred_cls == 2 and is_settled_lying) else 0
-
-            # 정적 바닥 방치: (AI가 정상이 아니라고 보며 누운 자세) OR (몸통이 65도 이상 완전히 수평)
-            is_deep_lying = geom["valid"] and (geom["torso_deg"] >= 65.0)
-            if ((pred_cls != 0 and is_lying_pose) or is_deep_lying) and motion < STATIC_MOTION_THRESH:
-                self.static_lying_streak += 1
-            else:
-                self.static_lying_streak = 0
+            self.fallen_streak = (
+                (self.fallen_streak + 1)
+                if (pred_cls == 2 and (is_settled_lying or is_occluded_after_lying))
+                else 0
+            )
+            self.static_lying_streak = (
+                (self.static_lying_streak + 1)
+                if (is_deep_lying and motion < STATIC_MOTION_THRESH)
+                else 0
+            )
 
             if self.fall_streak >= self.trigger_streak:
                 self.state = STATE_FALLING
                 self.fall_start_ts = frame_ts
+                self.falling_frames = 0
                 self.lying_confirm_streak = 0
                 self.falling_cancel_streak = 0
-
             elif (
                 self.fallen_streak >= LYING_CONFIRM_FRAMES
                 or self.static_lying_streak >= self.static_lying_frames
@@ -97,45 +155,54 @@ class FallStateTracker:
                 self._enter_fallen(frame_ts)
 
         elif self.state == STATE_FALLING:
-            # 바닥에 누워 움직임이 가라앉은 상태가 0.5초(5프레임) 연속 유지될 때만 FALLEN 확정
-            if is_settled_lying:
+            self.falling_frames += 1
+
+            if is_settled_lying or (is_occluded_after_lying and pred_cls == 2):
                 self.lying_confirm_streak += 1
-            else:
+            elif not is_occluded_after_lying:
                 self.lying_confirm_streak = 0
 
             if self.lying_confirm_streak >= LYING_CONFIRM_FRAMES:
                 self._enter_fallen(self.fall_start_ts or frame_ts)
             elif is_standing_pose and pred_cls == 0:
                 self._reset()
-            elif geom["valid"] and geom["torso_deg"] < 35.0 and pred_cls != 1:
-                # 쪼그려 앉기·바닥 앉기처럼 상체가 세워진 상태가 0.5초 유지되면 FALLING 취소
+            elif valid and (not is_lying_pose) and pred_cls == 0:
                 self.falling_cancel_streak += 1
-                if self.falling_cancel_streak >= 5:
+                if self.falling_cancel_streak >= FALLING_CANCEL_FRAMES:
                     self._reset()
             else:
                 self.falling_cancel_streak = 0
 
+            if (
+                self.state == STATE_FALLING
+                and self.lying_confirm_streak == 0
+                and self.falling_frames >= FALLING_TIMEOUT_FRAMES
+            ):
+                self._reset()
+
         elif self.state == STATE_FALLEN:
-            if not geom["valid"]:
+            if not valid:
                 self.lost_frames += 1
                 if self.lost_frames > self.lost_grace_frames:
                     self._reset()
             else:
                 self.lost_frames = 0
-                if is_standing_pose and not is_lying_pose and pred_cls == 0:
+                is_clear_seated_recover = is_seated_vertical and (torso_deg < 45.0)
+                if (is_upright_pose and pred_cls == 0) or is_clear_seated_recover:
                     self.recover_streak += 1
                     if self.recover_streak >= self.recover_frames:
                         self._reset()
                 else:
                     self.recover_streak = 0
 
-        is_lying = (self.state == STATE_FALLEN)
+        is_lying = self.state == STATE_FALLEN
         lying_sec = round(frame_ts - self.fall_start_ts, 2) if (is_lying and self.fall_start_ts) else 0.0
         return is_lying, lying_sec, round(motion, 4)
 
     def _enter_fallen(self, start_ts: float):
         self.state = STATE_FALLEN
         self.fall_start_ts = start_ts
+        self.falling_frames = 0
         self.recover_streak = 0
         self.lost_frames = 0
         self.static_lying_streak = 0
@@ -147,10 +214,13 @@ class FallStateTracker:
         self.fall_streak = 0
         self.fallen_streak = 0
         self.static_lying_streak = 0
+        self.falling_frames = 0
         self.lying_confirm_streak = 0
         self.falling_cancel_streak = 0
         self.recover_streak = 0
         self.lost_frames = 0
+        self.recent_lying_frames = 0
+        self.invalid_frames = 0
         self.fall_start_ts = None
         self.prev_norm_xy = None
         self.prev_mask = None
