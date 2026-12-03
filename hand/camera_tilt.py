@@ -27,6 +27,7 @@ TILT_INVERT = True                               # 위아래 키 방향 반전 �
 TICK = 0.03                                         # 0.03초마다 각도 갱신
 SLOW_DPS = 40                                       # 기본 최고 속도 (도/초)
 PAN_MIN_STEP = 0.35                                 # pan 미세 각도 갱신 임계값
+HOLD_TIME = 1.5
 # -----------------------------------
 
 STATE_FILE = Path(__file__).resolve().parent / "camera_motion.json"
@@ -96,7 +97,7 @@ class Mount:
             start_a = max(min_a, min(max_a, CENTER_ANG[name]))
             self.angle[name] = start_a
             self.servo[name].angle = start_a
-            time.sleep(0.4)
+            time.sleep(HOLD_TIME)
             self.servo[name].detach()
             self.attached[name] = False
 
@@ -137,12 +138,23 @@ class Mount:
                 self.last_move[name] = now
 
     def center(self):
-        for name in ("pan", "tilt"):
-            min_a, max_a = LIMITS[name]
-            target = max(min_a, min(max_a, CENTER_ANG[name]))
-            self.angle[name] = target
-            self.servo[name].angle = target
-            time.sleep(0.4)
+        step = self.speed * TICK
+        while True:
+            done = True
+            for name in ("pan","tilt"):
+                min_a, max_a = LIMITS[name]
+                target = max(min_a, min(max_a, CENTER_ANG[name]))
+                diff = target - self.angle[name]
+                if abs(diff) <0.01:
+                    continue
+                done = False    
+                self.angle[name] += max(-step, min(step, diff))
+                self.servo[name].angle = self.angle[name]
+            if done:
+                break
+            time.sleep(TICK)
+        time.sleep(0.8)
+        for name in ("pan","tilt"):
             self.servo[name].detach()
             self.attached[name] = False
 
@@ -178,7 +190,7 @@ def main():
     last_state_write = 0.0
     deadline = {"pan": 0.0, "tilt": 0.0}
     print("←→/a d = 좌우   ↑↓/w s = 위아래   꾹 누르면 계속 회전")
-    print("+ / - = 속도   c = 가운데   q = 종료")
+    print("c = 가운데   q = 종료")
 
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
@@ -202,12 +214,6 @@ def main():
                     first = m.dir[name] != effective_d
                     m.start(name, d)
                     deadline[name] = t0 + (FIRST_WAIT if first else REPEAT_WAIT)
-                elif key in ("+", "="):
-                    m.speed = min(120, m.speed + 10)
-                    print(f"\r속도 {m.speed:.0f}°/초      ")
-                elif key == "-":
-                    m.speed = max(10, m.speed - 10)
-                    print(f"\r속도 {m.speed:.0f}°/초      ")
                 elif key == "c":
                     publish_motion("moving", m)
                     m.center()
