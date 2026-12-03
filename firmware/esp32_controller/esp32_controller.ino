@@ -32,7 +32,9 @@ const int BACKUP_FALL = 26;   // <- Pi B GPIO17 (내부 풀다운, LOW = 위험)
 const int SWITCH_COUNT = 0;
 const bool USE_BACKUP   = false;  // 백업선(GPIO25, 26)을 꽂았을 때만 true. 지금은 Pi A·B 모두 백업선 없음 (비어 있으면 풀다운 때문에 늘 위험으로 읽혀 잠금이 안 풀림)
 
-const int SPEED = 255;                     // 모터 속도 0~255
+const int START_SPEED = 255;              // 처음 0.3초 PWM 100%
+const int SPEED = 153;                    // 이후 PWM 60%
+const unsigned long START_TIME = 300;    // 기동 시간 0.3초
 const unsigned long WATCHDOG_MS = 500;     // PING 이 이 시간 넘게 없으면 정지 + 잠금
 const unsigned long REPORT_MS   = 500;     // MOTOR, LATCH 보고 간격
 const unsigned long TOGETHER_MS = 500;     // 두 스위치가 이 시간 안에 함께 올라가야 시작 요청
@@ -47,6 +49,7 @@ bool latched = true;              // 정지 잠금 (전원 켜면 잠금)
 String latchReason = "power_on";  // 왜 잠겼는지
 bool latchQuiet = true;           // 부저 없이 조용히 잠긴 상태 (전원 켤 때, 모터가 서 있을 때 잠김)
 bool motorOn = false;
+unsigned long motorStartedAt = 0;
 bool braking = false;
 unsigned long brakeStart = 0;
 unsigned long lastPing = 0;
@@ -76,10 +79,18 @@ void motorStart() {
   braking = false;
   digitalWrite(MOTOR_IN1, HIGH);
   digitalWrite(MOTOR_IN2, LOW);
-  ledcWrite(MOTOR_EN, SPEED);
   if (!motorOn) {
+    motorStartedAt = millis();
     motorOn = true;
+    ledcWrite(MOTOR_EN, START_SPEED);
     Serial.println("MOTOR:1");
+  }
+}
+
+// 기동 0.3초가 지나면 PWM을 60%로 유지
+void updateMotorSpeed() {
+  if (motorOn && millis() - motorStartedAt >= START_TIME) {
+    ledcWrite(MOTOR_EN, SPEED);
   }
 }
 
@@ -373,6 +384,7 @@ void loop() {
   readBackup();       // 3) 백업 직통선
   readSwitches();     // 4) 시작 스위치
   updateBrake();      // 5) 브레이크 끝내기
+  updateMotorSpeed(); // 5-1) 기동 이후 PWM 60% 적용
   updateOutputs();    // 6) 부저, LED
   report();           // 7) MOTOR, LATCH 주기 보고
 }
