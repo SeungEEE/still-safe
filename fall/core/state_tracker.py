@@ -213,12 +213,12 @@ class FallStateTracker:
             # 빈 프레임만으로 fall_streak가 폭주해 STATE_FALLING에 진입하는 버그를 막을 수 있습니다.
             self.fall_streak = (self.fall_streak + 1) if (valid and pred_cls == 1) else 0
 
-            # 처음부터 바닥에 누워 있거나 천천히 눕는 경우 (0 -> 2 직행 경로)
-            self.fallen_streak = (
-                (self.fallen_streak + 1)
-                if (pred_cls == 2 and (is_settled_lying or is_occluded_after_lying))
-                else 0
-            )
+            if valid and pred_cls == 2 and is_settled_lying:
+                self.fallen_streak += 1
+            elif valid:
+                self.fallen_streak = max(0, self.fallen_streak - 1)
+            else:
+                self.fallen_streak = 0
 
             # AI가 놓치더라도 완전 수평(>= 68°)으로 미동 없이 오래 방치되면 구제 진입
             self.static_lying_streak = (
@@ -317,4 +317,4 @@ class FallStateTracker:
         self.invalid_frames = 0
         self.fall_start_ts = None
         self.prev_motion_xy = None
-        self.prev_mask = None
+        self.prev_mask = None   

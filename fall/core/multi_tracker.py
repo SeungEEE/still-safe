@@ -282,9 +282,10 @@ class MultiPersonFallManager:
         )
 
         # 작업 구역 내 인원 또는 구역 내에서 쓰러진 뒤 발만 경계 밖으로 밀려난 인원만 경보 대상 포함
+        # 단 1프레임만 검출된 미확정 트랙(hits < 2)은 절대 응급 경보 대상에 올리지 않음
         lying_tracks = [
             t for t in self.tracks.values()
-            if t.is_lying and (t.in_zone or t.fell_in_zone)
+            if t.is_lying and t.hits >= 2 and (t.in_zone or t.fell_in_zone)
         ]
         if lying_tracks:
             worst = max(lying_tracks, key=lambda t: t.lying_sec)
@@ -326,7 +327,6 @@ class MultiPersonFallManager:
         feat_38, geom, tr.prev_head_y = self.feature_fn(d_kpts, tr.prev_head_y)
 
         # 2) 유효 관절 프레임만 시계열 버퍼(dq)에 반영 (0-벡터 오염 방지)
-        #    작업 구역 밖에 있더라도 버퍼는 미리 채워 두어, 구역 진입 직후 2초 블라인드 구간을 없앱니다.
         if geom["valid"]:
             if len(tr.dq) == 0:
                 tr.dq.extend([feat_38] * WINDOW_SIZE)
@@ -334,9 +334,6 @@ class MultiPersonFallManager:
                 tr.dq.append(feat_38)
 
         # 3) 작업 구역(ROI) 진입 제어
-        # [선택 이유] 구역 밖 관람객이 NORMAL 상태에서 책상에 엎드리거나 앉아도
-        # Stage 2 ONNX 추론과 낙상 상태 전이를 아예 건너뛰어 CPU 절약 + ROI 밖 오경보 원천 차단.
-        # 반대로 이미 구역 안에서 FALLING/FALLEN에 들어간 작업자는 발이 밖으로 밀려나도 계속 추적합니다.
         prev_state = tr.tracker.state
         should_track_fall = tr.in_zone or tr.fell_in_zone or (prev_state != STATE_NORMAL)
 
@@ -347,11 +344,14 @@ class MultiPersonFallManager:
             is_lying, lying_sec, motion = False, 0.0, 0.0
             tr.fell_in_zone = False
         else:
-            # [버그 수정] ONNX 이중 추론 제거:
-            # - geom["valid"] == True : 새로 갱신된 dq로 ONNX 추론 1회만 수행
-            # - geom["valid"] == False: dq가 변하지 않았으므로 재추론 생략하고 직전 pred_cls/probs 유지
+            # ONNX 1회 추론 + EMA 확률 스무딩
             if geom["valid"]:
-                pred_cls, probs = self._predict_fall(tr.dq)
+                _, raw_probs = self._predict_fall(tr.dq)
+                probs = raw_probs if tr.hits <= 1 else (0.45 * raw_probs + 0.55 * tr.probs)
+                if float(probs[1] + probs[2]) < self.fall_prob_thresh:
+                    pred_cls = 0
+                else:
+                    pred_cls = 1 if probs[1] > probs[2] else 2
             else:
                 pred_cls, probs = tr.pred_cls, tr.probs
 
