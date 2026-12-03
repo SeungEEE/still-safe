@@ -23,7 +23,7 @@
       <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
       <symbol id="i-chev" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
-      <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+      <symbol id="i-cam-home" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><path d="M15.5 13a3.5 3.5 0 1 1-3.5-3.5c.98 0 1.92.39 2.62 1.07l.88.87" stroke-width="1.75"/><path d="M15.5 9.5v1.94h-1.94" stroke-width="1.75"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
       <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4v16l14-8z"/></symbol>
       <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
@@ -102,13 +102,13 @@
                 <span class="cam-tag"><i id="cam-a-dot" class="dot"></i>손 감지 · Pi A</span>
                 <button type="button" class="cam-btn" aria-label="손 감지 카메라 크게 보기"><svg class="ic"><use href="#i-expand"/></svg></button>
                 <button type="button" id="cam-a-mode" class="cam-mode" hidden></button>
-                <!-- 카메라 방향: ?control=1 (7인치 화면)일 때만 보임. 꾹 누르면 돌고 떼면 멈춤, 가운데는 처음 위치 -->
-                <div class="mount" id="mount" role="group" aria-label="손 감지 카메라 방향" hidden>
-                  <button type="button" class="mount-btn up" data-dir="up" aria-label="위로"><svg class="ic"><use href="#i-chev"/></svg></button>
-                  <button type="button" class="mount-btn left" data-dir="left" aria-label="왼쪽으로"><svg class="ic"><use href="#i-chev"/></svg></button>
-                  <button type="button" class="mount-btn home" id="mount-home" aria-label="처음 위치로"><svg class="ic"><use href="#i-home"/></svg></button>
-                  <button type="button" class="mount-btn right" data-dir="right" aria-label="오른쪽으로"><svg class="ic"><use href="#i-chev"/></svg></button>
-                  <button type="button" class="mount-btn down" data-dir="down" aria-label="아래로"><svg class="ic"><use href="#i-chev"/></svg></button>
+                <!-- 카메라 방향: 위·왼쪽·오른쪽·아래 가장자리 가운데. 꾹 누르면 돌고 떼면 멈춤. 처음 위치는 크게 보기 버튼 옆 -->
+                <div class="mount" id="mount" role="group" aria-label="손 감지 카메라 방향">
+                  <button type="button" class="mount-btn up" data-dir="up" aria-label="카메라 위로"><svg class="ic"><use href="#i-chev"/></svg></button>
+                  <button type="button" class="mount-btn left" data-dir="left" aria-label="카메라 왼쪽으로"><svg class="ic"><use href="#i-chev"/></svg></button>
+                  <button type="button" class="mount-btn right" data-dir="right" aria-label="카메라 오른쪽으로"><svg class="ic"><use href="#i-chev"/></svg></button>
+                  <button type="button" class="mount-btn down" data-dir="down" aria-label="카메라 아래로"><svg class="ic"><use href="#i-chev"/></svg></button>
+                  <button type="button" class="mount-btn home" id="mount-home" aria-label="카메라 처음 위치로" title="카메라 처음 위치로"><svg class="ic"><use href="#i-cam-home"/></svg></button>
                 </div>
               </div>
             </figure>
