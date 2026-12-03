@@ -5,9 +5,10 @@ import { OrbitControls } from '@react-three/drei';
 
 // 3가지 뷰별 최적 카메라 프리셋
 export const VIEW_PRESETS = {
-  1: { position: [0.5, 11.2, 14.2], target: [0.2, 0.6, 0.2] },
-  2: { position: [-1.5, 9.6, 12.6], target: [-1.8, 1.1, 0.2] },
-  3: { position: [0.5, 9.2, 15.2], target: [0.2, 0.7, 0.0] },
+  // 시야각(fov 32)을 좁히고 멀리서 봐서 앞뒤 이름표 크기 차이를 줄임
+  1: { position: [0.4, 20.4, 14.6], target: [0.4, 0.4, 0.6] },
+  2: { position: [-1.6, 13.1, 17.2], target: [-1.8, 1.1, 0.2] },
+  3: { position: [0.6, 12.6, 21.0], target: [0.2, 0.7, 0.0] },
 };
 
 export function CameraRig({ activeView, resetNonce }) {
@@ -47,7 +48,7 @@ export function CameraRig({ activeView, resetNonce }) {
       dampingFactor={0.07}
       maxPolarAngle={Math.PI * 0.48}
       minDistance={4.5}
-      maxDistance={32}
+      maxDistance={45}
       onStart={() => {
         // 사용자가 직접 마우스로 조작하면 즉시 프리셋 보간 중단
         animatingRef.current = false;

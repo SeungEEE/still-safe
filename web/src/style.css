@@ -111,6 +111,12 @@ h1, h2, h3, p { margin: 0; }
 .live.ok::before { background: var(--blue); animation: breathe 2s ease-in-out infinite; }
 .live.bad { color: var(--red); }
 .live.bad::before { background: var(--red); }
+.viz-link {
+  font-size: 13px; font-weight: 700; color: var(--grey-700); text-decoration: none;
+  padding: 5px 11px; border-radius: 99px; background: var(--grey-100);
+}
+.viz-link:hover { background: var(--grey-200); }
+html.screen .viz-link { display: none; }
 @keyframes breathe { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .live.ok::before { animation: none; } }
 

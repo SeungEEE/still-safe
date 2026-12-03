@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f2f4f6" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#17171c" media="(prefers-color-scheme: dark)">
-  <title>Still Safe 모니터링</title>
+  <title>그래도 지켰조(모니터링)</title>
 </head>
 <body>
   <!-- 아이콘 모음 (선 아이콘, 색은 글자색을 따름) -->
@@ -35,12 +35,14 @@
     <div class="page" id="top">
       <header class="page-head">
         <div>
-          <div class="brand">Still Safe</div>
+          <div class="brand">그래도 지켰조</div>
           <h1 class="page-title">실시간 모니터링</h1>
         </div>
         <div class="head-right">
           <span class="clock" id="clock">--:--:--</span>
           <span id="conn" class="live">연결 중</span>
+          <!-- 3D 구조 보기 (deploy/web_server.py 의 /3d/). 7인치 화면에서는 무거워서 숨김 -->
+          <a class="viz-link" href="/3d/" target="_blank" rel="noopener">3D 구조</a>
         </div>
       </header>
 

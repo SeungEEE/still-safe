@@ -15,6 +15,7 @@ export default function App() {
   const [selectedItem, setSelectedItem] = useState(null);
   const [wireFilter, setWireFilter] = useState('all');
   const [resetNonce, setResetNonce] = useState(0);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   const scenario = useMemo(
     () => SCENARIOS.find((s) => s.id === activeScenarioId) || SCENARIOS[0],
@@ -38,6 +39,7 @@ export default function App() {
         setResetNonce((n) => n + 1);
       } else if (e.key === 'Escape') {
         setSelectedItem(null);
+        setHelpOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -64,11 +66,11 @@ export default function App() {
         <Canvas
           shadows
           dpr={[1, 2]}
-          camera={{ position: [0.5, 11.2, 14.2], fov: 44, near: 0.1, far: 120 }}
+          camera={{ position: [0.5, 15.5, 19.6], fov: 32, near: 0.1, far: 160 }}
           onPointerMissed={() => setSelectedItem(null)}
         >
           <color attach="background" args={['#f2f4f6']} />
-          <fog attach="fog" args={['#f2f4f6', 28, 60]} />
+          <fog attach="fog" args={['#f2f4f6', 40, 90]} />
 
           {/* 밝고 깨끗한 스튜디오 라이트 조명 (web/ #f2f4f6 배경과 자연스럽게 조화) */}
           <ambientLight intensity={0.95} />
@@ -112,36 +114,36 @@ export default function App() {
         {/* 좌측 하단 프로토콜 범례 (View 1, 3) */}
         <div className="legend-card">
           <div className="legend-title">
-            {activeView === 1 && '실제 배선 · 프로토콜 범례 (클릭 가능)'}
-            {activeView === 2 && 'Pi B ONNX 10 FPS 추론 예산 (93.84 ms)'}
-            {activeView === 3 && '모듈 의존성 · 런타임 통신 범례'}
+            {activeView === 1 && '선 색 (선을 누르면 설명)'}
+            {activeView === 2 && 'Pi B 한 번 판단에 걸리는 시간 (약 94ms, 초당 10번)'}
+            {activeView === 3 && '연결 색'}
           </div>
           {activeView === 1 && (
             <div className="legend-items">
-              <span><i style={{ background: '#03b26c' }} /> GPIO 3.3V 안전 / <i style={{ background: '#f04452' }} /> 0V 차단</span>
-              <span><i style={{ background: '#3182f6' }} /> MQTT TCP :1883</span>
-              <span><i style={{ background: '#d97706' }} /> USB Serial 115200</span>
-              <span><i style={{ background: '#7c3aed' }} /> WebSocket :9001</span>
-              <span><i style={{ background: '#0d9488' }} /> MJPEG :8000 / :8001</span>
-              <span><i style={{ background: '#ea580c' }} /> L293D PWM 모터 구동</span>
+              <span><i style={{ background: '#3182f6' }} /> MQTT (랜선, :1883)</span>
+              <span><i style={{ background: '#d97706' }} /> USB 시리얼 (ESP32)</span>
+              <span><i style={{ background: '#7c3aed' }} /> 웹소켓 :9001 · 스피커</span>
+              <span><i style={{ background: '#0d9488' }} /> 카메라 영상 :8000/:8001</span>
+              <span><i style={{ background: '#ea580c' }} /> 모터</span>
+              <span><i style={{ background: '#fe9800' }} /> 경고 / <i style={{ background: '#f04452' }} /> 위험·끊김</span>
             </div>
           )}
           {activeView === 2 && (
             <div className="legend-items">
-              <span><i style={{ background: '#0d9488' }} /> letterbox 320×320 (~7.55 ms)</span>
-              <span><i style={{ background: '#4f46e5' }} /> YOLOv11n-pose INT8 (~85.12 ms)</span>
-              <span><i style={{ background: '#03b26c' }} /> 38D 피처 변환 (~0.43 ms)</span>
-              <span><i style={{ background: '#ea580c' }} /> ARFDNetLite ONNX (~0.63 ms)</span>
-              <span><i style={{ background: '#f04452' }} /> 3-State FSM + 5초 확정 (~0.10 ms)</span>
+              <span><i style={{ background: '#0d9488' }} /> 크기 맞추기 (~7.6ms)</span>
+              <span><i style={{ background: '#4f46e5' }} /> 관절 찾기 YOLO (~85ms)</span>
+              <span><i style={{ background: '#03b26c' }} /> 자세 숫자 38개 (~0.3ms)</span>
+              <span><i style={{ background: '#ea580c' }} /> 2초 흐름 분류 (~0.6ms)</span>
+              <span><i style={{ background: '#f04452' }} /> 누움 5초 확정 (~0.1ms)</span>
             </div>
           )}
           {activeView === 3 && (
             <div className="legend-items">
-              <span><i style={{ background: '#0d9488' }} /> Python import (common/·core/)</span>
-              <span><i style={{ background: '#3182f6' }} /> MQTT 토픽 발행/구독</span>
-              <span><i style={{ background: '#d97706' }} /> USB Serial / 시뮬레이터</span>
-              <span><i style={{ background: '#e11d48' }} /> GPIO 하드웨어 직통 백업</span>
-              <span><i style={{ background: '#7c3aed' }} /> WebSocket :9001 관제</span>
+              <span><i style={{ background: '#2dd4bf' }} /> 파이썬 import · 영상</span>
+              <span><i style={{ background: '#38bdf8' }} /> MQTT</span>
+              <span><i style={{ background: '#fbbf24' }} /> USB 시리얼</span>
+              <span><i style={{ background: '#a855f7' }} /> 웹소켓 :9001</span>
+              <span><i style={{ background: '#94a3b8' }} /> 시험 도구</span>
             </div>
           )}
         </div>
@@ -151,6 +153,8 @@ export default function App() {
           scenario={scenario}
           onSelect={setSelectedItem}
           onClose={() => setSelectedItem(null)}
+          helpOpen={helpOpen}
+          onToggleHelp={() => setHelpOpen((v) => !v)}
         />
       </main>
 

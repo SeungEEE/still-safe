@@ -1,40 +1,38 @@
 import React from 'react';
-import { LEVEL_META, SCENARIOS } from '../../data/systemData';
+import { BUZZER_TEXT, LED_TEXT, LEVEL_META, SCENARIOS } from '../../data/systemData';
 
 export function ScenarioBar({ activeScenarioId, onSelectScenario }) {
   const current = SCENARIOS.find((s) => s.id === activeScenarioId) || SCENARIOS[0];
   const meta = LEVEL_META[current.level];
 
   return (
-    <section className="scenario-dock" aria-label="central/rules.py 기반 시나리오 시뮬레이터">
-      {/* 실시간 central/rules.py 판정 및 ESP32 반응 스트립 */}
+    <section className="scenario-dock" aria-label="상황 고르기 (central/rules.py 판단 그대로)">
+      {/* 지금 상황: 왜 이 단계인지 한 문장 + 기계 반응 */}
       <div className="telemetry-strip">
-        <div className="telemetry-rule">
-          <span className="tag-mono" style={{ color: meta.ink }}>central/rules.py</span>
-          <code className="rule-expr">{current.ruleExpr}</code>
+        <div className="telemetry-why">
+          <span className="level-chip" style={{ background: meta.badgeBg, color: meta.ink, borderColor: meta.border }}>
+            {current.level}단계 {meta.name}
+          </span>
+          <div className="why-text">
+            <strong>{current.reasonKo}</strong>
+            <code className="rule-expr" title="central/rules.py decide_level">판단: {current.ruleExpr}</code>
+          </div>
         </div>
         <div className="telemetry-badges">
-          <span className={`mini-pill ${current.gpio.fallDangerHigh ? 'ok' : 'bad'}`}>
-            Pi B GPIO17: {current.gpio.fallDangerHigh ? '3.3V HIGH' : '0V LOW!'}
-          </span>
-          <span className={`mini-pill ${current.gpio.handWarnHigh ? 'ok' : 'warn'}`}>
-            Pi A 경고: {current.gpio.handWarnHigh ? 'HIGH' : 'LOW!'}
-          </span>
           <span className={`mini-pill ${current.motor ? 'run' : 'bad'}`}>
-            모터: {current.motor ? '회전(PWM 255)' : '브레이크 정지'}
+            모터 {current.motor ? '도는 중' : '멈춤'}
           </span>
           <span className={`mini-pill ${current.latched ? 'bad' : 'ok'}`}>
-            잠금: {current.latched ? 'LATCH:1' : 'LATCH:0'}
+            {current.latched ? '잠금' : '잠금 풀림'}
           </span>
-          <span className="mini-pill neutral">
-            Serial: {current.esp32Serial.tx}
-          </span>
+          <span className="mini-pill neutral">LED {LED_TEXT[current.ledMode]}</span>
+          <span className="mini-pill neutral">부저 {BUZZER_TEXT[current.buzzerMode]}</span>
         </div>
       </div>
 
-      {/* 5가지 시나리오 버튼 */}
+      {/* 상황 버튼 */}
       <div className="scenario-buttons">
-        {SCENARIOS.map((sc, idx) => {
+        {SCENARIOS.map((sc) => {
           const m = LEVEL_META[sc.level];
           const active = sc.id === activeScenarioId;
           return (
@@ -42,17 +40,13 @@ export function ScenarioBar({ activeScenarioId, onSelectScenario }) {
               key={sc.id}
               type="button"
               className={`scenario-btn ${active ? 'active' : ''}`}
-              style={
-                active
-                  ? { borderColor: m.color, background: m.badgeBg }
-                  : undefined
-              }
+              style={active ? { borderColor: m.color, background: m.badgeBg } : undefined}
               onClick={() => onSelectScenario(sc.id)}
             >
               <div className="sc-btn-top">
                 <span className="sc-dot" style={{ background: m.color }} />
                 <span className="sc-badge" style={{ color: m.ink }}>
-                  {idx + 1}. {sc.badge}
+                  {sc.level}단계 {m.name}
                 </span>
               </div>
               <div className="sc-title">{sc.title}</div>

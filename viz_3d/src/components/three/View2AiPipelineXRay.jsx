@@ -304,9 +304,8 @@ function PipelineStageNode({ stage, ai, selected, onSelect }) {
       {stage.id === 'ai_outputs' && (
         <group position={[0, 0.52, 0]}>
           {[
-            { x: -0.58, color: ai.fallConfirmed || ai.commBroken ? '#ef4444' : '#22c55e' }, // GPIO17
-            { x: 0.0, color: ai.commBroken ? '#ef4444' : '#38bdf8' }, // MQTT
-            { x: 0.58, color: ai.commBroken ? '#ef4444' : '#2dd4bf' }, // MJPEG
+            { x: -0.3, color: ai.fallConfirmed ? '#ef4444' : '#38bdf8' }, // MQTT
+            { x: 0.3, color: '#2dd4bf' }, // MJPEG
           ].map((o, i) => (
             <mesh key={i} position={[o.x, 0, 0]}>
               <octahedronGeometry args={[0.2, 0]} />
@@ -317,8 +316,8 @@ function PipelineStageNode({ stage, ai, selected, onSelect }) {
       )}
 
       {/* 상단 스테이지 카드 스프라이트 */}
-      <sprite position={[0, 1.55, 0]} scale={[2.45, 0.92, 1]}>
-        <spriteMaterial map={cardTex} transparent depthWrite={false} />
+      <sprite position={[0, 1.55, 0]} scale={[2.45, 0.92, 1]} renderOrder={10}>
+        <spriteMaterial map={cardTex} transparent depthWrite={false} toneMapped={false} />
       </sprite>
     </group>
   );
@@ -383,9 +382,9 @@ export function View2AiPipelineXRay({ scenario, selectedItem, onSelect }) {
       {/* 상단 X-Ray 타이틀 헤더 */}
       <CanvasLabel
         position={[-2.2, 3.65, -2.5]}
-        title="Pi B 내부 AI 파이프라인 X-Ray (10 FPS · 93.84 ms)"
-        subtitle={`people=${ai.people} | torso=${ai.torsoDeg}° | AR=${ai.aspectRatio} | FSM=${ai.fsmState} (${ai.lyingSec}s)`}
-        badge={ai.fallConfirmed ? 'GPIO17 LOW · FALL CONFIRMED' : 'ONNX RUNTIME INT8 + ARFDNetLite'}
+        title="Pi B 쓰러짐 판단 순서"
+        subtitle={`${ai.people}명 · 기울기 ${ai.torsoDeg}° · ${ai.fsmState} · 누움 ${ai.lyingSec}초`}
+        badge={ai.fallConfirmed ? '쓰러짐 확정 → MQTT fall=true' : '사람 관절 찾기 → 2초 흐름 분류'}
         accent={ai.fallConfirmed ? '#ef4444' : '#2dd4bf'}
         scale={[7.4, 1.15]}
       />
@@ -422,25 +421,18 @@ export function View2AiPipelineXRay({ scenario, selectedItem, onSelect }) {
         );
       })}
 
-      {/* 최종 3중 출력 종단 배지 (GPIO17 / MQTT / MJPEG) */}
+      {/* 결과 보내는 곳 (MQTT / 영상) */}
       <CanvasLabel
-        position={[-9.9, 1.0, 0.8]}
-        title="GPIO 17 백업 직통"
-        subtitle={ai.fallConfirmed || ai.commBroken ? '0V LOW → ESP32 GPIO26 차단!' : '3.3V HIGH (안전 유지)'}
-        accent={ai.fallConfirmed || ai.commBroken ? '#ef4444' : '#22c55e'}
+        position={[-9.9, 1.0, 1.4]}
+        title="→ Pi C (MQTT)"
+        subtitle={`stillsafe/fall · ${ai.people}명 · fall=${ai.fallConfirmed}`}
+        accent={ai.fallConfirmed ? '#ef4444' : accent}
         scale={[2.6, 0.74]}
       />
       <CanvasLabel
-        position={[-9.9, 1.0, 2.2]}
-        title="MQTT stillsafe/fall"
-        subtitle={ai.commBroken ? 'TIMEOUT / LWT offline' : `10 FPS · people=${ai.people}`}
-        accent={ai.commBroken ? '#ef4444' : accent}
-        scale={[2.6, 0.74]}
-      />
-      <CanvasLabel
-        position={[-9.9, 1.0, 3.6]}
-        title="MJPEG :8000 / :8001"
-        subtitle="Raw + draw_control_hud()"
+        position={[-9.9, 1.0, 3.0]}
+        title="→ 웹 · 블랙박스 (영상)"
+        subtitle=":8000 원본 · :8001 관절 그린 영상"
         accent="#2dd4bf"
         scale={[2.6, 0.74]}
       />

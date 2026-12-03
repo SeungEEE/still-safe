@@ -1,6 +1,6 @@
 # Still Safe — 3D 시스템 디지털 트윈 (`viz_3d/`)
 
-실제 `still-safe/` 코드베이스(`common/`, `central/`, `firmware/`, `web/`, `display/`, `fall/`, `hand/`, `tools/`)에서 추출한 핀 번호·MQTT 토픽·JSON 스키마·시리얼 명령·AI 추론 파이프라인을 시각화한 React + Three.js(`@react-three/fiber`, `@react-three/drei`) + Vite 웹 애플리케이션입니다.
+실제 `still-safe/` 코드베이스(`common/`, `central/`, `firmware/`, `web/`, `fall/`, `hand/`, `recorder/`, `speaker/`, `tools/`)에서 추출한 핀 번호·MQTT 토픽·JSON 스키마·시리얼 명령·AI 추론 파이프라인을 시각화한 React + Three.js(`@react-three/fiber`, `@react-three/drei`) + Vite 웹 애플리케이션입니다.
 
 - **외부 `.glb` 모델 및 외부 폰트 CDN 0개**: 순수 Three.js 기본 지오메트리와 HTML5 Canvas 2D 텍스처만으로 오프라인 즉시 실행됩니다.
 - **기존 프로젝트 코드 100% 격리**: 모든 소스·패키지·빌드 산출물은 `viz_3d/` 내부에만 위치합니다.
@@ -17,11 +17,30 @@ npm run dev
 
 브라우저에서 `http://localhost:5174` 를 열어 확인하세요.
 
+**Pi C에서 (모니터링 웹과 같이)**: `npm run build`를 해 두면 `deploy/web_server.py`가 `http://<Pi C 주소>:8080/3d/`로 보여 준다. 모니터링 웹 위쪽 "3D 구조" 링크가 여기로 오고, 3D 위쪽 "모니터링 웹" 버튼으로 돌아간다. 실제 상태와는 연결하지 않았다 (설명·발표용 시뮬레이션).
+
 ## 주요 기능
 
-- **3가지 3D 카메라 뷰 전환 (상단 탭 / 단축키 `1`, `2`, `3`, 시점 초기화 `R`)**
-  1. **전체 시스템 디지털 트윈**: Pi A · Pi B · Pi C · ESP32 · L293D & TT 롤러 모터 ×2 · LED ×3 · 부저 · 토글 스위치 · 공통 GND · HDMI 관제 모니터 · USB 스피커 및 실제 통신선
-  2. **Pi B 내부 AI 파이프라인 X-Ray**: `Picamera2` → `letterbox 320×320` → `YOLOv11n-pose INT8` → `MultiPersonFallManager` → `38D 피처` → `deque(1×38×20)` → `ARFDNetLite` → `FallStateTracker` → `GPIO17 / MQTT / MJPEG`
-  3. **전체 코드베이스 모듈 의존성 네트워크**: `common/`, `hand/`, `fall/`, `central/`, `firmware/`, `web/ & display/`, `tools/` 파일 간 `import`·토픽·시리얼·GPIO 의존성 3D 그래프
-- **우측 상세 인스펙터**: 보드·통신선·파이프라인 블록·파일 노드 클릭 시 실제 핀맵, JSON 스키마, 시리얼 명령어, 이중 안전(Dual-Safety) 설계 해설 표시
-- **하단 5단계 시나리오 시뮬레이터**: `central/rules.py` 및 `esp32_controller.ino` 실로직에 연동되어 모터 회전/제동, LED 점멸, 부저, 배선 전압/색상, 관제 모니터 화면이 실시간 반응
+- **화면 3개 (위쪽 탭 / 단축키 `1`, `2`, `3`, 시점 처음으로 `R`, 닫기 `Esc`)**
+  1. **전체 장치**: Pi A · Pi B · Pi C · ESP32 · L293D와 TT 모터 1개 · LED 3개 · 부저 · 시작 스위치 · 7인치 화면 · 스피커, 그리고 실제 연결(랜선 MQTT, USB 시리얼, 웹소켓, 카메라 영상)
+  2. **쓰러짐 판단 순서 (Pi B 안)**: 카메라 → 크기 맞추기 → 관절 찾기(YOLOv11n-pose INT8) → 사람마다 따라가기 → 자세 숫자 38개 → 최근 2초 → 2초 흐름 분류(ARFDNetLite) → 누움 5초 확정 → MQTT / 영상
+  3. **코드 연결**: `common/`, `hand/`, `fall/`, `central/`, `recorder/`, `speaker/`, `firmware/`, `web/`, `tools/` 파일끼리의 import · 토픽 · 시리얼 연결
+- **오른쪽 설명**: 장치·선·판단 단계·코드 파일을 누르면 하는 일, 핀, 실제 코드와 메시지가 나온다. 평소에는 접혀 있다 (오른쪽 위 "도움말").
+- **아래 상황 7개**: `central/rules.py`의 판단과 `esp32_controller.ino`의 LED·부저 동작 그대로
+  - 0단계 안전 / 1단계 주의(1명이 10초) / 2단계 경고(손 경고 구역) / 3단계 위험: 손 위험 구역 · 쓰러짐 · 0명 · 장치 이상(Pi A 끊김)
+  - 상황을 바꾸면 선 색, 모터, LED, 부저, 화면, 스피커 안내가 같이 바뀐다.
+
+## 실제와 맞추기
+
+내용은 거의 다 `src/data/systemData.js` 한 파일에 있다. 각 항목의 `files`에 근거 파일을 적어 두었으니, 코드의 숫자(초, 핀 번호, 토픽)를 바꾸면 여기도 같이 고친다.
+
+- Pi끼리는 **랜선 MQTT로만** 연결된다. GPIO 직통 백업선은 쓰지 않는다 (ESP32 `USE_BACKUP=false`, Pi B의 GPIO17 출력 코드는 남아 있지만 선 없음).
+- 기계(모터)는 **ESP32만** 움직인다. Pi C가 `LEVEL:3`을 보내거나 PING이 0.5초 넘게 끊기면 ESP32가 멈추고 잠근다.
+
+## Windows에서 `npm run dev`가 바로 꺼질 때
+
+`An Application Control policy has blocked this file ... rollup.win32-x64-msvc.node`가 나오면, Windows 보안 기능이 새로 받은 rollup 파일을 막은 것이다. `web/`에서 이미 쓰던 같은 파일을 복사하면 된다 (`node_modules`라 레포에는 안 올라감).
+
+```powershell
+copy ..\web
+ode_modules\@rollupollup-win32-x64-msvcollup.win32-x64-msvc.node node_modules\@rollupollup-win32-x64-msvc```
