@@ -201,3 +201,11 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+"""
+
+python -m train_pipeline.train --arch arfdnet
+python -m train_pipeline.train --arch mstcn_se
+python -m train_pipeline.train --arch stgcn_le
+
+"""
