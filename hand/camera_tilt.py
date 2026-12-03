@@ -21,12 +21,14 @@ from pathlib import Path
 # ------------- 튜닝 값 -------------
 MIN_PULSE, MAX_PULSE = 0.65, 2.35                   # ms (0° ~ 180° 기준 펄스 폭)
 LIMITS = {"pan": (10, 170), "tilt": (20, 200)}        # 축별 (최소각, 최대각) 제한
-CENTER_ANG = {"pan": 40.0, "tilt": 105.0}           # c 키 / 시작 기준 중앙 각도
+CENTER_ANG = {"pan": 99.0, "tilt": 125.0}           # c 키 / 시작 기준 중앙 각도
 PAN_INVERT = True                                   # 좌우 키 방향 반전 여부
-TILT_INVERT = False                                 # 위아래 키 방향 반전 여부
+TILT_INVERT = True                               # 위아래 키 방향 반전 여부
 TICK = 0.03                                         # 0.03초마다 각도 갱신
-SLOW_DPS = 40                                       # 기본 최고 속도 (도/초)
-PAN_MIN_STEP = 0.35                                 # pan 미세 각도 갱신 임계값
+SLOW_DPS = 30                                      # 기본 최고 속도 (도/초)
+PAN_MIN_STEP = 0.15                                 # pan 미세 각도 갱신 임계값
+HOLD_TIME = 1.5
+HOLD_ON = True
 # -----------------------------------
 
 STATE_FILE = Path(__file__).resolve().parent / "camera_motion.json"
@@ -86,8 +88,9 @@ class Mount:
         self.since = {"pan": 0.0, "tilt": 0.0}                # 움직이기 시작한 시각
         self.last_move = {"pan": 0.0, "tilt": 0.0}
         self.attached = {"pan": False, "tilt": False}
-        self.speed = float(SLOW_DPS)                          # 최고 속도 (도/초)
-        self.reset_to_start()
+        self.speed = float(SLOW_DPS)      
+        self.reset_to_start()                    
+        
 
     def reset_to_start(self):
         for name in ("pan", "tilt"):
@@ -95,9 +98,12 @@ class Mount:
             start_a = max(min_a, min(max_a, CENTER_ANG[name]))
             self.angle[name] = start_a
             self.servo[name].angle = start_a
-            time.sleep(0.4)
-            self.servo[name].detach()
-            self.attached[name] = False
+            self.attached[name] = True
+        time.sleep(HOLD_TIME)
+        if not HOLD_ON:
+            for name in ("pan","tilt"):
+                self.servo[name].detach()
+                self.attached[name] = False
 
     # 웹 버튼을 누를 때 = start, 뗄 때 = stop 으로 쓰면 됨
     def start(self, name, direction):
@@ -118,14 +124,14 @@ class Mount:
         for name in ("pan", "tilt"):
             if self.dir[name] == 0:
                 # 멈춘 지 0.5초 지나면 신호 끄기 (떨림·전류 줄이기)
-                if self.attached[name] and now - self.last_move[name] > 0.5:
+                if (not HOLD_ON) and self.attached[name] and now - self.last_move[name] > 0.5:
                     self.servo[name].detach()
                     self.attached[name] = False
                 continue
 
             min_a, max_a = LIMITS[name]
             # 처음엔 천천히 → 0.5초 동안 최고 속도까지 가속
-            ramp = min(1.0, 0.25 + (now - self.since[name]) / 0.5)
+            ramp = min(1.0, 0.1 + (now - self.since[name]) / 1.0)
             step = self.dir[name] * self.speed * ramp * TICK
             new = max(min_a, min(max_a, self.angle[name] + step))
             min_step = PAN_MIN_STEP if name == "pan" else 0.0
@@ -136,14 +142,39 @@ class Mount:
                 self.last_move[name] = now
 
     def center(self):
+
         for name in ("pan", "tilt"):
+            self.servo[name].angle = self.angle[name]
+            self.attached[name] = True
+
+        step = self.speed * TICK
+
+        while True:
+            done = True
+            for name in ("pan","tilt"):
+                min_a, max_a = LIMITS[name]
+                target = max(min_a, min(max_a, CENTER_ANG[name]))
+                diff = target - self.angle[name]
+                if abs(diff) <0.01:
+                    continue
+                done = False    
+                self.angle[name] += max(-step, min(step, diff))
+                self.servo[name].angle = self.angle[name]
+            if done:
+                break
+            time.sleep(TICK)
+
+        
+        for name in ("pan","tilt"):
             min_a, max_a = LIMITS[name]
-            target = max(min_a, min(max_a, CENTER_ANG[name]))
-            self.angle[name] = target
-            self.servo[name].angle = target
-            time.sleep(0.4)
-            self.servo[name].detach()
-            self.attached[name] = False
+            self.angle[name] = max(min_a, min(max_a, CENTER_ANG[name]))
+            self.servo[name].angle = self.angle[name]
+        time.sleep(0.8)
+
+        if not HOLD_ON:
+            for name in ("pan","tilt"):
+                self.servo[name].detach()
+                self.attached[name] = False
 
 
 # ---------------- 키보드 (터미널) 부분 ----------------
@@ -177,7 +208,7 @@ def main():
     last_state_write = 0.0
     deadline = {"pan": 0.0, "tilt": 0.0}
     print("←→/a d = 좌우   ↑↓/w s = 위아래   꾹 누르면 계속 회전")
-    print("+ / - = 속도   c = 가운데   q = 종료")
+    print("c = 가운데   q = 종료")
 
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
@@ -201,12 +232,6 @@ def main():
                     first = m.dir[name] != effective_d
                     m.start(name, d)
                     deadline[name] = t0 + (FIRST_WAIT if first else REPEAT_WAIT)
-                elif key in ("+", "="):
-                    m.speed = min(120, m.speed + 10)
-                    print(f"\r속도 {m.speed:.0f}°/초      ")
-                elif key == "-":
-                    m.speed = max(10, m.speed - 10)
-                    print(f"\r속도 {m.speed:.0f}°/초      ")
                 elif key == "c":
                     publish_motion("moving", m)
                     m.center()
@@ -247,9 +272,10 @@ def main():
 
         # 아래의 기존 터미널 복구·서보 종료 코드는 유지
         termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
+        print("\n 중심으로 복귀")
+        m.center()
         for s in m.servo.values():
             s.detach()
-        print(f"\n종료 완료: 좌우 {m.angle['pan']:.0f}°, 위아래 {m.angle['tilt']:.0f}°")
 
 
 if __name__ == "__main__":
