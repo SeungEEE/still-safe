@@ -60,21 +60,20 @@ class CameraWorker:
                         self.frame_id,
                         received_at,
                         received_wall,
-                )
-
-                if outputs is not None:
-                    # 영상과 추론 결과에 같은 프레임 정보를 연결한다.
-                    self.packet = (
-                        outputs,
-                        frame,
-                        received_at,
-                        self.frame_id,
-                        received_wall,
                     )
-                    self.version += 1
 
-                self.condition.notify_all()
+                    if outputs is not None:
+                        # 영상과 추론 결과에 같은 프레임 정보를 연결한다.
+                        self.packet = (
+                            outputs,
+                            frame,
+                            received_at,
+                            self.frame_id,
+                            received_wall,
+                        )
+                        self.version += 1
 
+                    self.condition.notify_all()
             
                 
         except Exception as error:
@@ -227,6 +226,13 @@ class PreviewWorker:
         self.wait_timings = []
         self.error = None
         self.thread = threading.Thread(target=self.run, daemon=True)
+    
+    def take_wait_timings(self):
+        """저장된 관제 대기 시간을 가져오고 비운다."""
+        with self.condition:
+            values = self.wait_timings
+            self.wait_timings = []
+            return values
 
     def start(self):
         self.thread.start()
@@ -380,7 +386,7 @@ def main():
         servers.append(
             start_mjpeg_server(view_source, port=8001, fps=15)
         )
-        
+
         print("원본: http://<Pi-A-IP>:8000/ | 관제: http://<Pi-A-IP>:8001/", flush=True)
         print("모터: 별도 터미널에서 python3 -m hand.camera_tilt", flush=True)
         previous = None
