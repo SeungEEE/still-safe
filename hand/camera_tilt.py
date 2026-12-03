@@ -21,9 +21,9 @@ from pathlib import Path
 # ------------- 튜닝 값 -------------
 MIN_PULSE, MAX_PULSE = 0.65, 2.35                   # ms (0° ~ 180° 기준 펄스 폭)
 LIMITS = {"pan": (10, 170), "tilt": (20, 200)}        # 축별 (최소각, 최대각) 제한
-CENTER_ANG = {"pan": 40.0, "tilt": 105.0}           # c 키 / 시작 기준 중앙 각도
+CENTER_ANG = {"pan": 30.0, "tilt": 125.0}           # c 키 / 시작 기준 중앙 각도
 PAN_INVERT = True                                   # 좌우 키 방향 반전 여부
-TILT_INVERT = False                                 # 위아래 키 방향 반전 여부
+TILT_INVERT = True                               # 위아래 키 방향 반전 여부
 TICK = 0.03                                         # 0.03초마다 각도 갱신
 SLOW_DPS = 40                                       # 기본 최고 속도 (도/초)
 PAN_MIN_STEP = 0.35                                 # pan 미세 각도 갱신 임계값
@@ -86,8 +86,9 @@ class Mount:
         self.since = {"pan": 0.0, "tilt": 0.0}                # 움직이기 시작한 시각
         self.last_move = {"pan": 0.0, "tilt": 0.0}
         self.attached = {"pan": False, "tilt": False}
-        self.speed = float(SLOW_DPS)                          # 최고 속도 (도/초)
-        self.reset_to_start()
+        self.speed = float(SLOW_DPS)      
+        self.reset_to_start()                    
+        
 
     def reset_to_start(self):
         for name in ("pan", "tilt"):
@@ -249,7 +250,8 @@ def main():
         termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
         for s in m.servo.values():
             s.detach()
-        print(f"\n종료 완료: 좌우 {m.angle['pan']:.0f}°, 위아래 {m.angle['tilt']:.0f}°")
+        print("\n 중심으로 복귀")
+        m.center()
 
 
 if __name__ == "__main__":
