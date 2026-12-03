@@ -1,16 +1,19 @@
-# Pi C 에서 모니터링 웹(web/dist)을 8080 포트로 부팅 때 자동으로 제공한다.
+# Pi C 에서 모니터링 웹(web/dist)과 중앙 기록 CSV(logs/, /logs/ 주소)를 8080 포트로 부팅 때 자동으로 제공한다.
 # 먼저 빌드: cd web && npm ci && npm run build
 # 설치: sudo cp deploy/stillsafe-web.service /etc/systemd/system/ && sudo systemctl enable --now stillsafe-web
+# 바꾼 뒤: sudo cp deploy/stillsafe-web.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart stillsafe-web
 
 [Unit]
-Description=Still Safe 모니터링 웹 (web/dist, 8080)
+Description=Still Safe 모니터링 웹 + 기록 내려받기 (web/dist, logs, 8080)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=linux
 WorkingDirectory=/home/linux/still-safe/still-safe
-ExecStart=/usr/bin/python3 -m http.server 8080 -d web/dist
+# LOG_DIR 은 중앙(stillsafe-central)과 같아야 한다 (둘 다 기본 logs)
+ExecStart=/usr/bin/python3 deploy/web_server.py
+Environment=PYTHONUNBUFFERED=1
 Restart=always
 RestartSec=2
 

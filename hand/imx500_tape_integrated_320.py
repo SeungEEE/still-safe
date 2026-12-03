@@ -1,0 +1,321 @@
+"""IMX500 손 마스크 + 모터 연동 테이프 구역 + MQTT + 원본/관제 스트림."""
+import time
+import threading
+import copy
+
+import cv2
+import numpy as np
+
+from common.mjpeg import start_mjpeg_server
+from hand.tape_zones import TapeZoneTracker, read_motion, draw_zones
+
+SIZE = 320
+CONF = 0.5
+MODEL = "/home/linux/stillsafe/models/v4_320/packaged/network.rpk"
+
+class CameraWorker:
+    def __init__(self, camera, device):
+        self.camera = camera
+        self.device = device
+        self.condition = threading.Condition()
+        self.stop_event = threading.Event()
+        self.latest_frame = None
+        self.view_frame = None
+        self.packet = None
+        self.version = 0
+        self.consumed = 0
+        self.error = None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def run(self):
+        try:
+            while not self.stop_event.is_set():
+                request = self.camera.capture_request()
+                try:
+                    # 추론 출력이 없어도 영상은 계속 갱신한다.
+                    frame = request.make_array("main").copy()
+                    outputs = self.device.get_outputs(request.get_metadata())
+                    if outputs is not None:
+                        outputs = [
+                            np.array(output, copy=True) for output in outputs
+                        ]
+                finally:
+                    request.release()
+
+                with self.condition:
+                    self.latest_frame = frame
+                    if outputs is not None:
+                        # 밀린 결과를 쌓지 않고 최신 결과만 보관한다.
+                        self.packet = (outputs, frame, time.monotonic())
+                        self.version += 1
+                    self.condition.notify_all()
+        except Exception as error:
+            with self.condition:
+                self.error = error
+                self.condition.notify_all()
+
+    def get_frame(self):
+        with self.condition:
+            return self.latest_frame
+
+    def get_view(self):
+        with self.condition:
+            return (
+                self.view_frame
+                if self.view_frame is not None
+                else self.latest_frame
+            )
+
+    def set_view(self, frame):
+        with self.condition:
+            self.view_frame = frame
+
+    def next_result(self):
+        with self.condition:
+            self.condition.wait_for(
+                lambda: self.version != self.consumed
+                or self.error is not None
+                or self.stop_event.is_set(),
+                timeout=1,
+            )
+            if self.error is not None:
+                raise RuntimeError("카메라 수신 실패") from self.error
+            if self.version == self.consumed:
+                return None
+            self.consumed = self.version
+            return self.packet
+
+    def close(self):
+        self.stop_event.set()
+        with self.condition:
+            self.condition.notify_all()
+        self.thread.join(timeout=2)
+
+
+def restore_hand_mask(outputs, shape):
+    boxes, scores, classes, coeffs, proto = outputs
+    keep = np.flatnonzero(
+        (scores >= CONF) & (classes == 0) & np.isfinite(boxes).all(axis=1)
+    )
+    height, width = shape
+    union_mask = np.zeros((height, width), dtype=bool)
+    yy, xx = np.ogrid[:SIZE, :SIZE]
+    proto_flat = proto.reshape(proto.shape[0], -1)
+    for i in keep:
+        logits = (coeffs[i] @ proto_flat).reshape(proto.shape[1:])
+        logits = cv2.resize(logits, (SIZE, SIZE))
+        x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
+        mask = ((logits > 0) & (xx >= x1) & (xx < x2)
+                & (yy >= y1) & (yy < y2))
+        mask = cv2.resize(mask.astype(np.uint8), (width, height),
+                          interpolation=cv2.INTER_NEAREST)
+        union_mask |= mask.astype(bool)
+    return union_mask, boxes, keep
+
+
+def draw_preview(frame, mask, boxes, keep, tracker, result):
+    vis = draw_zones(frame, tracker)
+    height, width = frame.shape[:2]
+    zone = result[0] if result is not None else None
+    color = ((30, 30, 220) if zone == "inner" else
+             (0, 165, 255) if zone == "middle" else
+             (40, 150, 40) if zone is not None else (100, 100, 100))
+    vis[mask] = (vis[mask] * 0.75 + np.array(color) * 0.25).astype(np.uint8)
+    contours, _ = cv2.findContours(mask.astype(np.uint8),
+                                   cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(vis, contours, -1, color, 1)
+    for i in keep:
+        x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
+        p1 = (int(np.clip(round(x1 * width / SIZE), 0, width - 1)),
+              int(np.clip(round(y1 * height / SIZE), 0, height - 1)))
+        p2 = (int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
+              int(np.clip(round(y2 * height / SIZE), 0, height - 1)))
+        cv2.rectangle(vis, p1, p2, color, 1)
+    status = ("BOUNDARIES UNAVAILABLE" if zone is None else
+              "DANGER" if zone == "inner" else
+              "WARNING" if zone == "middle" else "SAFE")
+    cv2.rectangle(vis, (0, 0), (width, 64), color, -1)
+    cv2.putText(vis, f"{status} | Hands: {len(keep)}", (10, 25),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+    cv2.putText(vis, tracker.mode, (10, 52),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+    return vis
+
+
+
+class PreviewWorker:
+    """Render only the latest immutable snapshot, at most 15 times per second."""
+    def __init__(self, camera_worker, fps=15):
+        self.camera_worker = camera_worker
+        self.interval = 1.0 / fps
+        self.condition = threading.Condition()
+        self.stop_event = threading.Event()
+        self.pending = None
+        self.timings = []
+        self.error = None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def submit(self, frame, mask, boxes, keep, tracker, result):
+        # Arrays are replaced, never modified, after submission. Copy only
+        # tracker attributes so the renderer never reads changing state.
+        snapshot = copy.copy(tracker)
+        with self.condition:
+            self.pending = (frame, mask, boxes, keep, snapshot, result)
+            self.condition.notify()
+
+    def run(self):
+        next_draw = 0.0
+        try:
+            while not self.stop_event.is_set():
+                with self.condition:
+                    self.condition.wait_for(
+                        lambda: self.pending is not None or self.stop_event.is_set())
+                if self.stop_event.wait(max(0.0, next_draw - time.monotonic())):
+                    break
+                with self.condition:
+                    if self.stop_event.is_set():
+                        break
+                    packet, self.pending = self.pending, None
+                started = time.perf_counter()
+                self.camera_worker.set_view(draw_preview(*packet))
+                duration = (time.perf_counter() - started) * 1000
+                with self.condition:
+                    self.timings.append(duration)
+                    self.timings = self.timings[-300:]
+                next_draw = time.monotonic() + self.interval
+        except Exception as error:
+            self.error = error
+
+    def take_timings(self):
+        if self.error is not None:
+            raise RuntimeError("관제 화면 생성 실패") from self.error
+        with self.condition:
+            timings, self.timings = self.timings, []
+        return timings
+
+    def close(self):
+        self.stop_event.set()
+        with self.condition:
+            self.condition.notify_all()
+        self.thread.join(timeout=2)
+
+
+def main():
+    # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
+    from picamera2 import Picamera2
+    from picamera2.devices import IMX500
+    from hand.hand_mqtt_runtime import HandMQTT
+
+    sender = worker = preview = picam2 = None
+    servers = []
+    tracker = TapeZoneTracker()
+    try:
+        imx500 = IMX500(MODEL)
+        picam2 = Picamera2(imx500.camera_num)
+        config = picam2.create_preview_configuration(
+            main={"size": (640, 480), "format": "RGB888"},
+            controls={"FrameRate": 30}, buffer_count=4,
+        )
+        picam2.configure(config)
+        full_sensor = (0, 0, 4056, 3040)
+        imx500.set_inference_roi_abs(full_sensor)
+        picam2.set_controls({"ScalerCrop": full_sensor})
+        imx500.show_network_fw_progress_bar()
+        picam2.start()
+        print("준비 중 — 3초 후 시작합니다.", flush=True)
+        time.sleep(3)
+        sender = HandMQTT()
+        worker = CameraWorker(picam2, imx500)
+        worker.start()
+        preview = PreviewWorker(worker)
+        preview.start()
+        servers.append(start_mjpeg_server(worker.get_frame, port=8000, fps=10))
+        servers.append(start_mjpeg_server(worker.get_view, port=8001, fps=15))
+        print("원본: http://<Pi-A-IP>:8000/ | 관제: http://<Pi-A-IP>:8001/", flush=True)
+        print("모터: 별도 터미널에서 python3 -m hand.camera_tilt", flush=True)
+        previous = None
+        last_log = last_output = time.monotonic()
+        last_frame = None
+        perf_start = time.perf_counter()
+        perf_post, perf_age = [], []
+        while True:
+            packet = worker.next_result()
+            now = time.monotonic()
+            if packet is None:
+                if now - last_output > 2:
+                    tracker.invalidate()
+                    sender.invalidate()
+                    if last_frame is not None:
+                        empty = np.zeros(last_frame.shape[:2], dtype=bool)
+                        preview.submit(
+                            last_frame, empty, np.empty((0, 4)), [], tracker, None,
+                        )
+                continue
+            last_output = now
+            outputs, frame, received_at = packet
+            last_frame = frame
+            started = time.perf_counter()
+            tracker.update(frame, read_motion(), now)
+            mask, boxes, keep = restore_hand_mask(outputs, frame.shape[:2])
+            result = tracker.classify(mask)
+            if result is None:
+                sender.invalidate()
+            else:
+                zone, danger_pixels, warning_pixels = result
+                sender.update(zone, len(keep), danger_pixels, warning_pixels)
+            post_end = time.perf_counter()
+            preview.submit(frame, mask, boxes, keep, tracker, result)
+            ended = time.perf_counter()
+            perf_post.append((post_end - started) * 1000)
+            perf_age.append((time.monotonic() - received_at) * 1000)
+            state = (tracker.mode, None if result is None else result[0])
+            if state != previous or now - last_log >= 1:
+                print(f"[HAND] {tracker.mode} | result={result} | hands={len(keep)}",
+                      flush=True)
+                previous, last_log = state, now
+            elapsed = ended - perf_start
+            if elapsed >= 5:
+                draw_times = preview.take_timings()
+                draw_mean = float(np.mean(draw_times)) if draw_times else 0.0
+                print(
+                    f"[PERF] 판정FPS={len(perf_post) / elapsed:.2f} | "
+                    f"테이프·후처리·판정 평균={np.mean(perf_post):.2f}ms "
+                    f"P95={np.percentile(perf_post, 95):.2f}ms | "
+                    f"관제화면 생성 평균={draw_mean:.2f}ms | "
+                    f"수신→판정제출 P95={np.percentile(perf_age, 95):.2f}ms",
+                    flush=True,
+                )
+                perf_post.clear()
+                perf_age.clear()
+                perf_start = time.perf_counter()
+    except KeyboardInterrupt:
+        print("\\n사용자가 중단했습니다.", flush=True)
+    finally:
+        # 정리 과정에서도 기존 판정을 재전송하지 않는다.
+        if sender is not None:
+            sender.invalidate()
+            sender.close()
+        try:
+            for server in servers:
+                server.shutdown()
+                server.server_close()
+        finally:
+            try:
+                if preview is not None:
+                    preview.close()
+                if worker is not None:
+                    worker.close()
+            finally:
+                if picam2 is not None:
+                    picam2.close()
+
+
+if __name__ == "__main__":
+    main()
+
