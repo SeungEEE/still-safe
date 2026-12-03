@@ -29,12 +29,22 @@ export function createLabelTexture({
   width = 512,
   height = 148,
 }) {
+  // 2배 해상도로 그려서 확대해도 글씨가 흐리지 않게
+  const RES = 2;
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = width * RES;
+  canvas.height = height * RES;
   const ctx = canvas.getContext('2d');
+  ctx.scale(RES, RES);
 
   ctx.clearRect(0, 0, width, height);
+  const maxTextW = width - 60;
+  const fit = (text) => {
+    if (ctx.measureText(text).width <= maxTextW) return text;
+    let s = text;
+    while (s.length > 1 && ctx.measureText(s + '…').width > maxTextW) s = s.slice(0, -1);
+    return s + '…';
+  };
 
   // 부드러운 카드 그림자
   ctx.save();
@@ -60,7 +70,7 @@ export function createLabelTexture({
   // 배지 (선택)
   let titleY = subtitle ? 64 : 84;
   if (badge) {
-    ctx.font = `700 19px ${MONO_STACK}`;
+    ctx.font = `800 20px ${FONT_STACK}`;
     const bw = ctx.measureText(badge).width + 22;
     roundRect(ctx, 44, 22, bw, 28, 8);
     ctx.fillStyle = accent;
@@ -73,19 +83,19 @@ export function createLabelTexture({
   }
 
   // 메인 타이틀 (#191f28)
-  ctx.font = `800 ${badge ? 31 : 35}px ${FONT_STACK}`;
+  ctx.font = `800 ${badge ? 33 : 37}px ${FONT_STACK}`;
   ctx.fillStyle = '#191f28';
-  ctx.fillText(title, 44, titleY);
+  ctx.fillText(fit(title), 44, titleY);
 
   // 서브타이틀 (#4e5968)
   if (subtitle) {
-    ctx.font = `600 21px ${MONO_STACK}`;
+    ctx.font = `700 23px ${FONT_STACK}`;
     ctx.fillStyle = '#4e5968';
-    ctx.fillText(subtitle, 44, badge ? 117 : 104);
+    ctx.fillText(fit(subtitle), 44, badge ? 119 : 106);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
@@ -157,7 +167,7 @@ export function createPiPcbTexture({ name, role, accent = '#03b26c', pinsText = 
 
   ctx.fillStyle = 'rgba(255,255,255,0.72)';
   ctx.font = `600 15px ${MONO_STACK}`;
-  ctx.fillText('RASPBERRY PI 4 MODEL B · STILL SAFE', 26, 308);
+  ctx.fillText('RASPBERRY PI 4 MODEL B · 그래도 지켰조', 26, 308);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.anisotropy = 4;
@@ -236,7 +246,7 @@ export function drawControlMonitorCanvas(canvas, scenario) {
   // 상단 헤더 (Still Safe / 실시간 모니터링)
   ctx.fillStyle = '#3182f6';
   ctx.font = `700 15px ${FONT_STACK}`;
-  ctx.fillText('Still Safe', 24, 30);
+  ctx.fillText('그래도 지켰조', 24, 30);
 
   ctx.fillStyle = '#191f28';
   ctx.font = `800 24px ${FONT_STACK}`;
@@ -267,7 +277,7 @@ export function drawControlMonitorCanvas(canvas, scenario) {
 
   ctx.fillStyle = isDanger ? '#ffffff' : '#191f28';
   ctx.font = `800 30px ${FONT_STACK}`;
-  ctx.fillText(`LEVEL ${scenario.level} · ${meta.title}`, 114, 120);
+  ctx.fillText(`${scenario.level}단계 · ${meta.title}`, 114, 120);
 
   ctx.fillStyle = isDanger ? 'rgba(255,255,255,0.88)' : '#6b7684';
   ctx.font = `600 18px ${FONT_STACK}`;
@@ -298,10 +308,11 @@ export function drawControlMonitorCanvas(canvas, scenario) {
       ctx.strokeRect(x + 64, y + 50, 86, 54);
       ctx.strokeStyle = '#fe9800';
       ctx.strokeRect(x + 42, y + 42, 130, 72);
-      const handX = scenario.handMsg.zone === 'middle' ? x + 52 : x + 190;
+      const zone = scenario.handMsg.zone;
+      const handX = zone === 'inner' ? x + 107 : zone === 'middle' ? x + 52 : x + 190;
       ctx.beginPath();
       ctx.arc(handX, y + 76, 10, 0, Math.PI * 2);
-      ctx.fillStyle = scenario.handMsg.signal.middle ? '#fe9800' : '#03b26c';
+      ctx.fillStyle = scenario.handMsg.signal.inner ? '#f04452' : scenario.handMsg.signal.middle ? '#fe9800' : '#03b26c';
       ctx.fill();
     } else {
       const people = scenario.fallMsg.people;
@@ -344,8 +355,8 @@ export function drawControlMonitorCanvas(canvas, scenario) {
     'Pi A · 손 감지',
     '8000',
     scenario.mqttAlive.hand,
-    scenario.handMsg.signal.middle ? '#fe9800' : '#03b26c',
-    `구역: ${scenario.handMsg.zone} · ${scenario.handMsg.signal.middle ? '경고 구역' : '정상'}`,
+    scenario.handMsg.signal.inner ? '#f04452' : scenario.handMsg.signal.middle ? '#fe9800' : '#03b26c',
+    `구역: ${scenario.handMsg.zone} · ${scenario.handMsg.signal.inner ? '위험 구역' : scenario.handMsg.signal.middle ? '경고 구역' : '정상'}`,
     false
   );
 
@@ -399,8 +410,8 @@ export function drawControlMonitorCanvas(canvas, scenario) {
     114,
     '작업 인원',
     `${scenario.fallMsg.people} 명`,
-    scenario.fallMsg.people >= 2 ? '2인 1조 지키는 중' : '2명 이상 있어야 해요',
-    scenario.fallMsg.people >= 2 ? '#03b26c' : '#fe9800'
+    scenario.fallMsg.people >= 2 ? '2인 1조 지키는 중' : scenario.fallMsg.people === 0 ? '아무도 없어요' : '2명 이상 있어야 해요',
+    scenario.fallMsg.people >= 2 ? '#03b26c' : scenario.fallMsg.people === 0 ? '#f04452' : '#fe9800'
   );
 
   // 장치 상태 카드 (화이트 패널)
@@ -413,10 +424,10 @@ export function drawControlMonitorCanvas(canvas, scenario) {
   ctx.fillText('장치 상태', 330, 358);
 
   const devRows = [
-    ['Pi A · 손 감지 (GPIO27)', scenario.mqttAlive.hand, scenario.gpio.handDangerHigh ? 'GPIO HIGH' : 'GPIO LOW!'],
-    ['Pi B · 쓰러짐 감지 (GPIO17)', scenario.mqttAlive.fall, scenario.gpio.fallDangerHigh ? 'GPIO HIGH' : 'GPIO LOW!'],
-    ['ESP32 · 기계 제어', scenario.mqttAlive.esp32, scenario.watchdogAlive ? 'PING OK' : 'WDG 0.5s'],
-    ['Pi C · 중앙 Mosquitto', true, `LEVEL:${scenario.level} (${scenario.reason})`],
+    ['Pi A · 손 감지', scenario.mqttAlive.hand, scenario.mqttAlive.hand ? `zone ${scenario.handMsg.zone}` : 'offline'],
+    ['Pi B · 쓰러짐 감지', scenario.mqttAlive.fall, `${scenario.fallMsg.people}명`],
+    ['ESP32 · 기계 제어', scenario.mqttAlive.esp32, scenario.watchdogAlive ? 'PING OK' : 'PING 끊김'],
+    ['Pi C · 중앙', true, `${scenario.reason}`],
   ];
 
   devRows.forEach(([name, ok, tag], idx) => {
@@ -429,7 +440,7 @@ export function drawControlMonitorCanvas(canvas, scenario) {
     ctx.font = `700 15px ${FONT_STACK}`;
     ctx.fillText(ok ? '정상' : '끊김', 575, ry);
 
-    ctx.fillStyle = tag.includes('LOW') || tag.includes('WDG') ? '#f04452' : '#8b95a1';
+    ctx.fillStyle = !ok || tag.includes('끊김') ? '#f04452' : '#8b95a1';
     ctx.font = `600 14px ${MONO_STACK}`;
     ctx.fillText(tag, 628, ry);
   });
@@ -439,10 +450,12 @@ export function drawControlMonitorCanvas(canvas, scenario) {
  * View 2 AI 파이프라인 스테이지 상단 카드 텍스처 (화이트 카드 테마)
  */
 export function createPipelineCardTexture(stage) {
+  const RES = 2;
   const canvas = document.createElement('canvas');
-  canvas.width = 480;
-  canvas.height = 180;
+  canvas.width = 480 * RES;
+  canvas.height = 180 * RES;
   const ctx = canvas.getContext('2d');
+  ctx.scale(RES, RES);
 
   ctx.save();
   ctx.shadowColor = 'rgba(25, 31, 40, 0.14)';
@@ -473,17 +486,17 @@ export function createPipelineCardTexture(stage) {
 
   // 타이틀 (#191f28)
   ctx.fillStyle = '#191f28';
-  ctx.font = `800 29px ${FONT_STACK}`;
-  ctx.fillText(stage.name, 24, 94);
+  ctx.font = `800 34px ${FONT_STACK}`;
+  ctx.fillText(stage.koName, 24, 98);
 
   ctx.fillStyle = '#6b7684';
-  ctx.font = `600 20px ${FONT_STACK}`;
-  ctx.fillText(stage.koName, 24, 125);
+  ctx.font = `600 21px ${MONO_STACK}`;
+  ctx.fillText(stage.name, 24, 132);
 
-  // 텐서 출력
+  // 나오는 값
   ctx.fillStyle = stage.color;
   ctx.font = `700 17px ${MONO_STACK}`;
-  ctx.fillText(`OUT: ${stage.tensorOut}`, 24, 154);
+  ctx.fillText(`→ ${stage.tensorOut}`, 24, 158);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.anisotropy = 4;

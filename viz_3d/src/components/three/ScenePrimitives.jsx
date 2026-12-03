@@ -7,7 +7,10 @@ import {
   createPiPcbTexture,
   drawControlMonitorCanvas,
 } from '../../utils/canvasTextures';
-import { LEVEL_META } from '../../data/systemData';
+import { BUZZER_TEXT, LED_TEXT, LEVEL_META } from '../../data/systemData';
+
+// 이름표 크기 배율 (멀리서도 읽히게)
+const LABEL_ZOOM = 1.3;
 
 /**
  * 3D 공간용 CanvasTexture 빌보드 라벨 (외부 폰트 CDN 0개)
@@ -31,7 +34,8 @@ export function CanvasLabel({
   return (
     <sprite
       position={position}
-      scale={[scale[0], scale[1], 1]}
+      renderOrder={10}
+      scale={[scale[0] * LABEL_ZOOM, scale[1] * LABEL_ZOOM, 1]}
       onClick={
         onClick
           ? (e) => {
@@ -41,7 +45,7 @@ export function CanvasLabel({
           : undefined
       }
     >
-      <spriteMaterial map={tex} transparent depthWrite={false} />
+      <spriteMaterial map={tex} transparent depthWrite={false} toneMapped={false} />
     </sprite>
   );
 }
@@ -387,13 +391,13 @@ export function Esp32Board({ position, scenario, selected = false, onSelect }) {
 
       <CanvasLabel
         position={[0, 1.38, 0]}
-        title="ESP32 안전 인터록 MCU"
+        title="ESP32 · 기계 제어"
         subtitle={
           scenario.latched
-            ? `LATCH:1 (${scenario.watchdogAlive ? 'BACKUP/DANGER' : 'WDG 0.5s'})`
-            : `MOTOR:1 · WDG OK (PING 0.2s)`
+            ? (scenario.watchdogAlive ? '멈춤 · 잠금 (LEVEL:3)' : '멈춤 · 잠금 (PING 끊김)')
+            : '모터 도는 중 · PING 정상'
         }
-        badge="GPIO25/26 FAIL-SAFE"
+        badge={scenario.latched ? '잠금' : '정상'}
         accent={accent}
         scale={[2.9, 0.84]}
         onClick={onSelect}
@@ -403,12 +407,11 @@ export function Esp32Board({ position, scenario, selected = false, onSelect }) {
 }
 
 /**
- * L293D 드라이버 + TT 롤러 모터 ×2 (실시간 회전 / 300ms 브레이크 정지 애니메이션)
+ * L293D 드라이버 + TT 모터 1개 + 롤러 (회전 / 0.3초 브레이크 정지 애니메이션)
  */
 export function L293dAndMotors({ position, motorRunning, latched, selected = false, onSelect }) {
   const [hovered, setHovered] = useState(false);
   const wheel1Ref = useRef();
-  const wheel2Ref = useRef();
   const rollerRef = useRef();
   const speedRef = useRef(motorRunning ? 1 : 0);
 
@@ -419,7 +422,6 @@ export function L293dAndMotors({ position, motorRunning, latched, selected = fal
     speedRef.current = THREE.MathUtils.lerp(speedRef.current, target, Math.min(1, delta * rate));
     const step = delta * 8.5 * speedRef.current;
     if (wheel1Ref.current) wheel1Ref.current.rotation.x += step;
-    if (wheel2Ref.current) wheel2Ref.current.rotation.x += step;
     if (rollerRef.current) rollerRef.current.rotation.x += step;
   });
 
@@ -472,8 +474,8 @@ export function L293dAndMotors({ position, motorRunning, latched, selected = fal
         })}
       </group>
 
-      {/* TT 기어 모터 ×2 + 회전 롤러 바퀴 */}
-      {[-0.58, 0.58].map((mz, idx) => (
+      {/* TT 기어 모터 1개 + 바퀴 */}
+      {[-0.55].map((mz, idx) => (
         <group key={idx} position={[0.55, 0.42, mz]}>
           {/* 노란색 TT 기어박스 하우징 */}
           <mesh castShadow>
@@ -486,7 +488,7 @@ export function L293dAndMotors({ position, motorRunning, latched, selected = fal
             <meshStandardMaterial color="#cbd5e1" metalness={0.85} roughness={0.25} />
           </mesh>
           {/* 회전 휠 + 줄무늬 스포크 */}
-          <group ref={idx === 0 ? wheel1Ref : wheel2Ref} position={[0.52, 0, 0]}>
+          <group ref={wheel1Ref} position={[0.52, 0, 0]}>
             <mesh rotation={[0, 0, Math.PI / 2]} castShadow>
               <cylinderGeometry args={[0.38, 0.38, 0.18, 24]} />
               <meshStandardMaterial color="#0f172a" roughness={0.8} />
@@ -508,9 +510,9 @@ export function L293dAndMotors({ position, motorRunning, latched, selected = fal
         </group>
       ))}
 
-      {/* 두 모터를 연결하는 롤러 축 */}
-      <mesh ref={rollerRef} position={[1.07, 0.42, 0]} rotation={[Math.PI / 2, 0, 0]}>
-        <cylinderGeometry args={[0.14, 0.14, 1.2, 16]} />
+      {/* 모터가 돌리는 롤러 */}
+      <mesh ref={rollerRef} position={[1.07, 0.42, 0.25]} rotation={[Math.PI / 2, 0, 0]}>
+        <cylinderGeometry args={[0.2, 0.2, 1.3, 20]} />
         <meshStandardMaterial
           color={motorRunning ? '#fb923c' : '#991b1b'}
           metalness={0.7}
@@ -522,9 +524,9 @@ export function L293dAndMotors({ position, motorRunning, latched, selected = fal
 
       <CanvasLabel
         position={[0.1, 1.5, 0]}
-        title="L293D + TT 롤러 모터 ×2"
-        subtitle={motorRunning ? 'PWM=255 회전 중 (GPIO 23/22/21)' : '300ms 브레이크 정지 · LATCH:1'}
-        badge={motorRunning ? 'RUNNING' : 'STOPPED'}
+        title="TT 모터 · 롤러"
+        subtitle={motorRunning ? '도는 중 (PWM 153)' : '브레이크로 멈춤'}
+        badge={motorRunning ? '돌아감' : '멈춤'}
         accent={accent}
         scale={[3.0, 0.84]}
         onClick={onSelect}
@@ -669,9 +671,9 @@ export function SafetyIoBoard({ position, scenario, selected = false, onSelect }
 
       <CanvasLabel
         position={[0, 1.15, 0]}
-        title="LED×3 · 부저 · 스위치 A/B"
-        subtitle="GPIO 4/17/16 · BZ 18 · SW 32/33"
-        badge={scenario.buzzerMode === 'off' ? 'BUZZER OFF' : `BUZZER ${scenario.buzzerMode.toUpperCase()}`}
+        title="LED · 부저 · 스위치"
+        subtitle={`LED ${LED_TEXT[scenario.ledMode]}`}
+        badge={`부저 ${BUZZER_TEXT[scenario.buzzerMode]}`}
         accent={accent}
         scale={[2.95, 0.8]}
         onClick={onSelect}
@@ -681,7 +683,7 @@ export function SafetyIoBoard({ position, scenario, selected = false, onSelect }
 }
 
 /**
- * Pi C HDMI 관제 모니터 (실시간 CanvasTexture 업데이트)
+ * Pi C 7인치 화면 · 모니터링 웹 (실시간 CanvasTexture 업데이트)
  */
 export function ControlMonitor({ position, scenario, selected = false, onSelect }) {
   const [hovered, setHovered] = useState(false);
@@ -748,14 +750,14 @@ export function ControlMonitor({ position, scenario, selected = false, onSelect 
       {/* 실시간 대시보드 스크린 */}
       <mesh position={[0, 1.65, 0.1]}>
         <planeGeometry args={[3.28, 2.36]} />
-        <meshBasicMaterial map={texture} />
+        <meshBasicMaterial map={texture} toneMapped={false} />
       </mesh>
 
       <CanvasLabel
         position={[0, 3.35, 0]}
-        title="HDMI 관제 모니터"
-        subtitle="web/ (WS :9001) & display/index.html"
-        badge="HMI DASHBOARD"
+        title="7인치 화면 · 웹"
+        subtitle="web/ :8080 · 웹소켓 :9001"
+        badge="화면"
         accent={accent}
         scale={[2.9, 0.8]}
         onClick={onSelect}
@@ -828,10 +830,10 @@ export function UsbSpeaker({ position, scenario, selected = false, onSelect }) {
 
       <CanvasLabel
         position={[0, 1.32, 0]}
-        title="USB 음성 스피커"
-        subtitle={active ? `LEVEL ${scenario.level} 음성 경보` : 'Pi C USB Audio'}
+        title="스피커"
+        subtitle={active ? '음성 안내 중' : '조용함'}
         accent={accent}
-        scale={[2.2, 0.68]}
+        scale={[1.7, 0.52]}
         onClick={onSelect}
       />
     </group>

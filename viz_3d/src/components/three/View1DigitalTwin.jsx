@@ -6,7 +6,6 @@ import {
 } from '../../data/systemData';
 import {
   CommWire,
-  CommonGndRail,
   ControlMonitor,
   Esp32Board,
   L293dAndMotors,
@@ -16,8 +15,10 @@ import {
 } from './ScenePrimitives';
 
 /**
- * View 1: 전체 시스템 디지털 트윈 (Pi A · Pi B · Pi C · ESP32 · 관제 모니터 · 롤러 모터)
+ * 화면 1: 전체 장치 (Pi A · Pi B · Pi C · ESP32 · 7인치 화면 · 스피커 · 모터)
  */
+const ZONE_KO = { inner: '위험 구역', middle: '경고 구역', visible: '안전 (보임)', none: '없음' };
+
 export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter }) {
   const isSel = (type, id) => selectedItem?.type === type && selectedItem?.id === id;
 
@@ -56,21 +57,19 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
       {/* 1) Pi A: 손 끼임 AI 노드 */}
       <RaspberryPiBoard
         position={[-6.4, 0.02, -3.5]}
-        name="Pi A · 손 끼임 AI"
-        role="hand/ · GPIO27(위험)/17(경고) · :8000"
-        badge={scenario.mqttAlive.hand ? `ZONE: ${scenario.handMsg.zone.toUpperCase()}` : 'MQTT TIMEOUT'}
-        pinsText="GPIO27→ESP25(BK) · GPIO17→PiC(WARN)"
+        name="Pi A · 손 감지"
+        role={scenario.mqttAlive.hand ? `손 구역: ${ZONE_KO[scenario.handMsg.zone]}` : '연결 끊김 (offline)'}
+        badge={scenario.mqttAlive.hand ? `zone ${scenario.handMsg.zone}` : '끊김'}
+        pinsText="AI 카메라 · MQTT · :8000/:8001"
         accent="#3182f6"
         hasCamera
         statusOk={scenario.mqttAlive.hand}
         alertColor={
-          !scenario.gpio.handDangerHigh
+          !scenario.mqttAlive.hand || scenario.handMsg.signal.inner
             ? '#f04452'
-            : !scenario.gpio.handWarnHigh
+            : scenario.handMsg.signal.middle
               ? '#fe9800'
-              : !scenario.mqttAlive.hand
-                ? '#f04452'
-                : null
+              : null
         }
         selected={isSel('node', 'pi_a')}
         onSelect={() => onSelect({ type: 'node', id: 'pi_a', data: HARDWARE_NODES.pi_a })}
@@ -79,27 +78,27 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
       {/* 2) Pi B: 쓰러짐 + 2인 1조 AI 노드 */}
       <RaspberryPiBoard
         position={[-6.4, 0.02, 2.6]}
-        name="Pi B · 쓰러짐 AI"
-        role={`fall/ · people=${scenario.fallMsg.people} · GPIO17`}
+        name="Pi B · 쓰러짐 감지"
+        role={`작업자 ${scenario.fallMsg.people}명 · 누움 ${scenario.fallMsg.lying_sec}초`}
         badge={
           scenario.fallMsg.signal.fall
-            ? `FALL ${scenario.fallMsg.lying_sec}s!`
-            : scenario.fallMsg.people < 2
-              ? 'PEOPLE < 2'
-              : '10 FPS ONNX'
+            ? '쓰러짐 확정'
+            : scenario.fallMsg.people === 0
+              ? '0명'
+              : scenario.fallMsg.people < 2
+                ? '1명'
+                : '정상'
         }
-        pinsText="GPIO17→PiC22 & ESP26 · MJPEG 8000/8001"
+        pinsText="카메라 · MQTT · :8000/:8001"
         accent="#03b26c"
         hasCamera
         statusOk={scenario.mqttAlive.fall}
         alertColor={
-          !scenario.gpio.fallDangerHigh
+          !scenario.mqttAlive.fall || scenario.fallMsg.signal.fall || scenario.fallMsg.people === 0
             ? '#f04452'
             : scenario.fallMsg.people < 2
               ? '#fe9800'
-              : !scenario.mqttAlive.fall
-                ? '#f04452'
-                : null
+              : null
         }
         selected={isSel('node', 'pi_b')}
         onSelect={() => onSelect({ type: 'node', id: 'pi_b', data: HARDWARE_NODES.pi_b })}
@@ -108,19 +107,19 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
       {/* 3) Pi C: 중앙 판단 & 관제 노드 */}
       <RaspberryPiBoard
         position={[0.7, 0.02, -3.4]}
-        name="Pi C · 중앙 관제"
-        role={`Mosquitto 1883/9001 · LEVEL:${scenario.level}`}
-        badge={scenario.gpioMismatch ? 'GPIO MISMATCH!' : `RULES: ${scenario.reason.toUpperCase()}`}
-        pinsText="IN: GPIO17/27/22 · USB /dev/ttyUSB0"
+        name="Pi C · 중앙 판단"
+        role={`${scenario.level}단계 · ${scenario.reason}`}
+        badge={LEVEL_META[scenario.level].name}
+        pinsText="브로커 1883/9001 · USB → ESP32"
         accent="#7c3aed"
         isBroker
-        statusOk={scenario.mqttAlive.central && !scenario.gpioMismatch}
+        statusOk={scenario.mqttAlive.central}
         alertColor={scenario.level >= 2 ? LEVEL_META[scenario.level].color : null}
         selected={isSel('node', 'pi_c')}
         onSelect={() => onSelect({ type: 'node', id: 'pi_c', data: HARDWARE_NODES.pi_c })}
       />
 
-      {/* 4) HDMI 관제 모니터 (web/ & display/) */}
+      {/* 4) 7인치 화면 · 모니터링 웹 */}
       <ControlMonitor
         position={[6.2, 0.02, -3.4]}
         scenario={scenario}
@@ -144,7 +143,7 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
         onSelect={() => onSelect({ type: 'node', id: 'esp32', data: HARDWARE_NODES.esp32 })}
       />
 
-      {/* 7) L293D 드라이버 & TT 롤러 모터 ×2 */}
+      {/* 7) L293D 드라이버 & TT 모터 1개 */}
       <L293dAndMotors
         position={[7.2, 0.02, 2.7]}
         motorRunning={scenario.motor}
@@ -161,12 +160,6 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
         onSelect={() => onSelect({ type: 'node', id: 'safety_io', data: HARDWARE_NODES.safety_io })}
       />
 
-      {/* 9) 공통 GND 구리 레일 */}
-      <CommonGndRail
-        selected={isSel('node', 'gnd_rail')}
-        onSelect={() => onSelect({ type: 'node', id: 'gnd_rail', data: HARDWARE_NODES.gnd_rail })}
-      />
-
       {/* 10) 모든 실제 통신선 & 배선 (클릭 시 우측 인스펙터 연동) */}
       {filteredWires.map((wire) => {
         const dyn = wire.getDynamicState(scenario);
@@ -176,8 +169,8 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
             wire={wire}
             dynamicState={dyn}
             selected={isSel('wire', wire.id)}
-            radius={wire.category === 'gpio' || wire.category === 'serial' ? 0.05 : 0.038}
-            packetCount={wire.category === 'gpio' ? 4 : 3}
+            radius={wire.category === 'serial' || wire.category === 'mqtt' ? 0.05 : 0.04}
+            packetCount={3}
             onSelect={() =>
               onSelect({
                 type: 'wire',

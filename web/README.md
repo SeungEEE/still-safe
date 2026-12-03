@@ -17,6 +17,10 @@ TypeScript + Vite.
 - 주소창 `?view=screen`: 항상 한 화면 모드 (큰 모니터에 띄워 둘 때)
 - 주소창 `?view=full`: 항상 보통 모드
 
+## 3D 구조 링크
+- 위쪽 오른쪽 "3D 구조"를 누르면 새 탭으로 `/3d/`(`viz_3d/`)가 열린다. 시스템 구조 설명용 시뮬레이션이라 실제 상태와는 연결돼 있지 않다.
+- 7인치 화면(`?view=screen`)에서는 3D가 무거워서 숨긴다. Pi C 웹 서버(`deploy/web_server.py`)로 열 때만 동작한다 (개발 서버 `npm run dev`에서는 404). Pi C에서 `cd viz_3d && npm run build`를 해 둬야 한다.
+
 ## 재가동 버튼 (7인치 화면만)
 - 주소창에 `?control=1`이 있을 때만 상태 배너 오른쪽에 **기계 다시 돌리기** 버튼이 보인다. Pi C 7인치 키오스크 주소에만 붙인다:
   `http://localhost:8080/?view=screen&control=1`

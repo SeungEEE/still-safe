@@ -6,8 +6,8 @@
 | 파일 | 하는 일 |
 | --- | --- |
 | `stillsafe-central.service` | 중앙(`python -m central.main`). 죽으면 2초 뒤 다시 켬 |
-| `stillsafe-web.service` | `web_server.py`로 모니터링 웹(`web/dist`)과 기록 CSV(`/logs/`)를 8080 포트로 제공 |
-| `web_server.py` | 웹 서버 (파이썬 기본 기능만). `/` = `web/dist`, `/logs/index.json` = Pi C 날짜와 파일 목록, `/logs/YYYY-MM-DD.csv` = 내려받기 (목록 페이지는 없음), `/recordings/` = 블랙박스(위험 순간 앞뒤 녹화), 사건마다 `export.json`(mp4 상태)·`export.mp4`·`export.zip` |
+| `stillsafe-web.service` | `web_server.py`로 모니터링 웹(`web/dist`), 3D 구조 보기(`/3d/` = `viz_3d/dist`), 기록 CSV(`/logs/`)를 8080 포트로 제공 |
+| `web_server.py` | 웹 서버 (파이썬 기본 기능만). `/` = `web/dist`, `/3d/` = `viz_3d/dist` (없으면 404), `/logs/index.json` = Pi C 날짜와 파일 목록, `/logs/YYYY-MM-DD.csv` = 내려받기 (목록 페이지는 없음), `/recordings/` = 블랙박스(위험 순간 앞뒤 녹화), 사건마다 `export.json`(mp4 상태)·`export.mp4`·`export.zip` |
 | `stillsafe-speaker.service` | USB 스피커 음성 안내(`python -m speaker.main`). 스피커 이름 설정은 `speaker/README.md` |
 | `stillsafe-recorder.service` | 블랙박스 녹화(`python -m recorder.main`). 3단계 앞뒤 영상 저장. 카메라 주소는 `recorder/.env` (`recorder/README.md`) |
 
@@ -52,3 +52,4 @@ sudo reboot
 
 - 서비스로 돌고 있을 때 `python -m central.main`을 또 켜면 ESP32 포트를 둘이 다투므로, 먼저 `stop` 한다.
 - 웹을 고쳤으면 `cd web && npm run build`만 하면 된다 (서버는 그대로).
+- 3D 구조 보기(`/3d/`)는 `cd viz_3d && npm install && npm run build`로 따로 만든다 (처음 한 번, 고쳤을 때). 안 만들면 웹의 "3D 구조" 링크만 404가 되고 나머지는 그대로.
