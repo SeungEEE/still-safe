@@ -22,3 +22,7 @@ c_cpp_properties.json
 node_modules/
 web/dist/
 .env
+
+# 3D System Visualization
+viz_3d/node_modules/
+viz_3d/dist/
