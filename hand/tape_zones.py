@@ -33,36 +33,127 @@ def read_motion(path=MOTION_FILE, now=None, timeout=1.0):
 
 
 def find_line(mask, width, height):
-    lines = cv2.HoughLinesP(mask, 1, np.pi / 180, 35,
-                            minLineLength=80, maxLineGap=20)
-    best, longest = None, 0.0
-    if lines is None:
-        return None
-    for values in lines[:, 0]:
-        x1, y1, x2, y2 = map(float, values)
-        if x1 > x2:
-            x1, y1, x2, y2 = x2, y2, x1, y1
-        dx, dy = x2 - x1, y2 - y1
-        length = np.hypot(dx, dy)
-        if dx > 0 and abs(np.degrees(np.arctan2(dy, dx))) <= 60 and length > longest:
-            best, longest = (x1, y1, x2, y2), length
-    if best is None:
-        return None
-    return tuple(v * (width / mask.shape[1] if i % 2 == 0 else height / mask.shape[0])
-                 for i, v in enumerate(best))
+    """테이프 영역의 열별 중심점을 이용해 직선을 계산한다."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        mask, connectivity=8,
+    )
 
+    candidates = []
+
+    for label in range(1, count):
+        x, y, box_width, box_height, area = stats[label]
+
+        # 검출 영상 320px 기준 최소 가로 길이.
+        if box_width < 80 or area < 80:
+            continue
+
+        candidates.append((label, box_width, area))
+
+    if not candidates:
+        return None
+
+    # 가로로 가장 길게 이어진 색 영역을 선택한다.
+    selected = max(
+        candidates,
+        key=lambda item: (item[1], item[2]),
+    )[0]
+
+    ys, xs = np.where(labels == selected)
+    columns = np.unique(xs).astype(np.float64)
+
+    # 각 열에서 테이프의 가운데 위치를 구한다.
+    centers = np.array([
+        np.median(ys[xs == column])
+        for column in columns
+    ], dtype=np.float64)
+
+    if len(columns) < 20:
+        return None
+
+    keep = np.ones(len(columns), dtype=bool)
+
+    # 중심점에서 벗어난 돌출 부분의 영향을 줄인다.
+    for _ in range(3):
+        if np.count_nonzero(keep) < 20:
+            return None
+
+        slope, intercept = np.polyfit(
+            columns[keep], centers[keep], 1,
+        )
+
+        residual = centers - (slope * columns + intercept)
+        offset = np.median(residual[keep])
+        mad = np.median(np.abs(residual[keep] - offset))
+
+        keep = np.abs(residual - offset) <= max(
+            2.0, 3.0 * 1.4826 * mad,
+        )
+
+    if np.count_nonzero(keep) < 20:
+        return None
+
+    slope, intercept = np.polyfit(
+        columns[keep], centers[keep], 1,
+    )
+
+    if abs(np.degrees(np.arctan(slope))) > 60:
+        return None
+
+    x1 = float(columns[keep].min())
+    x2 = float(columns[keep].max())
+
+    if x2 - x1 < 80:
+        return None
+
+    scale_x = width / mask.shape[1]
+    scale_y = height / mask.shape[0]
+
+    return (
+        x1 * scale_x,
+        (slope * x1 + intercept) * scale_y,
+        x2 * scale_x,
+        (slope * x2 + intercept) * scale_y,
+    )
 
 def detect_tapes(frame):
     height, width = frame.shape[:2]
-    small = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
+
+    # 320px 폭 기준 경고선의 아래쪽 간격.
+    # 실제 5cm는 설치한 화면을 보면서 조정해야 한다.
+    warning_gap = 25 * width / 320
+
+    small = cv2.resize(
+        frame,
+        (320, max(1, round(height * 320 / width))),
+    )
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-    red = cv2.inRange(hsv, (0, 100, 70), (10, 255, 255))
-    red |= cv2.inRange(hsv, (170, 100, 70), (179, 255, 255))
-    yellow = cv2.inRange(hsv, (18, 100, 80), (38, 255, 255))
+
+    # 빨간 테이프만 검출한다.
+    red = cv2.inRange(
+        hsv, (0, 100, 70), (10, 255, 255),
+    )
+    red |= cv2.inRange(
+        hsv, (170, 100, 70), (179, 255, 255),
+    )
+
     kernel = np.ones((3, 3), dtype=np.uint8)
-    red = cv2.morphologyEx(red, cv2.MORPH_CLOSE, kernel)
-    yellow = cv2.morphologyEx(yellow, cv2.MORPH_CLOSE, kernel)
-    return find_line(red, width, height), find_line(yellow, width, height)
+    red = cv2.morphologyEx(
+        red, cv2.MORPH_CLOSE, kernel,
+    )
+
+    red_line = find_line(red, width, height)
+
+    if red_line is None:
+        return None, None
+
+    # 빨간 선과 같은 기울기로 경고 경계를 만든다.
+    x1, y1, x2, y2 = red_line
+    warning_line = (
+        x1, y1 + warning_gap,
+        x2, y2 + warning_gap,
+    )
+
+    return red_line, warning_line
 
 
 def line_y_at(line, x):
@@ -83,16 +174,17 @@ def valid_lines(lines, shape):
 
 
 def make_zone_masks(shape, lines):
-    """롤러가 위쪽인 배치. 각 테이프 양끝의 폭 안쪽만 구역으로 사용."""
+    """경계를 화면 전체 폭으로 연장하여 구역을 만든다."""
     if not valid_lines(lines, shape):
         return None, None
+
     red, yellow = lines
     yy, xx = np.ogrid[:shape[0], :shape[1]]
-    danger = (xx >= red[0]) & (xx <= red[2]) & (yy <= line_y_at(red, xx))
-    warning = ((xx >= yellow[0]) & (xx <= yellow[2])
-               & (yy <= line_y_at(yellow, xx)) & ~danger)
-    return danger, warning
 
+    danger = yy <= line_y_at(red, xx)
+    warning = (yy <= line_y_at(yellow, xx)) & ~danger
+
+    return danger, warning
 
 class TapeZoneTracker:
     def __init__(self, detector=detect_tapes, detect_fps=DETECT_FPS):
@@ -191,18 +283,50 @@ class TapeZoneTracker:
                 else "visible" if hand_mask.any() else "none")
         return zone, danger, warning
 
-
 def draw_zones(frame, tracker):
     vis = frame.copy()
+    height, width = vis.shape[:2]
+
     if tracker.available:
-        for mask, color in ((tracker.danger, (0, 0, 255)),
-                            (tracker.warning, (0, 255, 255))):
-            vis[mask] = (vis[mask] * 0.8 + np.array(color) * 0.2).astype(np.uint8)
-    # 고정 중에는 가려져도 같은 색 선을 유지. 미확정/실패 시 회색 참고선.
-    lines = tracker.lines if tracker.available else tracker.reference_lines
-    for line, color in zip(lines, ((0, 0, 255), (0, 255, 255))):
-        if line is not None:
-            p1 = tuple(int(round(v)) for v in line[:2])
-            p2 = tuple(int(round(v)) for v in line[2:])
-            cv2.line(vis, p1, p2, color if tracker.available else (160, 160, 160), 2)
+        for mask, color in (
+            (tracker.danger, (0, 0, 255)),
+            (tracker.warning, (0, 255, 255)),
+        ):
+            vis[mask] = (
+                vis[mask] * 0.8
+                + np.array(color) * 0.2
+            ).astype(np.uint8)
+
+    lines = (
+        tracker.lines
+        if tracker.available
+        else tracker.reference_lines
+    )
+
+    for line, color in zip(
+        lines,
+        ((0, 0, 255), (0, 255, 255)),
+    ):
+        if line is None:
+            continue
+
+        p1 = (0, int(round(line_y_at(line, 0))))
+        p2 = (
+            width - 1,
+            int(round(line_y_at(line, width - 1))),
+        )
+
+        visible, start, end = cv2.clipLine(
+            (0, 0, width, height), p1, p2,
+        )
+
+        if visible:
+            cv2.line(
+                vis,
+                start,
+                end,
+                color if tracker.available else (160, 160, 160),
+                2,
+            )
+
     return vis
