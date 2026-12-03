@@ -13,7 +13,7 @@ POSE_PT_PATH = os.path.join(TRAIN_MODEL_DIR, "yolo11n-pose_int8.pt")
 FALL_PTH_PATH = os.path.join(TRAIN_MODEL_DIR, "fall_arfdnet.pth")
 
 DEPLOY_MODEL_DIR = os.path.join(BASE_DIR, "deploy", "models")
-POSE_ONNX_PATH = os.path.join(DEPLOY_MODEL_DIR, "yolo11n-pose.onnx")
+POSE_ONNX_PATH = os.path.join(DEPLOY_MODEL_DIR, "yolo11n-pose_int8.onnx")
 FALL_ONNX_PATH = os.path.join(DEPLOY_MODEL_DIR, "fall_arfdnet.onnx")
 
 # 4. 전처리 & ARFDNet 시계열 하이퍼파라미터 (SSOT)
