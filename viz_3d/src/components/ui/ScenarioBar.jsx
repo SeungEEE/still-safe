@@ -10,7 +10,7 @@ export function ScenarioBar({ activeScenarioId, onSelectScenario }) {
       {/* 실시간 central/rules.py 판정 및 ESP32 반응 스트립 */}
       <div className="telemetry-strip">
         <div className="telemetry-rule">
-          <span className="tag-mono" style={{ color: meta.color }}>central/rules.py</span>
+          <span className="tag-mono" style={{ color: meta.ink }}>central/rules.py</span>
           <code className="rule-expr">{current.ruleExpr}</code>
         </div>
         <div className="telemetry-badges">
@@ -44,14 +44,14 @@ export function ScenarioBar({ activeScenarioId, onSelectScenario }) {
               className={`scenario-btn ${active ? 'active' : ''}`}
               style={
                 active
-                  ? { borderColor: m.color, boxShadow: `0 0 18px ${m.color}40`, background: `${m.color}20` }
+                  ? { borderColor: m.color, background: m.badgeBg }
                   : undefined
               }
               onClick={() => onSelectScenario(sc.id)}
             >
               <div className="sc-btn-top">
                 <span className="sc-dot" style={{ background: m.color }} />
-                <span className="sc-badge" style={{ color: m.color }}>
+                <span className="sc-badge" style={{ color: m.ink }}>
                   {idx + 1}. {sc.badge}
                 </span>
               </div>

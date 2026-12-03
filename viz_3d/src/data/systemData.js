@@ -2,25 +2,25 @@
 // 추출 대상: common/, central/, firmware/, web/, display/, fall/, hand/, tools/
 
 export const PROTOCOL_COLORS = {
-  GPIO_SAFE: '#22c55e',
-  GPIO_WARN: '#f59e0b',
-  GPIO_DANGER: '#ef4444',
-  GPIO_BACKUP: '#fb7185',
-  MQTT: '#38bdf8',
-  WS: '#a855f7',
-  SERIAL: '#fbbf24',
-  MJPEG: '#2dd4bf',
-  POWER_MOTOR: '#f97316',
-  HDMI_AUDIO: '#818cf8',
-  GND: '#64748b',
-  FAULT: '#ef4444',
+  GPIO_SAFE: '#03b26c',
+  GPIO_WARN: '#fe9800',
+  GPIO_DANGER: '#f04452',
+  GPIO_BACKUP: '#e11d48',
+  MQTT: '#3182f6',
+  WS: '#7c3aed',
+  SERIAL: '#d97706',
+  MJPEG: '#0d9488',
+  POWER_MOTOR: '#ea580c',
+  HDMI_AUDIO: '#4f46e5',
+  GND: '#6b7684',
+  FAULT: '#f04452',
 };
 
 export const LEVEL_META = {
-  0: { name: '안전', title: '지금은 안전해요', color: '#22c55e', badgeBg: 'rgba(34,197,94,0.16)', border: '#22c55e' },
-  1: { name: '주의', title: '주의가 필요해요', color: '#eab308', badgeBg: 'rgba(234,179,8,0.16)', border: '#eab308' },
-  2: { name: '경고', title: '경고 상태예요', color: '#f97316', badgeBg: 'rgba(249,115,22,0.18)', border: '#f97316' },
-  3: { name: '위험', title: '위험해요 · 즉시 정지', color: '#ef4444', badgeBg: 'rgba(239,68,68,0.2)', border: '#ef4444' },
+  0: { name: '안전', title: '지금은 안전해요', color: '#03b26c', ink: '#03b26c', badgeBg: '#e5f8ef', border: '#a7e8cb' },
+  1: { name: '주의', title: '주의가 필요해요', color: '#ffc342', ink: '#c48c00', badgeBg: '#fff8e6', border: '#ffe099' },
+  2: { name: '경고', title: '경고 상태예요', color: '#fe9800', ink: '#d97706', badgeBg: '#fff3e0', border: '#ffd08a' },
+  3: { name: '위험', title: '위험해요 · 즉시 정지', color: '#f04452', ink: '#f04452', badgeBg: '#ffeeee', border: '#fbc2c7' },
 };
 
 // ============================================================================
@@ -345,7 +345,7 @@ export const HARDWARE_NODES = {
     name: 'Pi A · 손 끼임 AI 노드',
     subtitle: 'Raspberry Pi 4 + AI Camera',
     badge: 'EDGE AI NODE A',
-    color: '#38bdf8',
+    color: '#3182f6',
     files: ['hand/README.md', 'common/messages.py', 'common/mjpeg.py'],
     classesAndFuncs: [
       'common.messages.check(data, SCHEMA["stillsafe/hand"])',
@@ -379,7 +379,7 @@ export const HARDWARE_NODES = {
     name: 'Pi B · 쓰러짐 + 2인 1조 AI 노드',
     subtitle: 'Raspberry Pi 4 (YOLOv11n-pose INT8 + ARFDNetLite)',
     badge: 'EDGE AI NODE B',
-    color: '#2dd4bf',
+    color: '#03b26c',
     files: [
       'fall/deploy/main.py',
       'fall/configs/config.py',
@@ -422,7 +422,7 @@ self.mqtt.publish_frame(
     name: 'Pi C · 중앙 판단 & 관제 노드',
     subtitle: 'Raspberry Pi 4 · Mosquitto Broker + central/main.py',
     badge: 'CENTRAL CONTROLLER',
-    color: '#a855f7',
+    color: '#7c3aed',
     files: [
       'central/main.py',
       'central/rules.py',
@@ -463,7 +463,7 @@ def decide_level(hand, fall, all_ok, short_sec):
     name: 'ESP32 · 최종 안전 인터록 MCU',
     subtitle: 'ESP-WROOM-32 · esp32_controller.ino',
     badge: 'HARDWARE FAIL-SAFE MCU',
-    color: '#f59e0b',
+    color: '#fe9800',
     files: [
       'firmware/esp32_controller/esp32_controller.ino',
       'firmware/esp32_controller/test_pi.py',
@@ -504,7 +504,7 @@ void readBackup() {
     name: 'L293D 드라이버 & TT 롤러 모터 ×2',
     subtitle: 'H-Bridge PWM Drive + 300ms Active Brake',
     badge: 'ACTUATOR STAGE',
-    color: '#f97316',
+    color: '#ea580c',
     files: ['firmware/esp32_controller/esp32_controller.ino'],
     classesAndFuncs: [
       'motorStart(): IN1=HIGH, IN2=LOW, ledcWrite(23, 255)',
@@ -534,7 +534,7 @@ void readBackup() {
     name: '현장 경보 패널 (LED ×3 · 부저 · 토글 스위치 · 공통 GND)',
     subtitle: 'GPIO 4/17/16 LED · GPIO 18 Buzzer · GPIO 32/33 Switches',
     badge: 'LOCAL SAFETY I/O',
-    color: '#ef4444',
+    color: '#f04452',
     files: ['firmware/esp32_controller/esp32_controller.ino', 'firmware/esp32_controller/README.md'],
     classesAndFuncs: [
       'updateOutputs(): 단계별 LED 패턴 + 모터 동작 조건부 부저 제어',
@@ -563,7 +563,7 @@ if (!latched && !motorOn) bz = false;`,
     name: 'HDMI 관제 모니터 (web/ & display/)',
     subtitle: '7인치 키오스크 & 실시간 관제 웹 대시보드',
     badge: 'CONTROL HMI',
-    color: '#818cf8',
+    color: '#4f46e5',
     files: [
       'web/src/config.ts',
       'web/src/main.ts',
@@ -597,7 +597,7 @@ client.subscribe(["stillsafe/central/state", "stillsafe/hand", "stillsafe/fall"]
     name: 'USB 관제 스피커 (Pi C 음성 안내)',
     subtitle: 'Pi C USB Audio · 단계별 한국어 경보 안내',
     badge: 'AUDIO ALERT',
-    color: '#c084fc',
+    color: '#7c3aed',
     files: ['central/main.py'],
     classesAndFuncs: ['단계 전이 이벤트 (level 1/2/3) 연동 음성 경보 출력'],
     pinout: [
@@ -620,7 +620,7 @@ client.subscribe(["stillsafe/central/state", "stillsafe/hand", "stillsafe/fall"]
     name: '공통 접지 버스바 (Common GND Rail)',
     subtitle: 'Pi A · Pi B · Pi C · ESP32 · L293D 기준 전위 통일',
     badge: 'COMMON REFERENCE 0V',
-    color: '#94a3b8',
+    color: '#6b7684',
     files: ['firmware/esp32_controller/esp32_controller.ino', 'firmware/esp32_controller/README.md'],
     classesAndFuncs: ['3.3V TTL GPIO 기준 전위(0V) 및 INPUT_PULLDOWN / INPUT_PULLUP 귀환 경로'],
     pinout: [

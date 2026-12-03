@@ -107,7 +107,7 @@ export function InspectorPanel({ selectedItem, scenario, onSelect, onClose }) {
         </div>
 
         <div className="inspector-body">
-          <div className="status-banner" style={{ borderColor: dyn.color, background: `${dyn.color}18` }}>
+          <div className="status-banner" style={{ borderColor: `${dyn.color}55`, background: `${dyn.color}12` }}>
             <span className="status-label">현재 시나리오 실시간 신호</span>
             <strong style={{ color: dyn.color }}>{dyn.statusText}</strong>
           </div>
@@ -274,7 +274,7 @@ export function InspectorPanel({ selectedItem, scenario, onSelect, onClose }) {
               </div>
               <div className="metric-cell">
                 <span>FSM / 누움</span>
-                <strong style={{ color: ai.fallConfirmed ? '#ef4444' : '#22c55e' }}>
+                <strong style={{ color: ai.fallConfirmed ? '#f04452' : '#03b26c' }}>
                   {ai.fsmState} ({ai.lyingSec}s)
                 </strong>
               </div>
@@ -389,9 +389,9 @@ export function InspectorPanel({ selectedItem, scenario, onSelect, onClose }) {
             <p className="summary-text">{edge.toNode.summary}</p>
           </div>
 
-          <div className="status-banner" style={{ borderColor: meta.color, background: meta.badgeBg }}>
+          <div className="status-banner" style={{ borderColor: meta.border, background: meta.badgeBg }}>
             <span className="status-label">현재 시나리오 시스템 레벨</span>
-            <strong style={{ color: meta.color }}>
+            <strong style={{ color: meta.ink }}>
               Level {scenario.level} ({scenario.reason})
             </strong>
           </div>

@@ -1,15 +1,12 @@
-// 순수 HTML5 Canvas 2D 기반 프로시저럴 텍스처 생성기
+// 순수 HTML5 Canvas 2D 기반 프로시저럴 텍스처 생성기 (Still Safe web/ 라이트 미니멀 테마 통일)
 // 외부 폰트 CDN이나 .glb/.png 에셋을 전혀 사용하지 않고 선명한 한글 라벨, PCB 실크스크린, 실시간 관제 모니터 화면을 렌더링합니다.
 import * as THREE from 'three';
 import { LEVEL_META } from '../data/systemData';
 
 const FONT_STACK =
-  '"Malgun Gothic", "Noto Sans KR", "Apple SD Gothic Neo", "Segoe UI", system-ui, -apple-system, sans-serif';
-const MONO_STACK = '"Cascadia Code", "Consolas", "D2Coding", "Courier New", monospace';
+  '"Pretendard Variable", Pretendard, -apple-system, "Apple SD Gothic Neo", "Noto Sans CJK KR", "Malgun Gothic", sans-serif';
+const MONO_STACK = '"Cascadia Code", "Consolas", "D2Coding", ui-monospace, monospace';
 
-/**
- * 둥근 사각형 헬퍼
- */
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -21,13 +18,13 @@ function roundRect(ctx, x, y, w, h, r) {
 }
 
 /**
- * 3D 공간에 띄울 선명한 라벨 배지 CanvasTexture
+ * 3D 공간용 라이트 화이트 카드 라벨 CanvasTexture (밝은 스튜디오 배경에서 선명한 대비)
  */
 export function createLabelTexture({
   title,
   subtitle = '',
-  accent = '#38bdf8',
-  bg = 'rgba(10, 16, 28, 0.90)',
+  accent = '#3182f6',
+  bg = 'rgba(255, 255, 255, 0.96)',
   badge = '',
   width = 512,
   height = 148,
@@ -39,44 +36,52 @@ export function createLabelTexture({
 
   ctx.clearRect(0, 0, width, height);
 
-  // 배경 카드
-  roundRect(ctx, 8, 8, width - 16, height - 16, 20);
+  // 부드러운 카드 그림자
+  ctx.save();
+  ctx.shadowColor = 'rgba(25, 31, 40, 0.14)';
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 4;
+  roundRect(ctx, 10, 10, width - 20, height - 22, 22);
   ctx.fillStyle = bg;
   ctx.fill();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = accent;
+  ctx.restore();
+
+  // 깔끔한 라이트 보더
+  roundRect(ctx, 10, 10, width - 20, height - 22, 22);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#d1d6db';
   ctx.stroke();
 
-  // 좌측 액센트 바
-  roundRect(ctx, 18, 22, 10, height - 44, 5);
+  // 좌측 액센트 필
+  roundRect(ctx, 22, 26, 9, height - 54, 5);
   ctx.fillStyle = accent;
   ctx.fill();
 
   // 배지 (선택)
   let titleY = subtitle ? 64 : 84;
   if (badge) {
-    ctx.font = `700 20px ${MONO_STACK}`;
-    const bw = ctx.measureText(badge).width + 24;
-    roundRect(ctx, 44, 22, bw, 30, 8);
+    ctx.font = `700 19px ${MONO_STACK}`;
+    const bw = ctx.measureText(badge).width + 22;
+    roundRect(ctx, 44, 22, bw, 28, 8);
     ctx.fillStyle = accent;
-    ctx.globalAlpha = 0.22;
+    ctx.globalAlpha = 0.14;
     ctx.fill();
     ctx.globalAlpha = 1.0;
     ctx.fillStyle = accent;
-    ctx.fillText(badge, 56, 44);
-    titleY = 86;
+    ctx.fillText(badge, 55, 42);
+    titleY = 85;
   }
 
-  // 메인 타이틀
-  ctx.font = `800 ${badge ? 32 : 36}px ${FONT_STACK}`;
-  ctx.fillStyle = '#f8fafc';
+  // 메인 타이틀 (#191f28)
+  ctx.font = `800 ${badge ? 31 : 35}px ${FONT_STACK}`;
+  ctx.fillStyle = '#191f28';
   ctx.fillText(title, 44, titleY);
 
-  // 서브타이틀
+  // 서브타이틀 (#4e5968)
   if (subtitle) {
-    ctx.font = `600 22px ${MONO_STACK}`;
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillText(subtitle, 44, badge ? 120 : 106);
+    ctx.font = `600 21px ${MONO_STACK}`;
+    ctx.fillStyle = '#4e5968';
+    ctx.fillText(subtitle, 44, badge ? 117 : 104);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -89,18 +94,18 @@ export function createLabelTexture({
 /**
  * Raspberry Pi 4 PCB 상판 실크스크린 텍스처
  */
-export function createPiPcbTexture({ name, role, accent = '#22c55e', pinsText = 'GPIO 40-PIN' }) {
+export function createPiPcbTexture({ name, role, accent = '#03b26c', pinsText = 'GPIO 40-PIN' }) {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 340;
   const ctx = canvas.getContext('2d');
 
-  // 라즈베리파이 그린 솔더마스크
-  ctx.fillStyle = '#0c5c33';
+  // 선명한 라즈베리파이 그린 솔더마스크
+  ctx.fillStyle = '#0f6b3c';
   ctx.fillRect(0, 0, 512, 340);
 
-  // 미세 동박 트레이스 패턴
-  ctx.strokeStyle = 'rgba(34, 197, 94, 0.25)';
+  // 미세 동박 트레이스
+  ctx.strokeStyle = 'rgba(134, 239, 172, 0.25)';
   ctx.lineWidth = 2;
   for (let i = 0; i < 18; i++) {
     ctx.beginPath();
@@ -110,50 +115,47 @@ export function createPiPcbTexture({ name, role, accent = '#22c55e', pinsText = 
     ctx.stroke();
   }
 
-  // 외곽 테두리 실크
-  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
   ctx.lineWidth = 3;
   ctx.strokeRect(10, 10, 492, 320);
 
-  // 마운팅 홀 4개 (금도금 링)
-  const holes = [
+  // 금도금 마운팅 홀 4개
+  [
     [28, 28],
     [484, 28],
     [28, 312],
     [484, 312],
-  ];
-  holes.forEach(([hx, hy]) => {
+  ].forEach(([hx, hy]) => {
     ctx.beginPath();
     ctx.arc(hx, hy, 12, 0, Math.PI * 2);
-    ctx.fillStyle = '#d4af37';
+    ctx.fillStyle = '#eab308';
     ctx.fill();
     ctx.beginPath();
     ctx.arc(hx, hy, 7, 0, Math.PI * 2);
-    ctx.fillStyle = '#09111a';
+    ctx.fillStyle = '#e5e8eb';
     ctx.fill();
   });
 
   // 상단 GPIO 헤더 영역 마킹
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
   ctx.fillRect(68, 18, 300, 42);
   ctx.strokeStyle = accent;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.5;
   ctx.strokeRect(68, 18, 300, 42);
 
-  ctx.fillStyle = '#e2e8f0';
+  ctx.fillStyle = '#f8fafc';
   ctx.font = `700 16px ${MONO_STACK}`;
   ctx.fillText(pinsText, 78, 76);
 
-  // 보드 명칭 실크스크린
   ctx.fillStyle = '#ffffff';
   ctx.font = `800 34px ${FONT_STACK}`;
   ctx.fillText(name, 26, 245);
 
-  ctx.fillStyle = '#bbf7d0';
+  ctx.fillStyle = '#dcfce7';
   ctx.font = `600 20px ${FONT_STACK}`;
   ctx.fillText(role, 26, 278);
 
-  ctx.fillStyle = 'rgba(255,255,255,0.65)';
+  ctx.fillStyle = 'rgba(255,255,255,0.72)';
   ctx.font = `600 15px ${MONO_STACK}`;
   ctx.fillText('RASPBERRY PI 4 MODEL B · STILL SAFE', 26, 308);
 
@@ -173,12 +175,11 @@ export function createEsp32PcbTexture() {
   canvas.height = 260;
   const ctx = canvas.getContext('2d');
 
-  // 다크 매트 블랙 PCB
-  ctx.fillStyle = '#141923';
+  // 매트 차콜 PCB (실물 ESP32 DevKitC 질감)
+  ctx.fillStyle = '#242c38';
   ctx.fillRect(0, 0, 512, 260);
 
-  // 구리 트레이스
-  ctx.strokeStyle = 'rgba(245, 158, 11, 0.25)';
+  ctx.strokeStyle = 'rgba(254, 152, 0, 0.3)';
   ctx.lineWidth = 2;
   for (let i = 0; i < 16; i++) {
     ctx.beginPath();
@@ -187,8 +188,8 @@ export function createEsp32PcbTexture() {
     ctx.stroke();
   }
 
-  // PCB 미앤더 안테나 패턴 (좌측 끝)
-  ctx.strokeStyle = '#d97706';
+  // PCB 미앤더 안테나 패턴
+  ctx.strokeStyle = '#f59e0b';
   ctx.lineWidth = 4;
   ctx.beginPath();
   ctx.moveTo(22, 60);
@@ -202,13 +203,12 @@ export function createEsp32PcbTexture() {
   ctx.lineTo(22, 195);
   ctx.stroke();
 
-  // 핀 라벨 실크
   ctx.fillStyle = '#f8fafc';
   ctx.font = `700 13px ${MONO_STACK}`;
   ctx.fillText('3V3  EN  VP  VN  34  35  32(SWA)  33(SWB)  25(BK_H)  26(BK_F)  27  14  GND', 20, 26);
   ctx.fillText('GND  23(EN)  22(IN1)  TX  RX  21(IN2)  19  18(BZ)  5  17(LY)  16(LR)  4(LG)', 20, 246);
 
-  ctx.fillStyle = '#fbbf24';
+  ctx.fillStyle = '#ffc342';
   ctx.font = `800 22px ${MONO_STACK}`;
   ctx.fillText('ESP32 SAFETY INTERLOCK', 180, 138);
 
@@ -220,220 +220,223 @@ export function createEsp32PcbTexture() {
 }
 
 /**
- * 실시간 관제 모니터 화면 (web/ + display/index.html 미니 라이브 렌더링)
+ * 실시간 관제 모니터 화면 — still-safe/web/ 라이트 디자인 시스템 완벽 재현
  */
 export function drawControlMonitorCanvas(canvas, scenario) {
   const ctx = canvas.getContext('2d');
   const W = canvas.width;
   const H = canvas.height;
   const meta = LEVEL_META[scenario.level];
+  const isDanger = scenario.level === 3;
 
-  // 배경
-  ctx.fillStyle = '#0c1218';
+  // web/ --bg (#f2f4f6)
+  ctx.fillStyle = '#f2f4f6';
   ctx.fillRect(0, 0, W, H);
 
-  // 상단 헤더 바
-  ctx.fillStyle = '#131d26';
-  ctx.fillRect(0, 0, W, 56);
-  ctx.fillStyle = '#38bdf8';
+  // 상단 헤더 (Still Safe / 실시간 모니터링)
+  ctx.fillStyle = '#3182f6';
+  ctx.font = `700 15px ${FONT_STACK}`;
+  ctx.fillText('Still Safe', 24, 30);
+
+  ctx.fillStyle = '#191f28';
   ctx.font = `800 24px ${FONT_STACK}`;
-  ctx.fillText('STILL SAFE 관제 대시보드', 22, 37);
+  ctx.fillText('실시간 모니터링', 24, 58);
 
-  // 연결 배지
+  // 실시간 연결 배지 (화이트 필)
   const wsOk = scenario.mqttAlive.central;
-  roundRect(ctx, W - 215, 13, 195, 30, 15);
-  ctx.fillStyle = wsOk ? 'rgba(34,197,94,0.2)' : 'rgba(239,68,68,0.25)';
+  roundRect(ctx, W - 208, 22, 184, 34, 17);
+  ctx.fillStyle = '#ffffff';
   ctx.fill();
-  ctx.fillStyle = wsOk ? '#4ade80' : '#f87171';
-  ctx.font = `700 16px ${MONO_STACK}`;
-  ctx.fillText(wsOk ? '● WS :9001 실시간' : '● WS 연결 끊김', W - 198, 34);
+  ctx.fillStyle = wsOk ? '#3182f6' : '#f04452';
+  ctx.font = `700 15px ${MONO_STACK}`;
+  ctx.fillText(wsOk ? '● WS :9001 실시간' : '● WS 연결 끊김', W - 192, 44);
 
-  // 상태 배너 (level 0~3)
-  roundRect(ctx, 20, 72, W - 40, 118, 16);
-  ctx.fillStyle = meta.color;
+  // 상태 배너 (L0~L2는 화이트 카드 + 틴트 원형 아이콘, L3는 솔리드 #f04452)
+  roundRect(ctx, 22, 74, W - 44, 108, 20);
+  ctx.fillStyle = isDanger ? '#f04452' : '#ffffff';
   ctx.fill();
 
-  ctx.fillStyle = scenario.level === 1 ? '#1c1917' : '#ffffff';
-  ctx.font = `900 44px ${FONT_STACK}`;
-  ctx.fillText(`LEVEL ${scenario.level} · ${meta.name}`, 42, 126);
+  // 원형 상태 아이콘
+  ctx.beginPath();
+  ctx.arc(72, 128, 26, 0, Math.PI * 2);
+  ctx.fillStyle = isDanger ? 'rgba(255,255,255,0.22)' : meta.badgeBg;
+  ctx.fill();
+  ctx.fillStyle = isDanger ? '#ffffff' : meta.ink;
+  ctx.font = `900 24px ${FONT_STACK}`;
+  ctx.fillText(isDanger ? '!' : '✓', 63, 137);
 
-  ctx.font = `700 22px ${FONT_STACK}`;
-  ctx.fillText(scenario.reasonKo, 42, 164);
+  ctx.fillStyle = isDanger ? '#ffffff' : '#191f28';
+  ctx.font = `800 30px ${FONT_STACK}`;
+  ctx.fillText(`LEVEL ${scenario.level} · ${meta.title}`, 114, 120);
 
-  // 좌측: Pi A / Pi B MJPEG 미니 피드 2개
+  ctx.fillStyle = isDanger ? 'rgba(255,255,255,0.88)' : '#6b7684';
+  ctx.font = `600 18px ${FONT_STACK}`;
+  ctx.fillText(scenario.reasonKo, 114, 152);
+
+  // 좌측: 카메라 카드 (화이트 패널)
   const drawCamTile = (x, y, w, h, title, port, statusOk, highlightColor, infoText, isFall) => {
-    roundRect(ctx, x, y, w, h, 12);
-    ctx.fillStyle = '#111a22';
+    roundRect(ctx, x, y, w, h, 16);
+    ctx.fillStyle = '#ffffff';
     ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = statusOk ? highlightColor : '#ef4444';
-    ctx.stroke();
 
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = `700 15px ${MONO_STACK}`;
-    ctx.fillText(`${title} (:${port}/stream.mjpg)`, x + 12, y + 24);
+    ctx.fillStyle = '#4e5968';
+    ctx.font = `700 14px ${MONO_STACK}`;
+    ctx.fillText(`${title} (:${port}/stream.mjpg)`, x + 14, y + 25);
 
-    // 모의 영상 프레임 영역
-    ctx.fillStyle = '#070b10';
-    ctx.fillRect(x + 12, y + 34, w - 24, h - 72);
+    // 카메라 프레임 영역
+    roundRect(ctx, x + 12, y + 34, w - 24, h - 70, 10);
+    ctx.fillStyle = '#191f28';
+    ctx.fill();
 
     if (!statusOk) {
-      ctx.fillStyle = '#ef4444';
-      ctx.font = `700 18px ${FONT_STACK}`;
+      ctx.fillStyle = '#f04452';
+      ctx.font = `700 17px ${FONT_STACK}`;
       ctx.fillText('연결 끊김 · 재시도 중', x + 36, y + 92);
     } else if (!isFall) {
-      // 손 구역 박스 시각화
-      ctx.strokeStyle = '#ef4444';
+      ctx.strokeStyle = '#f04452';
       ctx.lineWidth = 2;
-      ctx.strokeRect(x + 64, y + 52, 86, 56);
-      ctx.strokeStyle = '#f59e0b';
-      ctx.strokeRect(x + 42, y + 42, 130, 76);
-      // 손 포인트
+      ctx.strokeRect(x + 64, y + 50, 86, 54);
+      ctx.strokeStyle = '#fe9800';
+      ctx.strokeRect(x + 42, y + 42, 130, 72);
       const handX = scenario.handMsg.zone === 'middle' ? x + 52 : x + 190;
       ctx.beginPath();
-      ctx.arc(handX, y + 78, 10, 0, Math.PI * 2);
-      ctx.fillStyle = scenario.handMsg.signal.middle ? '#f97316' : '#22c55e';
+      ctx.arc(handX, y + 76, 10, 0, Math.PI * 2);
+      ctx.fillStyle = scenario.handMsg.signal.middle ? '#fe9800' : '#03b26c';
       ctx.fill();
     } else {
-      // 사람 스켈레톤 미니 뷰
       const people = scenario.fallMsg.people;
       const fallen = scenario.fallMsg.signal.fall;
       for (let i = 0; i < people; i++) {
         const px = x + 68 + i * 90;
         const py = y + 66;
-        ctx.strokeStyle = fallen && i === 0 ? '#ef4444' : '#22c55e';
+        ctx.strokeStyle = fallen && i === 0 ? '#f04452' : '#03b26c';
         ctx.lineWidth = 3;
         ctx.beginPath();
         if (fallen && i === 0) {
-          ctx.moveTo(px - 22, py + 32);
-          ctx.lineTo(px + 26, py + 34);
-          ctx.arc(px - 28, py + 31, 6, 0, Math.PI * 2);
+          ctx.moveTo(px - 22, py + 30);
+          ctx.lineTo(px + 26, py + 32);
+          ctx.arc(px - 28, py + 29, 6, 0, Math.PI * 2);
         } else {
           ctx.arc(px, py - 10, 6, 0, Math.PI * 2);
           ctx.moveTo(px, py - 4);
-          ctx.lineTo(px, py + 22);
+          ctx.lineTo(px, py + 20);
           ctx.moveTo(px - 12, py + 6);
           ctx.lineTo(px + 12, py + 6);
-          ctx.moveTo(px, py + 22);
-          ctx.lineTo(px - 9, py + 40);
-          ctx.moveTo(px, py + 22);
-          ctx.lineTo(px + 9, py + 40);
+          ctx.moveTo(px, py + 20);
+          ctx.lineTo(px - 9, py + 38);
+          ctx.moveTo(px, py + 20);
+          ctx.lineTo(px + 9, py + 38);
         }
         ctx.stroke();
       }
     }
 
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = `700 16px ${FONT_STACK}`;
-    ctx.fillText(infoText, x + 12, y + h - 12);
+    ctx.fillStyle = highlightColor;
+    ctx.font = `700 15px ${FONT_STACK}`;
+    ctx.fillText(infoText, x + 14, y + h - 12);
   };
 
   drawCamTile(
-    20,
-    206,
-    275,
-    170,
+    22,
+    198,
+    274,
+    174,
     'Pi A · 손 감지',
     '8000',
     scenario.mqttAlive.hand,
-    scenario.handMsg.signal.middle ? '#f97316' : '#22c55e',
-    `구역: ${scenario.handMsg.zone} · signal=${scenario.handMsg.signal.middle ? 'WARN' : 'OK'}`,
+    scenario.handMsg.signal.middle ? '#fe9800' : '#03b26c',
+    `구역: ${scenario.handMsg.zone} · ${scenario.handMsg.signal.middle ? '경고 구역' : '정상'}`,
     false
   );
 
   drawCamTile(
-    20,
-    388,
-    275,
-    170,
+    22,
+    384,
+    274,
+    174,
     'Pi B · 쓰러짐',
     '8001',
     scenario.mqttAlive.fall,
-    scenario.fallMsg.signal.fall ? '#ef4444' : '#22c55e',
+    scenario.fallMsg.signal.fall ? '#f04452' : '#03b26c',
     `인원: ${scenario.fallMsg.people}명 · 누움: ${scenario.fallMsg.lying_sec.toFixed(1)}s`,
     true
   );
 
-  // 우측 KPI 카드 4개
+  // 우측 KPI 카드 (화이트 카드)
   const drawKpi = (x, y, w, h, label, value, sub, accent) => {
-    roundRect(ctx, x, y, w, h, 12);
-    ctx.fillStyle = '#131d28';
+    roundRect(ctx, x, y, w, h, 16);
+    ctx.fillStyle = '#ffffff';
     ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = accent;
-    ctx.stroke();
 
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = '#4e5968';
     ctx.font = `700 15px ${FONT_STACK}`;
-    ctx.fillText(label, x + 14, y + 26);
+    ctx.fillText(label, x + 16, y + 28);
 
     ctx.fillStyle = accent;
-    ctx.font = `800 30px ${FONT_STACK}`;
-    ctx.fillText(value, x + 14, y + 66);
+    ctx.font = `800 28px ${FONT_STACK}`;
+    ctx.fillText(value, x + 16, y + 66);
 
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = `600 15px ${FONT_STACK}`;
-    ctx.fillText(sub, x + 14, y + 96);
+    ctx.fillStyle = '#8b95a1';
+    ctx.font = `600 14px ${FONT_STACK}`;
+    ctx.fillText(sub, x + 16, y + 95);
   };
 
   drawKpi(
-    312,
-    206,
-    220,
-    112,
-    '기계 · 모터 상태',
+    310,
+    198,
+    224,
+    114,
+    '기계 · 모터',
     scenario.motor ? '돌아가는 중' : '비상 멈춤',
     scenario.latched ? '정지 잠김 (LATCH:1)' : '잠금 풀림 (LATCH:0)',
-    scenario.motor ? '#38bdf8' : '#ef4444'
+    scenario.motor ? '#3182f6' : '#f04452'
   );
 
   drawKpi(
-    546,
-    206,
-    234,
-    112,
-    '작업 인원 (2인 1조)',
+    548,
+    198,
+    230,
+    114,
+    '작업 인원',
     `${scenario.fallMsg.people} 명`,
-    scenario.fallMsg.people >= 2 ? '2인 1조 준수 중' : '2명 미만 주의!',
-    scenario.fallMsg.people >= 2 ? '#22c55e' : '#eab308'
+    scenario.fallMsg.people >= 2 ? '2인 1조 지키는 중' : '2명 이상 있어야 해요',
+    scenario.fallMsg.people >= 2 ? '#03b26c' : '#fe9800'
   );
 
-  // 장치 연결 목록
-  roundRect(ctx, 312, 332, 468, 226, 12);
-  ctx.fillStyle = '#131d28';
+  // 장치 상태 카드 (화이트 패널)
+  roundRect(ctx, 310, 326, 468, 232, 16);
+  ctx.fillStyle = '#ffffff';
   ctx.fill();
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 2;
-  ctx.stroke();
 
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = `700 16px ${FONT_STACK}`;
-  ctx.fillText('장치 연결 & 하드웨어 백업 상태 (central/state)', 328, 360);
+  ctx.fillStyle = '#191f28';
+  ctx.font = `700 17px ${FONT_STACK}`;
+  ctx.fillText('장치 상태', 330, 358);
 
   const devRows = [
-    ['Pi A · 손 끼임 AI (GPIO27)', scenario.mqttAlive.hand, scenario.gpio.handDangerHigh ? 'GPIO HIGH' : 'GPIO LOW!'],
-    ['Pi B · 쓰러짐 AI (GPIO17)', scenario.mqttAlive.fall, scenario.gpio.fallDangerHigh ? 'GPIO HIGH' : 'GPIO LOW!'],
-    ['ESP32 · 안전 인터록 MCU', scenario.mqttAlive.esp32, scenario.watchdogAlive ? 'PING OK' : 'WDG 0.5s TRIP'],
+    ['Pi A · 손 감지 (GPIO27)', scenario.mqttAlive.hand, scenario.gpio.handDangerHigh ? 'GPIO HIGH' : 'GPIO LOW!'],
+    ['Pi B · 쓰러짐 감지 (GPIO17)', scenario.mqttAlive.fall, scenario.gpio.fallDangerHigh ? 'GPIO HIGH' : 'GPIO LOW!'],
+    ['ESP32 · 기계 제어', scenario.mqttAlive.esp32, scenario.watchdogAlive ? 'PING OK' : 'WDG 0.5s'],
     ['Pi C · 중앙 Mosquitto', true, `LEVEL:${scenario.level} (${scenario.reason})`],
   ];
 
   devRows.forEach(([name, ok, tag], idx) => {
-    const ry = 398 + idx * 39;
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = `600 17px ${FONT_STACK}`;
+    const ry = 398 + idx * 41;
+    ctx.fillStyle = '#191f28';
+    ctx.font = `600 16px ${FONT_STACK}`;
     ctx.fillText(name, 330, ry);
 
-    ctx.fillStyle = ok ? '#4ade80' : '#f87171';
-    ctx.font = `700 15px ${MONO_STACK}`;
+    ctx.fillStyle = ok ? '#03b26c' : '#f04452';
+    ctx.font = `700 15px ${FONT_STACK}`;
     ctx.fillText(ok ? '정상' : '끊김', 575, ry);
 
-    ctx.fillStyle = tag.includes('LOW') || tag.includes('WDG') ? '#f87171' : '#94a3b8';
-    ctx.fillText(tag, 632, ry);
+    ctx.fillStyle = tag.includes('LOW') || tag.includes('WDG') ? '#f04452' : '#8b95a1';
+    ctx.font = `600 14px ${MONO_STACK}`;
+    ctx.fillText(tag, 628, ry);
   });
 }
 
 /**
- * View 2 AI 파이프라인 스테이지 상단 카드 텍스처
+ * View 2 AI 파이프라인 스테이지 상단 카드 텍스처 (화이트 카드 테마)
  */
 export function createPipelineCardTexture(stage) {
   const canvas = document.createElement('canvas');
@@ -441,39 +444,46 @@ export function createPipelineCardTexture(stage) {
   canvas.height = 180;
   const ctx = canvas.getContext('2d');
 
-  roundRect(ctx, 8, 8, 464, 164, 18);
-  ctx.fillStyle = 'rgba(11, 18, 30, 0.94)';
+  ctx.save();
+  ctx.shadowColor = 'rgba(25, 31, 40, 0.14)';
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 4;
+  roundRect(ctx, 10, 10, 460, 160, 20);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.97)';
   ctx.fill();
-  ctx.lineWidth = 4;
+  ctx.restore();
+
+  roundRect(ctx, 10, 10, 460, 160, 20);
+  ctx.lineWidth = 3.5;
   ctx.strokeStyle = stage.color;
   ctx.stroke();
 
   // Step 번호 배지
-  roundRect(ctx, 22, 22, 64, 34, 8);
+  roundRect(ctx, 24, 24, 62, 32, 9);
   ctx.fillStyle = stage.color;
   ctx.fill();
-  ctx.fillStyle = '#090d14';
-  ctx.font = `900 22px ${MONO_STACK}`;
-  ctx.fillText(stage.step, 38, 46);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `800 20px ${MONO_STACK}`;
+  ctx.fillText(stage.step, 40, 46);
 
   // Latency 배지
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = `700 20px ${MONO_STACK}`;
-  ctx.fillText(stage.latencyMs, 102, 46);
+  ctx.fillStyle = '#6b7684';
+  ctx.font = `700 19px ${MONO_STACK}`;
+  ctx.fillText(stage.latencyMs, 100, 46);
 
-  // 타이틀
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `800 30px ${FONT_STACK}`;
-  ctx.fillText(stage.name, 22, 94);
+  // 타이틀 (#191f28)
+  ctx.fillStyle = '#191f28';
+  ctx.font = `800 29px ${FONT_STACK}`;
+  ctx.fillText(stage.name, 24, 94);
 
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = `600 21px ${FONT_STACK}`;
-  ctx.fillText(stage.koName, 22, 126);
+  ctx.fillStyle = '#6b7684';
+  ctx.font = `600 20px ${FONT_STACK}`;
+  ctx.fillText(stage.koName, 24, 125);
 
   // 텐서 출력
   ctx.fillStyle = stage.color;
-  ctx.font = `700 18px ${MONO_STACK}`;
-  ctx.fillText(`OUT: ${stage.tensorOut}`, 22, 156);
+  ctx.font = `700 17px ${MONO_STACK}`;
+  ctx.fillText(`OUT: ${stage.tensorOut}`, 24, 154);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.anisotropy = 4;

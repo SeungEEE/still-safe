@@ -30,10 +30,10 @@ export function TopBar({
   return (
     <header className="top-bar">
       <div className="brand-group">
-        <div className="brand-dot" style={{ background: meta.color, boxShadow: `0 0 12px ${meta.color}` }} />
+        <div className="brand-dot" style={{ background: meta.color }} />
         <div>
-          <div className="brand-title">STILL SAFE · 3D DIGITAL TWIN</div>
-          <div className="brand-sub">Pi A · Pi B · Pi C · ESP32 이중 안전 하드웨어 & AI 파이프라인</div>
+          <div className="brand-eyebrow">Still Safe</div>
+          <div className="brand-title">3D 시스템 디지털 트윈</div>
         </div>
       </div>
 
@@ -69,7 +69,7 @@ export function TopBar({
 
         <div
           className="live-level-pill"
-          style={{ background: meta.badgeBg, borderColor: meta.border, color: meta.color }}
+          style={{ background: meta.badgeBg, borderColor: meta.border, color: meta.ink }}
         >
           <span>LV.{scenario.level}</span>
           <strong>{meta.name}</strong>

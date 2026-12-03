@@ -28,28 +28,28 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
 
   return (
     <group>
-      {/* 산업용 워크벤치 바닥 플레이트 & 구역 마킹 */}
+      {/* 라이트 스튜디오 워크벤치 바닥 플레이트 & 은은한 그리드 */}
       <mesh position={[0, -0.04, 0.3]} receiveShadow>
         <boxGeometry args={[21, 0.08, 13.8]} />
-        <meshStandardMaterial color="#090f19" roughness={0.85} metalness={0.2} />
+        <meshStandardMaterial color="#ffffff" roughness={0.78} metalness={0.05} />
       </mesh>
-      <gridHelper args={[21, 28, '#1e293b', '#111a28']} position={[0, 0.005, 0.3]} />
+      <gridHelper args={[21, 28, '#d1d6db', '#e5e8eb']} position={[0, 0.005, 0.3]} />
 
       {/* 3개 기능 구역 바닥 언더레이 (Edge AI / Central / Fail-Safe Actuators) */}
       <mesh position={[-6.4, 0.012, -0.3]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[4.6, 10.2]} />
-        <meshBasicMaterial color="#0ea5e9" transparent opacity={0.055} />
+        <meshBasicMaterial color="#e8f3ff" transparent opacity={0.75} />
       </mesh>
       <mesh position={[1.5, 0.012, -3.5]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[10.5, 4.6]} />
-        <meshBasicMaterial color="#a855f7" transparent opacity={0.055} />
+        <meshBasicMaterial color="#f3ebff" transparent opacity={0.65} />
       </mesh>
       <mesh position={[5.1, 0.012, 3.6]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[8.4, 5.4]} />
         <meshBasicMaterial
-          color={scenario.latched ? '#ef4444' : '#f59e0b'}
+          color={scenario.latched ? '#ffeeee' : '#fff8e6'}
           transparent
-          opacity={scenario.latched ? 0.11 : 0.06}
+          opacity={0.85}
         />
       </mesh>
 
@@ -60,16 +60,16 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
         role="hand/ · GPIO27(위험)/17(경고) · :8000"
         badge={scenario.mqttAlive.hand ? `ZONE: ${scenario.handMsg.zone.toUpperCase()}` : 'MQTT TIMEOUT'}
         pinsText="GPIO27→ESP25(BK) · GPIO17→PiC(WARN)"
-        accent="#38bdf8"
+        accent="#3182f6"
         hasCamera
         statusOk={scenario.mqttAlive.hand}
         alertColor={
           !scenario.gpio.handDangerHigh
-            ? '#ef4444'
+            ? '#f04452'
             : !scenario.gpio.handWarnHigh
-              ? '#f97316'
+              ? '#fe9800'
               : !scenario.mqttAlive.hand
-                ? '#ef4444'
+                ? '#f04452'
                 : null
         }
         selected={isSel('node', 'pi_a')}
@@ -89,16 +89,16 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
               : '10 FPS ONNX'
         }
         pinsText="GPIO17→PiC22 & ESP26 · MJPEG 8000/8001"
-        accent="#2dd4bf"
+        accent="#03b26c"
         hasCamera
         statusOk={scenario.mqttAlive.fall}
         alertColor={
           !scenario.gpio.fallDangerHigh
-            ? '#ef4444'
+            ? '#f04452'
             : scenario.fallMsg.people < 2
-              ? '#eab308'
+              ? '#fe9800'
               : !scenario.mqttAlive.fall
-                ? '#ef4444'
+                ? '#f04452'
                 : null
         }
         selected={isSel('node', 'pi_b')}
@@ -112,7 +112,7 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
         role={`Mosquitto 1883/9001 · LEVEL:${scenario.level}`}
         badge={scenario.gpioMismatch ? 'GPIO MISMATCH!' : `RULES: ${scenario.reason.toUpperCase()}`}
         pinsText="IN: GPIO17/27/22 · USB /dev/ttyUSB0"
-        accent="#a855f7"
+        accent="#7c3aed"
         isBroker
         statusOk={scenario.mqttAlive.central && !scenario.gpioMismatch}
         alertColor={scenario.level >= 2 ? LEVEL_META[scenario.level].color : null}

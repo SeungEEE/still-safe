@@ -55,9 +55,9 @@ function SelectionPad({ width, depth, color, selected, hovered }) {
     <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
       <ringGeometry args={[Math.max(width, depth) * 0.56, Math.max(width, depth) * 0.62, 40]} />
       <meshBasicMaterial
-        color={selected ? '#ffffff' : color}
+        color={selected ? '#3182f6' : color}
         transparent
-        opacity={selected ? 0.85 : 0.45}
+        opacity={selected ? 0.85 : 0.5}
         side={THREE.DoubleSide}
       />
     </mesh>
@@ -111,7 +111,7 @@ export function RaspberryPiBoard({
     return arr;
   }, []);
 
-  const borderGlow = alertColor || (selected ? '#ffffff' : hovered ? accent : null);
+  const borderGlow = alertColor || (selected ? '#3182f6' : hovered ? accent : null);
 
   return (
     <group
@@ -134,7 +134,7 @@ export function RaspberryPiBoard({
       {/* 알루미늄 스탠드오프 마운트 베이스 */}
       <mesh position={[0, 0.08, 0]} castShadow receiveShadow>
         <boxGeometry args={[2.9, 0.12, 2.0]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.6} metalness={0.5} />
+        <meshStandardMaterial color="#d5dce4" roughness={0.45} metalness={0.3} />
       </mesh>
 
       {/* PCB 기판 */}
@@ -318,7 +318,7 @@ export function Esp32Board({ position, scenario, selected = false, onSelect }) {
       {/* 마운트 베이스 */}
       <mesh position={[0, 0.08, 0]} castShadow receiveShadow>
         <boxGeometry args={[2.5, 0.12, 1.45]} />
-        <meshStandardMaterial color="#111827" roughness={0.6} metalness={0.5} />
+        <meshStandardMaterial color="#d5dce4" roughness={0.45} metalness={0.3} />
       </mesh>
 
       {/* ESP32 다크 PCB */}
@@ -445,7 +445,7 @@ export function L293dAndMotors({ position, motorRunning, latched, selected = fal
       {/* 브레드보드 / 드라이버 베이스 */}
       <mesh position={[0, 0.08, 0]} castShadow receiveShadow>
         <boxGeometry args={[3.1, 0.14, 2.2]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.55} metalness={0.35} />
+        <meshStandardMaterial color="#e2e8f0" roughness={0.45} metalness={0.18} />
       </mesh>
 
       {/* L293D DIP-16 IC 칩 */}
@@ -605,14 +605,14 @@ export function SafetyIoBoard({ position, scenario, selected = false, onSelect }
       {/* 패널 하우징 */}
       <mesh position={[0, 0.1, 0]} castShadow receiveShadow>
         <boxGeometry args={[3.6, 0.2, 1.3]} />
-        <meshStandardMaterial color="#111827" roughness={0.5} metalness={0.45} />
+        <meshStandardMaterial color="#dce3ec" roughness={0.45} metalness={0.22} />
       </mesh>
 
       {/* LED ×3 (초록 GPIO4 / 노랑 GPIO17 / 빨강 GPIO16) */}
       {[
-        { x: -1.3, color: '#22c55e', ref: ledGRef },
-        { x: -0.82, color: '#eab308', ref: ledYRef },
-        { x: -0.34, color: '#ef4444', ref: ledRRef },
+        { x: -1.3, color: '#03b26c', ref: ledGRef },
+        { x: -0.82, color: '#fe9800', ref: ledYRef },
+        { x: -0.34, color: '#f04452', ref: ledRRef },
       ].map((led, i) => (
         <group key={i} position={[led.x, 0.28, 0]}>
           <mesh position={[0, -0.06, 0]}>
@@ -726,22 +726,22 @@ export function ControlMonitor({ position, scenario, selected = false, onSelect 
       {/* 스탠드 받침대 */}
       <mesh position={[0, 0.06, 0]} castShadow>
         <boxGeometry args={[1.6, 0.1, 1.1]} />
-        <meshStandardMaterial color="#1e293b" metalness={0.7} roughness={0.3} />
+        <meshStandardMaterial color="#cbd5e1" metalness={0.5} roughness={0.35} />
       </mesh>
       <mesh position={[0, 0.55, -0.15]}>
         <boxGeometry args={[0.22, 0.95, 0.16]} />
-        <meshStandardMaterial color="#334155" metalness={0.7} roughness={0.3} />
+        <meshStandardMaterial color="#94a3b8" metalness={0.55} roughness={0.35} />
       </mesh>
 
       {/* 모니터 베젤 */}
       <mesh position={[0, 1.65, 0]} castShadow>
         <boxGeometry args={[3.5, 2.55, 0.18]} />
         <meshStandardMaterial
-          color="#0f172a"
+          color="#242c38"
           roughness={0.35}
-          metalness={0.5}
+          metalness={0.35}
           emissive={selected || hovered ? accent : '#000000'}
-          emissiveIntensity={selected ? 0.25 : hovered ? 0.12 : 0}
+          emissiveIntensity={selected ? 0.22 : hovered ? 0.12 : 0}
         />
       </mesh>
 
@@ -864,7 +864,7 @@ export function CommonGndRail({ selected = false, onSelect }) {
       {/* 절연 받침 */}
       <mesh position={[0, 0, 0]}>
         <boxGeometry args={[13.2, 0.1, 0.34]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.7} />
+        <meshStandardMaterial color="#cbd5e1" roughness={0.55} />
       </mesh>
       {/* 구리 버스바 */}
       <mesh position={[0, 0.08, 0]}>
@@ -950,7 +950,7 @@ export function CommWire({
   });
 
   const color = dynamicState.color;
-  const emissiveIntensity = selected ? 1.8 : hovered ? 1.2 : dynamicState.danger ? 1.1 : 0.45;
+  const emissiveIntensity = selected ? 0.75 : hovered ? 0.55 : dynamicState.danger ? 0.55 : 0.18;
 
   return (
     <group>
@@ -972,13 +972,13 @@ export function CommWire({
         }}
       >
         <meshStandardMaterial
-          color={selected ? '#ffffff' : color}
-          emissive={color}
+          color={selected ? '#191f28' : color}
+          emissive={selected ? '#3182f6' : color}
           emissiveIntensity={emissiveIntensity}
-          roughness={0.3}
-          metalness={0.2}
+          roughness={0.28}
+          metalness={0.18}
           transparent={dynamicState.fault}
-          opacity={dynamicState.fault ? 0.55 : 0.96}
+          opacity={dynamicState.fault ? 0.65 : 0.98}
         />
       </mesh>
 
@@ -1001,18 +1001,18 @@ export function CommWire({
           }}
         >
           <meshStandardMaterial
-            color={selected ? '#ffffff' : color}
-            emissive={color}
+            color={selected ? '#191f28' : color}
+            emissive={selected ? '#3182f6' : color}
             emissiveIntensity={emissiveIntensity}
-            roughness={0.3}
-            metalness={0.2}
+            roughness={0.28}
+            metalness={0.18}
             transparent={dynamicState.fault}
-            opacity={dynamicState.fault ? 0.55 : 0.92}
+            opacity={dynamicState.fault ? 0.65 : 0.94}
           />
         </mesh>
       )}
 
-      {/* 실시간 패킷 구체 */}
+      {/* 실시간 패킷 구체 (밝은 스튜디오 배경 위 고대비 다크/위험 구체) */}
       {Array.from({ length: packetCount }).map((_, i) => (
         <mesh
           key={i}
@@ -1021,8 +1021,8 @@ export function CommWire({
           }}
           visible={false}
         >
-          <sphereGeometry args={[radius * 2.2, 10, 10]} />
-          <meshBasicMaterial color={dynamicState.danger ? '#fef08a' : '#ffffff'} />
+          <sphereGeometry args={[radius * 2.35, 12, 12]} />
+          <meshBasicMaterial color={dynamicState.danger ? '#f04452' : '#191f28'} />
         </mesh>
       ))}
     </group>
