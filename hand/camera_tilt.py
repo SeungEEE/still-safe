@@ -25,8 +25,8 @@ CENTER_ANG = {"pan": 99.0, "tilt": 125.0}           # c 키 / 시작 기준 중�
 PAN_INVERT = True                                   # 좌우 키 방향 반전 여부
 TILT_INVERT = True                               # 위아래 키 방향 반전 여부
 TICK = 0.03                                         # 0.03초마다 각도 갱신
-SLOW_DPS = 40                                       # 기본 최고 속도 (도/초)
-PAN_MIN_STEP = 0.35                                 # pan 미세 각도 갱신 임계값
+SLOW_DPS = 30                                      # 기본 최고 속도 (도/초)
+PAN_MIN_STEP = 0.15                                 # pan 미세 각도 갱신 임계값
 HOLD_TIME = 1.5
 HOLD_ON = True
 # -----------------------------------
@@ -131,7 +131,7 @@ class Mount:
 
             min_a, max_a = LIMITS[name]
             # 처음엔 천천히 → 0.5초 동안 최고 속도까지 가속
-            ramp = min(1.0, 0.25 + (now - self.since[name]) / 0.5)
+            ramp = min(1.0, 0.1 + (now - self.since[name]) / 1.0)
             step = self.dir[name] * self.speed * ramp * TICK
             new = max(min_a, min(max_a, self.angle[name] + step))
             min_step = PAN_MIN_STEP if name == "pan" else 0.0
