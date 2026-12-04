@@ -104,12 +104,21 @@ def find_line(mask, width, height):
 
     if x2 - x1 < 30:
         return None
-    return tuple(v * (width / mask.shape[1] if i % 2 == 0 else height / mask.shape[0])
-                 for i, v in enumerate(best))
+
+    scale_x = width / mask.shape[1]
+    scale_y = height / mask.shape[0]
+
+    return (
+        x1 * scale_x,
+        (slope * x1 + intercept) * scale_y,
+        x2 * scale_x,
+        (slope * x2 + intercept) * scale_y,
+    )
 
 
 def detect_tapes(frame):
     height, width = frame.shape[:2]
+    warning_gap = 25 * width / 320
     small = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     red = cv2.inRange(hsv, (0, 100, 70), (10, 255, 255))
@@ -276,7 +285,12 @@ class TapeZoneTracker:
         if self.locked:
             self.mode = "LOCKED"
             return self
-        if now - self.last_detect < self.interval - 1e-9:
+        # 이동 중에는 현재 프레임에서 구역을 다시 만든다.
+        # 정지 후 구역 확정 과정은 기존 5Hz를 유지한다.
+        if (
+            motion.state != "moving"
+            and now - self.last_detect < self.interval - 1e-9
+        ):
             return self
 
         self.last_detect = now
@@ -327,6 +341,7 @@ class TapeZoneTracker:
 
 def draw_zones(frame, tracker):
     vis = frame.copy()
+    height, width = vis.shape[:2]
     if tracker.available:
         for mask, color in (
             (tracker.danger, (0, 0, 255)),

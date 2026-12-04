@@ -150,38 +150,66 @@ class Mount:
                 self.attached[name] = True
                 self.last_move[name] = now
 
-    def center(self):
+    def center(self, report_motion=True):
+        """가운데로 복귀하면서 모터 상태와 현재 각도를 계속 기록한다."""
+        last_report = float("-inf")
 
+        def report():
+            nonlocal last_report
+            now = time.monotonic()
+            if report_motion and now - last_report >= 0.1:
+                publish_motion("moving", self)
+                last_report = now
+
+        # 복귀 전에 기존 방향 명령을 해제한다.
         for name in ("pan", "tilt"):
+            self.dir[name] = 0
             self.servo[name].angle = self.angle[name]
             self.attached[name] = True
 
+        report()
         step = self.speed * TICK
 
         while True:
             done = True
-            for name in ("pan","tilt"):
+
+            for name in ("pan", "tilt"):
                 min_a, max_a = LIMITS[name]
                 target = max(min_a, min(max_a, CENTER_ANG[name]))
                 diff = target - self.angle[name]
-                if abs(diff) <0.01:
+
+                if abs(diff) < 0.01:
                     continue
-                done = False    
+
+                done = False
                 self.angle[name] += max(-step, min(step, diff))
                 self.servo[name].angle = self.angle[name]
+                self.last_move[name] = time.time()
+
+            report()
+
             if done:
                 break
+
             time.sleep(TICK)
 
-        
-        for name in ("pan","tilt"):
+        for name in ("pan", "tilt"):
             min_a, max_a = LIMITS[name]
             self.angle[name] = max(min_a, min(max_a, CENTER_ANG[name]))
             self.servo[name].angle = self.angle[name]
-        time.sleep(0.8)
+            self.last_move[name] = time.time()
+
+        # 도착 후 안정화 중에도 상태 기록을 유지한다.
+        settle_until = time.monotonic() + 0.8
+        while True:
+            remaining = settle_until - time.monotonic()
+            if remaining <= 0:
+                break
+            report()
+            time.sleep(min(TICK, remaining))
 
         if not HOLD_ON:
-            for name in ("pan","tilt"):
+            for name in ("pan", "tilt"):
                 self.servo[name].detach()
                 self.attached[name] = False
 
@@ -370,7 +398,7 @@ def main():
         if old is not None:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
         print("\n 중심으로 복귀")
-        m.center()
+        m.center(report_motion=False)
         for s in m.servo.values():
             s.detach()
 
