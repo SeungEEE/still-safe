@@ -6,11 +6,7 @@ import copy
 import cv2
 import numpy as np
 
-from common.mjpeg import (
-    start_mjpeg_server,
-    SIZE as MJPEG_SIZE,
-    QUALITY as MJPEG_QUALITY,
-)
+from common.mjpeg import start_mjpeg_server
 from hand.tape_zones import TapeZoneTracker, read_motion, draw_zones
 
 SIZE = 320
@@ -24,11 +20,9 @@ class CameraWorker:
         self.condition = threading.Condition()
         self.stop_event = threading.Event()
         self.latest_frame = None
-        self.latest_info = None
         self.view_frame = None
         self.packet = None
         self.version = 0
-        self.frame_id = 0
         self.consumed = 0
         self.error = None
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -44,8 +38,6 @@ class CameraWorker:
 
             while not self.stop_event.is_set():
                 request = self.camera.capture_request()
-                received_at = time.monotonic()
-                received_wall = time.time()
                 try:
                     # 추론 출력이 없어도 영상은 계속 갱신한다.
                     frame = request.make_array("main").copy()
@@ -58,25 +50,11 @@ class CameraWorker:
                     request.release()
 
                 with self.condition:
-                    self.frame_id += 1
                     self.latest_frame = frame
-                    self.latest_info = (
-                        self.frame_id,
-                        received_at,
-                        received_wall,
-                    )
-
                     if outputs is not None:
-                        # 영상과 추론 결과에 같은 프레임 정보를 연결한다.
-                        self.packet = (
-                            outputs,
-                            frame,
-                            received_at,
-                            self.frame_id,
-                            received_wall,
-                        )
+                        # 밀린 결과를 쌓지 않고 최신 결과만 보관한다.
+                        self.packet = (outputs, frame, time.monotonic())
                         self.version += 1
-
                     self.condition.notify_all()
 
                 # 정상 수신한 프레임마다 집계한다.
@@ -103,7 +81,7 @@ class CameraWorker:
     def get_frame(self):
         with self.condition:
             return self.latest_frame
-        
+
     def get_view(self):
         with self.condition:
             return (
@@ -255,16 +233,8 @@ class PreviewWorker:
         self.stop_event = threading.Event()
         self.pending = None
         self.timings = []
-        self.wait_timings = []
         self.error = None
         self.thread = threading.Thread(target=self.run, daemon=True)
-    
-    def take_wait_timings(self):
-        """저장된 관제 대기 시간을 가져오고 비운다."""
-        with self.condition:
-            values = self.wait_timings
-            self.wait_timings = []
-            return values
 
     def start(self):
         self.thread.start()
@@ -274,10 +244,7 @@ class PreviewWorker:
         # tracker attributes so the renderer never reads changing state.
         snapshot = copy.copy(tracker)
         with self.condition:
-            self.pending = (
-                (frame, mask, boxes, keep, snapshot, result),
-                time.monotonic(),
-            )
+            self.pending = (frame, mask, boxes, keep, snapshot, result)
             self.condition.notify()
 
     def run(self):
@@ -286,35 +253,20 @@ class PreviewWorker:
             while not self.stop_event.is_set():
                 with self.condition:
                     self.condition.wait_for(
-                        lambda: self.pending is not None
-                        or self.stop_event.is_set()
-                    )
-
-                if self.stop_event.wait(
-                    max(0.0, next_draw - time.monotonic())
-                ):
+                        lambda: self.pending is not None or self.stop_event.is_set())
+                if self.stop_event.wait(max(0.0, next_draw - time.monotonic())):
                     break
-
                 with self.condition:
                     if self.stop_event.is_set():
                         break
-                    packet, submitted_at = self.pending
-                    self.pending = None
-
-                draw_started = time.monotonic()
-                wait_ms = (draw_started - submitted_at) * 1000
+                    packet, self.pending = self.pending, None
                 started = time.perf_counter()
                 self.camera_worker.set_view(draw_preview(*packet))
                 duration = (time.perf_counter() - started) * 1000
-
                 with self.condition:
                     self.timings.append(duration)
                     self.timings = self.timings[-300:]
-                    self.wait_timings.append(wait_ms)
-                    self.wait_timings = self.wait_timings[-300:]
-
-                next_draw = draw_started + self.interval
-
+                next_draw = time.monotonic() + self.interval
         except Exception as error:
             self.error = error
 
@@ -331,49 +283,6 @@ class PreviewWorker:
             self.condition.notify_all()
         self.thread.join(timeout=2)
 
-def make_jpeg_source(get_frame, label):
-    """시청자가 있을 때 JPEG를 만들고 압축 시간을 기록한다."""
-    samples = []
-    last_log = time.monotonic()
-
-    def get_jpeg():
-        nonlocal last_log
-
-        frame = get_frame()
-        if frame is None:
-            return None
-
-        if (frame.shape[1], frame.shape[0]) != MJPEG_SIZE:
-            frame = cv2.resize(frame, MJPEG_SIZE)
-
-        started = time.perf_counter()
-        ok, buffer = cv2.imencode(
-            ".jpg",
-            frame,
-            [cv2.IMWRITE_JPEG_QUALITY, MJPEG_QUALITY],
-        )
-        duration_ms = (time.perf_counter() - started) * 1000
-
-        if not ok:
-            return None
-
-        samples.append(duration_ms)
-        now = time.monotonic()
-
-        if now - last_log >= 5:
-            print(
-                f"[JPEG:{label}] "
-                f"압축 평균={np.mean(samples):.2f}ms | "
-                f"P95={np.percentile(samples, 95):.2f}ms | "
-                f"측정={len(samples)}회",
-                flush=True,
-            )
-            samples.clear()
-            last_log = now
-
-        return buffer.tobytes()
-
-    return get_jpeg
 
 def main():
     # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
@@ -441,7 +350,7 @@ def main():
                         )
                 continue
             last_output = now
-            outputs, frame, received_at, frame_id, received_wall = packet
+            outputs, frame, received_at = packet
             last_frame = frame
             started = time.perf_counter()
 
@@ -490,14 +399,6 @@ def main():
             if elapsed >= 5:
                 draw_times = preview.take_timings()
                 draw_mean = float(np.mean(draw_times)) if draw_times else 0.0
-                wait_times = preview.take_wait_timings()
-                if wait_times:
-                    print(
-                        f"[PREVIEW] 제출→생성시작 대기 "
-                        f"평균={np.mean(wait_times):.2f}ms | "
-                        f"P95={np.percentile(wait_times, 95):.2f}ms",
-                        flush=True,
-                    )
                 print(
                     f"[PERF] 판정FPS={len(perf_post) / elapsed:.2f} | "
                     f"테이프·후처리·판정 평균={np.mean(perf_post):.2f}ms "
