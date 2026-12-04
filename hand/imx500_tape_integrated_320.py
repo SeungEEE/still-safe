@@ -11,7 +11,7 @@ from hand.tape_zones import TapeZoneTracker, read_motion, draw_zones
 
 SIZE = 320
 CONF = 0.5
-MODEL = "/home/linux/stillsafe/models/v4_320/packaged/network.rpk"
+MODEL = "/home/linux/models/imx500/v5_320/packaged/network.rpk"
 
 class CameraWorker:
     def __init__(self, camera, device):
@@ -32,6 +32,10 @@ class CameraWorker:
 
     def run(self):
         try:
+            stat_start = time.monotonic()
+            captured = 0
+            with_output = 0
+
             while not self.stop_event.is_set():
                 request = self.camera.capture_request()
                 try:
@@ -52,11 +56,28 @@ class CameraWorker:
                         self.packet = (outputs, frame, time.monotonic())
                         self.version += 1
                     self.condition.notify_all()
+
+                # 정상 수신한 프레임마다 집계한다.
+                captured += 1
+                if outputs is not None:
+                    with_output += 1
+
+                stat_now = time.monotonic()
+                elapsed = stat_now - stat_start
+                if elapsed >= 5:
+                    print(
+                        f"[CAMERA] 수신FPS={captured / elapsed:.2f}"
+                        f" | 출력포함FPS={with_output / elapsed:.2f}",
+                        flush=True,
+                    )
+                    stat_start = stat_now
+                    captured = 0
+                    with_output = 0
+
         except Exception as error:
             with self.condition:
                 self.error = error
                 self.condition.notify_all()
-
     def get_frame(self):
         with self.condition:
             return self.latest_frame
@@ -101,18 +122,33 @@ def restore_hand_mask(outputs, shape):
         (scores >= CONF) & (classes == 0) & np.isfinite(boxes).all(axis=1)
     )
     height, width = shape
-    union_mask = np.zeros((height, width), dtype=bool)
+
+    # 손이 없으면 마스크 복원·확대를 생략한다.
+    if keep.size == 0:
+        return np.zeros((height, width), dtype=bool), boxes, keep
+
+    union_small = np.zeros((SIZE, SIZE), dtype=bool)
     yy, xx = np.ogrid[:SIZE, :SIZE]
     proto_flat = proto.reshape(proto.shape[0], -1)
+
     for i in keep:
         logits = (coeffs[i] @ proto_flat).reshape(proto.shape[1:])
         logits = cv2.resize(logits, (SIZE, SIZE))
         x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
-        mask = ((logits > 0) & (xx >= x1) & (xx < x2)
-                & (yy >= y1) & (yy < y2))
-        mask = cv2.resize(mask.astype(np.uint8), (width, height),
-                          interpolation=cv2.INTER_NEAREST)
-        union_mask |= mask.astype(bool)
+
+        union_small |= (
+            (logits > 0)
+            & (xx >= x1) & (xx < x2)
+            & (yy >= y1) & (yy < y2)
+        )
+
+    # 작은 마스크를 합친 뒤 영상 크기로 한 번만 확대한다.
+    union_mask = cv2.resize(
+        union_small.astype(np.uint8),
+        (width, height),
+        interpolation=cv2.INTER_NEAREST,
+    ).astype(bool)
+
     return union_mask, boxes, keep
 
 
@@ -123,7 +159,7 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
     color = ((30, 30, 220) if zone == "inner" else
              (0, 165, 255) if zone == "middle" else
              (40, 150, 40) if zone is not None else (100, 100, 100))
-    vis[mask] = (vis[mask] * 0.75 + np.array(color) * 0.25).astype(np.uint8)
+    
     contours, _ = cv2.findContours(mask.astype(np.uint8),
                                    cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(vis, contours, -1, color, 1)
@@ -134,14 +170,56 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
         p2 = (int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
               int(np.clip(round(y2 * height / SIZE), 0, height - 1)))
         cv2.rectangle(vis, p1, p2, color, 1)
-    status = ("BOUNDARIES UNAVAILABLE" if zone is None else
-              "DANGER" if zone == "inner" else
-              "WARNING" if zone == "middle" else "SAFE")
-    cv2.rectangle(vis, (0, 0), (width, 64), color, -1)
-    cv2.putText(vis, f"{status} | Hands: {len(keep)}", (10, 25),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
-    cv2.putText(vis, tracker.mode, (10, 52),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        # 상태에 따라 배너 색상 변경.
+    banner_color = (
+        (0, 0, 230) if zone == "inner" else
+        (0, 145, 255) if zone == "middle" else
+        (0, 160, 0) if zone is not None else
+        (100, 100, 100)
+    )
+    status = (
+        "BOUNDARIES UNAVAILABLE" if zone is None else
+        "DANGER" if zone == "inner" else
+        "WARNING" if zone == "middle" else
+        "SAFE"
+    )
+
+    text = f"{status} | Hands: {len(keep)}"
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.65
+    thickness = 2
+
+    # 긴 상태 문구도 화면 안에 들어오도록 조정.
+    while True:
+        (text_width, text_height), baseline = cv2.getTextSize(
+            text, font, font_scale, thickness,
+        )
+        if text_width + 20 <= width - 20 or font_scale <= 0.3:
+            break
+        font_scale -= 0.05
+
+    x, y = 10, 10
+    banner_width = text_width + 20
+    banner_height = text_height + baseline + 14
+
+    cv2.rectangle(
+        vis,
+        (x, y),
+        (x + banner_width, y + banner_height),
+        banner_color,
+        -1,
+    )
+
+    cv2.putText(
+        vis,
+        text,
+        (x + 10, y + 7 + text_height),
+        font,
+        font_scale,
+        (255, 255, 255),
+        thickness,
+        cv2.LINE_AA,
+    )
     return vis
 
 
@@ -220,7 +298,7 @@ def main():
         picam2 = Picamera2(imx500.camera_num)
         config = picam2.create_preview_configuration(
             main={"size": (640, 480), "format": "RGB888"},
-            controls={"FrameRate": 30}, buffer_count=4,
+            controls={"FrameRate": 30}, buffer_count=2,
         )
         picam2.configure(config)
         full_sensor = (0, 0, 4056, 3040)
@@ -233,10 +311,18 @@ def main():
         sender = HandMQTT()
         worker = CameraWorker(picam2, imx500)
         worker.start()
-        preview = PreviewWorker(worker)
+        preview = PreviewWorker(worker, fps=30)
         preview.start()
-        servers.append(start_mjpeg_server(worker.get_frame, port=8000, fps=10))
-        servers.append(start_mjpeg_server(worker.get_view, port=8001, fps=15))
+        raw_source = make_jpeg_source(worker.get_frame, "RAW")
+        view_source = make_jpeg_source(worker.get_view, "VIEW")
+
+        servers.append(
+            start_mjpeg_server(raw_source, port=8000, fps=30)
+        )
+        servers.append(
+            start_mjpeg_server(view_source, port=8001, fps=30)
+        )
+
         print("원본: http://<Pi-A-IP>:8000/ | 관제: http://<Pi-A-IP>:8001/", flush=True)
         print("모터: 별도 터미널에서 python3 -m hand.camera_tilt", flush=True)
         previous = None
@@ -244,6 +330,12 @@ def main():
         last_frame = None
         perf_start = time.perf_counter()
         perf_post, perf_age = [], []
+        stage_times = {
+            "테이프·모터상태": [],
+            "손 마스크 복원": [],
+            "위험 판정": [],
+            "MQTT 갱신 요청": [],
+        }
         while True:
             packet = worker.next_result()
             now = time.monotonic()
@@ -261,15 +353,39 @@ def main():
             outputs, frame, received_at = packet
             last_frame = frame
             started = time.perf_counter()
+
             tracker.update(frame, read_motion(), now)
-            mask, boxes, keep = restore_hand_mask(outputs, frame.shape[:2])
+            tape_end = time.perf_counter()
+
+            mask, boxes, keep = restore_hand_mask(
+                outputs, frame.shape[:2]
+            )
+            mask_end = time.perf_counter()
+
             result = tracker.classify(mask)
+            classify_end = time.perf_counter()
+
             if result is None:
                 sender.invalidate()
             else:
                 zone, danger_pixels, warning_pixels = result
-                sender.update(zone, len(keep), danger_pixels, warning_pixels)
+                sender.update(
+                    zone, len(keep), danger_pixels, warning_pixels
+                )
             post_end = time.perf_counter()
+
+            stage_times["테이프·모터상태"].append(
+                (tape_end - started) * 1000
+            )
+            stage_times["손 마스크 복원"].append(
+                (mask_end - tape_end) * 1000
+            )
+            stage_times["위험 판정"].append(
+                (classify_end - mask_end) * 1000
+            )
+            stage_times["MQTT 갱신 요청"].append(
+                (post_end - classify_end) * 1000
+            )
             preview.submit(frame, mask, boxes, keep, tracker, result)
             ended = time.perf_counter()
             perf_post.append((post_end - started) * 1000)
@@ -291,6 +407,15 @@ def main():
                     f"수신→판정제출 P95={np.percentile(perf_age, 95):.2f}ms",
                     flush=True,
                 )
+                for name, samples in stage_times.items():
+                    if samples:
+                        print(
+                            f"[STAGE] {name}"
+                            f" | 평균={np.mean(samples):.2f}ms"
+                            f" | P95={np.percentile(samples, 95):.2f}ms",
+                            flush=True,
+                        )
+                        samples.clear()
                 perf_post.clear()
                 perf_age.clear()
                 perf_start = time.perf_counter()
