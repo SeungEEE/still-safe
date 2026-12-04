@@ -354,11 +354,19 @@ def draw_zones(frame, tracker):
             (tracker.danger, (0, 0, 255)),
             (tracker.warning, (0, 255, 255)),
         ):
-            vis[mask] = (
-                vis[mask] * 0.8
-                + np.array(color) * 0.2
-            ).astype(np.uint8)
+            if not np.any(mask):
+                continue
 
+            color_layer = np.full_like(vis, color)
+            blended = cv2.addWeighted(
+                vis, 0.8, color_layer, 0.2, 0,
+            )
+            cv2.copyTo(
+                blended,
+                mask.astype(np.uint8),
+                vis,
+            )
+        
     lines = (
         tracker.lines
         if tracker.available

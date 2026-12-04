@@ -147,7 +147,16 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
     color = ((30, 30, 220) if zone == "inner" else
              (0, 165, 255) if zone == "middle" else
              (40, 150, 40) if zone is not None else (100, 100, 100))
-    vis[mask] = (vis[mask] * 0.75 + np.array(color) * 0.25).astype(np.uint8)
+    if np.any(mask):
+        color_layer = np.full_like(vis, color)
+        blended = cv2.addWeighted(
+            vis, 0.75, color_layer, 0.25, 0,
+        )
+        cv2.copyTo(
+            blended,
+            mask.astype(np.uint8),
+            vis,
+        )
     contours, _ = cv2.findContours(mask.astype(np.uint8),
                                    cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(vis, contours, -1, color, 1)
