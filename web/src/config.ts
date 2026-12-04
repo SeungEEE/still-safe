@@ -76,7 +76,10 @@ export const CMD_TOPIC = "stillsafe/central/cmd";
 export const RESULT_TOPIC = "stillsafe/central/cmd_result";
 export const CONFIRM_MS = 3000;   // 한 번 누르면 이 시간 안에 한 번 더 눌러야 보낸다
 export const RESULT_WAIT_MS = 3000; // 이 시간 안에 중앙 답이 없으면 "응답 없음"
-// 손 감지 카메라 방향 버튼: 늘 보인다 (Pi A hand/camera_tilt.py 가 받는다. 재가동 버튼과 달리 ?control=1 이 필요 없음).
+// 손 감지 카메라 방향 버튼: ?admin=1 일 때만 보인다 (관리자 노트북, 7인치 화면 키오스크 주소에 붙인다).
+// 청중·휴대폰이 카메라를 돌려 손 구역 판단이 흔들리지 않게. 재가동 버튼(?control=1)과는 따로 정한다.
+// 화면에서 숨기는 것일 뿐 막는 것은 아니다 (주소를 알면 누구나 붙일 수 있다). Pi A hand/camera_tilt.py 가 받는다.
+export const ADMIN: boolean = params.get("admin") === "1";
 // 누르는 동안 MOUNT_REPEAT_MS 마다 지금 방향을 보낸다. Pi A 는 0.5초 넘게 안 오면 스스로 멈춘다.
 export const MOUNT_TOPIC = "stillsafe/mount/cmd";
 export const MOUNT_REPEAT_MS = 150;

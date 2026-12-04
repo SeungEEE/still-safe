@@ -365,7 +365,7 @@ export const HARDWARE_NODES = {
     pinout: [
       { pin: 'LAN', role: 'Mosquitto 브로커', spec: 'MQTT 1883 (Pi A·B·중앙) · 웹소켓 9001 (웹) · 웹 :8080' },
       { pin: 'USB', role: 'ESP32 시리얼', spec: '/dev/ttyUSB0, 115200 · PING 0.2초 / LEVEL:0~3 / UNLOCK / START' },
-      { pin: 'DSI', role: '7인치 터치 화면', spec: '모니터링 웹을 화면 가득 (?view=screen&control=1)' },
+      { pin: 'DSI', role: '7인치 터치 화면', spec: '모니터링 웹을 화면 가득 (?view=screen&control=1&admin=1)' },
       { pin: 'USB', role: '스피커', spec: '이유별 한국어 음성 (speaker/sounds/*.wav)' },
     ],
     ioSpec: '받음: stillsafe/hand, stillsafe/fall, stillsafe/status/#, stillsafe/central/cmd → 보냄: stillsafe/central/state (retain), ESP32 LEVEL',

@@ -215,6 +215,6 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 ## 아직 안 된 것
 - 모터가 돌 때만 경보 -> ESP32 모터 상태(`esp.motor`)를 받으므로 이제 넣을 수 있음
 - ESP32 응답 없음을 장치 이상(3단계)으로 볼지 -> 팀 결정 필요
-- `stillsafe/central/cmd`는 누구나 보낼 수 있음 (브로커 `allow_anonymous true`) -> 브로커 비밀번호 검토 (화면 버튼은 `?control=1`로 숨기기만 함)
+- `stillsafe/central/cmd`는 누구나 보낼 수 있음 (브로커 `allow_anonymous true`) -> 브로커 비밀번호 검토 (화면 버튼은 `?control=1`로 숨기기만 함. 카메라 방향 `stillsafe/mount/cmd`도 같음, `?admin=1`)
 - Pi C에 ESP32를 꽂을 때마다 `ERR:line_too_long`이 한 번 나옴 -> 원인 확인 필요 (Pi C에 ModemManager는 없음)
 - Pi C 재부팅 뒤 ESP32 글자가 깨져서 들어옴 (115200 은 맞음, 포트를 다시 열면 정상) -> 원인 모름. `RESYNC_SEC`로 스스로 복구하게 함
