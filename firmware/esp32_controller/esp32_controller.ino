@@ -387,9 +387,9 @@ void setup() {
   digitalWrite(MOTOR_IN1, LOW);
   digitalWrite(MOTOR_IN2, LOW);
 
-  ledcAttach(LED_R, 5000, 8);
-  ledcAttach(LED_G, 5000, 8);
-  ledcAttach(LED_B, 5000, 8);
+  ledcAttach(LED_R, 1000, 8);
+  ledcAttach(LED_G, 1000, 8);
+  ledcAttach(LED_B, 1000, 8);
   writeColor(0,0,0);
   pinMode(BUZZER, OUTPUT);
 
