@@ -42,8 +42,7 @@ const unsigned long DEBOUNCE_MS = 30;      // 스위치 떨림 무시 시간
 const unsigned long BRAKE_MS    = 300;     // 브레이크 거는 시간
 const unsigned int  MAX_LINE    = 32;      // 한 줄 최대 길이
 const bool COMMON_ANODE = false;
-const int YELLOW_G = 90;
-const int BRIGHTNESS = 100;
+
 
 // ---- 상태 ----
 int level = 0;                    // Pi C 가 보낸 단계
@@ -311,14 +310,10 @@ void checkWatchdog() {
 }
 
 void writeColor(int rv, int gv, int bv){
-  rv = rv* BRIGHTNESS /100;
-  gv = gv* BRIGHTNESS /100;
-  bv = bv* BRIGHTNESS /100;
-
-  if (COMMON_ANODE) { rv =255 - rv; gv = 255-gv; bv = 255- bv;}
-  ledcWrite(LED_R,rv);
-  ledcWrite(LED_G,gv);
-  ledcWrite(LED_B,bv);
+  if (COMMON_ANODE) { rv =!rv; gv = !gv; bv = !bv;}
+  digitalWrite(LED_R,rv);
+  digitalWrite(LED_G,gv);
+  digitalWrite(LED_B,bv);
 }
 
 
@@ -358,11 +353,11 @@ void updateOutputs() {
 
   if (!latched && !motorOn) bz = false;  // 모터가 서 있으면 단계 1·2 경보음 없음
   
-  if (r)  writeColor(255,0,0);
-  else if (y) writeColor(255,YELLOW_G,0);
-  else if (g) writeColor(0,255,0);
-  else if (b) writeColor(0,0,255);
-  else        writeColor(0,0,0);
+  if (r)  writeColor(true,false,false);
+  else if (y) writeColor(true,true,false);
+  else if (g) writeColor(false,true,false);
+  else if (b) writeColor(false,false,true);
+  else        writeColor(false,false,false);
   digitalWrite(BUZZER, bz);
 }
 
@@ -387,9 +382,9 @@ void setup() {
   digitalWrite(MOTOR_IN1, LOW);
   digitalWrite(MOTOR_IN2, LOW);
 
-  ledcAttach(LED_R, 5000, 8);
-  ledcAttach(LED_G, 5000, 8);
-  ledcAttach(LED_B, 5000, 8);
+  pinMode(LED_R, OUTPUT);
+  pinMode(LED_G, OUTPUT);
+  pinMode(LED_B, OUTPUT);
   writeColor(0,0,0);
   pinMode(BUZZER, OUTPUT);
 
