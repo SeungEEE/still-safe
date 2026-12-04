@@ -16,7 +16,7 @@ from configs.config import (
     NUM_FEATURES,
 )
 import core.preprocess as proc
-from core.state_tracker import FallStateTracker
+from core.multi_tracker import MultiPersonFallManager
 
 OPT_LEVELS = {
     "DISABLE": ort.GraphOptimizationLevel.ORT_DISABLE_ALL,
@@ -81,31 +81,28 @@ def bench_model(
 
 
 def bench_e2e_stages(threads: int, level: str, warmup: int, runs: int, csv_path: str | None = None):
-    """실제 640x480 프레임 기준 E2E 구간별 병목(ms) 측정"""
+    """실제 640x480 프레임 기준 E2E 구간별 병목(ms) 측정 (다중 트래커 + ST-GCN 통합 기준)"""
     sess_yolo = make_session(POSE_ONNX_PATH, threads=threads, level=level, profile=False)
     sess_fall = make_session(FALL_ONNX_PATH, threads=threads, level=level, profile=False)
     yolo_in = sess_yolo.get_inputs()[0].name
     fall_in = sess_fall.get_inputs()[0].name
 
     dummy_frame = np.random.randint(0, 255, (480, 640, 3), dtype=np.uint8)
-    dq = deque(maxlen=WINDOW_SIZE)
-    tracker = FallStateTracker()
-    prev_head_y = None
+    manager = MultiPersonFallManager(
+        sess_fall=sess_fall,
+        fall_in_name=fall_in,
+        feature_fn=proc.extract_person_step,
+    )
     sim_ts = 0.0
 
     for _ in range(max(warmup, WINDOW_SIZE)):
         sim_ts += 0.1
         _, ratio, (padl, padt), x = proc.preprocess_frame(dummy_frame)
         raw = sess_yolo.run(None, {yolo_in: x})[0]
-        feat, _, _, geom, prev_head_y = proc.postprocess_pose(raw, padl, padt, ratio, dq, prev_head_y)
-        if feat is not None:
-            logits = sess_fall.run(None, {fall_in: feat.astype(np.float32)})[0]
-            pred_cls = int(np.argmax(logits, axis=1)[0])
-        else:
-            pred_cls = 0
-        tracker.update(pred_cls, geom, sim_ts)
+        boxes, scores, kpts_all = proc.decode_all_people(raw, padl, padt, ratio)
+        manager.update(boxes, scores, kpts_all, dummy_frame.shape[:2], sim_ts)
 
-    t_pre, t_yolo, t_post, t_fall, t_trk, t_tot = [], [], [], [], [], []
+    t_pre, t_yolo, t_dec, t_trk, t_tot = [], [], [], [], []
     for _ in range(runs):
         sim_ts += 0.1
         t0 = time.perf_counter()
@@ -113,23 +110,16 @@ def bench_e2e_stages(threads: int, level: str, warmup: int, runs: int, csv_path:
         t1 = time.perf_counter()
         raw = sess_yolo.run(None, {yolo_in: x})[0]
         t2 = time.perf_counter()
-        feat, _, _, geom, prev_head_y = proc.postprocess_pose(raw, padl, padt, ratio, dq, prev_head_y)
+        boxes, scores, kpts_all = proc.decode_all_people(raw, padl, padt, ratio)
         t3 = time.perf_counter()
-        if feat is not None:
-            logits = sess_fall.run(None, {fall_in: feat.astype(np.float32)})[0]
-            pred_cls = int(np.argmax(logits, axis=1)[0])
-        else:
-            pred_cls = 0
+        manager.update(boxes, scores, kpts_all, dummy_frame.shape[:2], sim_ts)
         t4 = time.perf_counter()
-        tracker.update(pred_cls, geom, sim_ts)
-        t5 = time.perf_counter()
 
         t_pre.append((t1 - t0) * 1000.0)
         t_yolo.append((t2 - t1) * 1000.0)
-        t_post.append((t3 - t2) * 1000.0)
-        t_fall.append((t4 - t3) * 1000.0)
-        t_trk.append((t5 - t4) * 1000.0)
-        t_tot.append((t5 - t0) * 1000.0)
+        t_dec.append((t3 - t2) * 1000.0)
+        t_trk.append((t4 - t3) * 1000.0)
+        t_tot.append((t4 - t0) * 1000.0)
 
     tot = np.array(t_tot, dtype=np.float64)
     mean_ms = float(tot.mean())
@@ -138,13 +128,12 @@ def bench_e2e_stages(threads: int, level: str, warmup: int, runs: int, csv_path:
     fps = 1000.0 / mean_ms
 
     print(f"\n[E2E 파이프라인 구간별 평균 (threads={threads}, level={level}, runs={runs})]")
-    print(f"  1) 전처리(letterbox) : {np.mean(t_pre):6.2f} ms")
-    print(f"  2) Stage 1 (YOLO)    : {np.mean(t_yolo):6.2f} ms")
-    print(f"  3) 디코딩+38D 피처   : {np.mean(t_post):6.2f} ms")
-    print(f"  4) Stage 2 (ARFDNet) : {np.mean(t_fall):6.2f} ms")
-    print(f"  5) 상태머신(Tracker) : {np.mean(t_trk):6.2f} ms")
+    print(f"  1) 전처리(letterbox)      : {np.mean(t_pre):6.2f} ms")
+    print(f"  2) Stage 1 (YOLO)         : {np.mean(t_yolo):6.2f} ms")
+    print(f"  3) 디코딩 + NMS           : {np.mean(t_dec):6.2f} ms")
+    print(f"  4) 38D피처+Stage2+트래커  : {np.mean(t_trk):6.2f} ms")
     print(f"  -----------------------------------------")
-    print(f"  전체 E2E 합계        : mean={mean_ms:.2f} ms | p50={p50_ms:.2f} ms | p95={p95_ms:.2f} ms | {fps:.2f} FPS")
+    print(f"  전체 E2E 합계             : mean={mean_ms:.2f} ms | p50={p50_ms:.2f} ms | p95={p95_ms:.2f} ms | {fps:.2f} FPS")
 
     if csv_path:
         append_csv(csv_path, {

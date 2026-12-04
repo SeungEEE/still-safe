@@ -2,6 +2,27 @@
 
 파이 설치 설정 (Mosquitto, 자동 실행).
 
+## 코드 받기 (Pi C, 업데이트할 때마다)
+```bash
+cd ~/still-safe/still-safe
+bash deploy/update.sh
+```
+`update.sh`가 `git pull` → 바뀐 것만 빌드 → 바뀐 서비스만 다시 켜기 → 서비스 상태 보여 주기를 한 번에 한다.
+
+| 바뀐 곳 | 하는 일 |
+| --- | --- |
+| `web/`, `viz_3d/` | `npm run build` (`package.json`·`package-lock.json`이 바뀌었거나 `node_modules`가 없으면 `npm ci`도) |
+| `central/`, `common/` | `stillsafe-central` 다시 켜기 |
+| `deploy/web_server.py` | `stillsafe-web` 다시 켜기 |
+| `speaker/`, `recorder/` | 그 서비스 다시 켜기 (자동 실행을 켜 둔 것만) |
+| `deploy/stillsafe-*.service`, `deploy/labwc-autostart` | 바뀌었다고 알려 주기만 한다 (아래 설치 방법대로 손으로) |
+
+- "바뀐 것"은 마지막으로 `update.sh`가 끝까지 성공한 커밋과 비교한다 (`.git/stillsafe-deployed`). 그래서 손으로 `git pull`을 먼저 했어도 빠뜨리지 않는다. 처음 실행은 전부 빌드하고 전부 다시 켠다.
+- 빌드는 임시 폴더에 하고 성공하면 `dist`와 바꾼다. **빌드가 실패해도 웹은 이전 화면 그대로** 뜨고, 그 자리에서 멈춘다 (서비스는 다시 켜지 않음). 고치고 다시 실행하면 이어서 한다.
+- 이 Pi에서 고친 파일이 있으면 `git pull`이 받지 않고 멈춘다. `git status`로 확인한다.
+- 꼬였을 때: `bash deploy/update.sh --all` (바뀐 것과 상관없이 전부)
+- 웹 화면은 빌드 후 새로고침하면 바로 바뀐다. 7인치 화면은 `F5`가 없으니 재부팅하거나 그대로 두면 다음 부팅 때 반영된다.
+
 ## Pi C 부팅 때 자동 실행 (systemd)
 | 파일 | 하는 일 |
 | --- | --- |
@@ -51,5 +72,4 @@ sudo reboot
 - 자동 실행 해제: `~/.config/labwc/autostart`에서 그 줄을 지운다.
 
 - 서비스로 돌고 있을 때 `python -m central.main`을 또 켜면 ESP32 포트를 둘이 다투므로, 먼저 `stop` 한다.
-- 웹을 고쳤으면 `cd web && npm run build`만 하면 된다 (서버는 그대로).
-- 3D 구조 보기(`/3d/`)는 `cd viz_3d && npm install && npm run build`로 따로 만든다 (처음 한 번, 고쳤을 때). 안 만들면 웹의 "3D 구조" 링크만 404가 되고 나머지는 그대로.
+- 웹·3D를 고쳤으면 `bash deploy/update.sh`로 받으면 빌드까지 된다 (손으로 하려면 `cd web && npm run build`, `cd viz_3d && npm install && npm run build`). 3D를 안 만들면 웹의 "3D 구조" 링크만 404가 되고 나머지는 그대로.

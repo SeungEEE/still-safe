@@ -104,38 +104,17 @@ def find_line(mask, width, height):
 
     if x2 - x1 < 30:
         return None
+    return tuple(v * (width / mask.shape[1] if i % 2 == 0 else height / mask.shape[0])
+                 for i, v in enumerate(best))
 
-    scale_x = width / mask.shape[1]
-    scale_y = height / mask.shape[0]
-
-    return (
-        x1 * scale_x,
-        (slope * x1 + intercept) * scale_y,
-        x2 * scale_x,
-        (slope * x2 + intercept) * scale_y,
-    )
 
 def detect_tapes(frame):
     height, width = frame.shape[:2]
-
-    # 320px 폭 기준 경고선의 아래쪽 간격.
-    # 실제 5cm는 설치한 화면을 보면서 조정해야 한다.
-    warning_gap = 25 * width / 320
-
-    small = cv2.resize(
-        frame,
-        (320, max(1, round(height * 320 / width))),
-    )
+    small = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-
-    # 빨간 테이프만 검출한다.
-    red = cv2.inRange(
-        hsv, (0, 100, 70), (10, 255, 255),
-    )
-    red |= cv2.inRange(
-        hsv, (170, 100, 70), (179, 255, 255),
-    )
-
+    red = cv2.inRange(hsv, (0, 100, 70), (10, 255, 255))
+    red |= cv2.inRange(hsv, (170, 100, 70), (179, 255, 255))
+    yellow = cv2.inRange(hsv, (18, 100, 80), (38, 255, 255))
     kernel = np.ones((3, 3), dtype=np.uint8)
     red = cv2.morphologyEx(
         red, cv2.MORPH_CLOSE, kernel,
@@ -191,7 +170,6 @@ def make_zone_masks(shape, lines):
     """빨간선 양 끝의 직각 경계 안에 위험·경고구역을 만든다."""
     if not valid_lines(lines, shape):
         return None, None
-
     red, yellow = lines
     x1, y1, x2, y2 = red
 
@@ -247,6 +225,7 @@ def make_zone_masks(shape, lines):
     )
 
     return danger, warning
+
 
 class TapeZoneTracker:
     def __init__(self, detector=detect_tapes, detect_fps=DETECT_FPS):
@@ -345,10 +324,9 @@ class TapeZoneTracker:
                 else "visible" if hand_mask.any() else "none")
         return zone, danger, warning
 
+
 def draw_zones(frame, tracker):
     vis = frame.copy()
-    height, width = vis.shape[:2]
-
     if tracker.available:
         for mask, color in (
             (tracker.danger, (0, 0, 255)),
@@ -398,4 +376,3 @@ def draw_zones(frame, tracker):
             )
 
     return vis
-

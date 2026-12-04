@@ -52,9 +52,10 @@
 
 | 주소 | 내용 |
 | --- | --- |
-| `http://<Pi C 주소>:8080/` | 모니터링 웹: 단계, 카메라 2개, 인원·손·쓰러짐, 장치 상태, 기록, 블랙박스 다시 보기, 카메라 방향 버튼 |
+| `http://<Pi C 주소>:8080/` | 모니터링 웹: 단계, 카메라 2개, 인원·손·쓰러짐, 장치 상태, 기록, 블랙박스 다시 보기 (보기 전용) |
+| `http://<Pi C 주소>:8080/?admin=1` | 관리자: 위에 더해 손 카메라 방향 버튼 |
 | `http://<Pi C 주소>:8080/3d/` | 3D 구조 보기: 장치·연결·판단 순서 설명용 시뮬레이션 (실제 상태와는 연결 안 함) |
-| Pi C 7인치 화면 | 켜지면 모니터링 웹을 화면 가득 띄움 (`?view=screen&control=1`, 재가동 버튼 있음) |
+| Pi C 7인치 화면 | 켜지면 모니터링 웹을 화면 가득 띄움 (`?view=screen&control=1&admin=1`, 재가동·카메라 방향 버튼 있음) |
 | `http://<Pi A·B 주소>:8000` · `:8001` | 카메라 원본 · 표시 영상 (`/stream.mjpg`) |
 
 ## 폴더
@@ -111,7 +112,7 @@ Pi A·B 대신 메시지는 `mosquitto_pub -h 127.0.0.1`로 보낸다. 자세한
 
 ## Pi에 설치
 
-- **Pi C:** [`deploy/README.md`](deploy/README.md) (Mosquitto, 중앙·웹·스피커·녹화 자동 실행, 7인치 화면 키오스크, 웹과 3D 빌드)
+- **Pi C:** [`deploy/README.md`](deploy/README.md) (Mosquitto, 중앙·웹·스피커·녹화 자동 실행, 7인치 화면 키오스크). 코드를 받을 때는 `bash deploy/update.sh` 하나로 pull, 빌드, 다시 켜기까지 한다
 - **Pi A:** [`hand/README.md`](hand/README.md)
 - **Pi B:** [`fall/README.md`](fall/README.md)
 - **ESP32:** [`firmware/esp32_controller/README.md`](firmware/esp32_controller/README.md)

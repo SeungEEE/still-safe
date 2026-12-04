@@ -19,7 +19,7 @@ const int MOTOR_EN    = 23;   // L293D EN (PWM)
 const int MOTOR_IN1   = 22;   // L293D IN1
 const int MOTOR_IN2   = 21;   // L293D IN2
 const int LED_G       = 4;    // 초록 LED
-const int LED_Y       = 17;   // 노랑 LED
+const int LED_B       = 17;   // 노랑 LED
 const int LED_R       = 16;   // 빨강 LED
 const int BUZZER      = 18;   // 부저 (능동 부저: HIGH = 소리)
 const int SW_A        = 32;   // 시작 스위치 A -> GND (내부 풀업, LOW = 올림)
@@ -41,6 +41,9 @@ const unsigned long TOGETHER_MS = 500;     // 두 스위치가 이 시간 안에
 const unsigned long DEBOUNCE_MS = 30;      // 스위치 떨림 무시 시간
 const unsigned long BRAKE_MS    = 300;     // 브레이크 거는 시간
 const unsigned int  MAX_LINE    = 32;      // 한 줄 최대 길이
+const bool COMMON_ANODE = false;
+const int YELLOW_G = 90;
+const int BRIGHTNESS = 100;
 
 // ---- 상태 ----
 int level = 0;                    // Pi C 가 보낸 단계
@@ -307,19 +310,39 @@ void checkWatchdog() {
   }
 }
 
+void writeColor(int rv, int gv, int bv){
+  rv = rv* BRIGHTNESS /100;
+  gv = gv* BRIGHTNESS /100;
+  bv = bv* BRIGHTNESS /100;
+
+  if (COMMON_ANODE) { rv =255 - rv; gv = 255-gv; bv = 255- bv;}
+  ledcWrite(LED_R,rv);
+  ledcWrite(LED_G,gv);
+  ledcWrite(LED_B,bv);
+}
+
 
 // ---------- 부저, LED (통신 약속 6-2) ----------
 void updateOutputs() {
   unsigned long now = millis();
-  bool g = false, y = false, r = false, bz = false;
+  bool g = false, y = false, r = false, bz = false, b =false;
 
   // 통신 약속 5장: 모터가 돌고 있을 때만 경보한다. 모터가 꺼져 있으면 경보 없이 재가동만 막는다.
   // LED 는 언제나 단계를 보여 주고, 부저만 아래 두 경우에 울린다.
   //   - 모터가 도는 중 (단계 1·2 패턴)
   //   - 모터가 돌다가 위험으로 잠김 (잠금이 풀릴 때까지 계속)
   if (latched) {
-    r = (now / 100) % 2 == 0;            // 빨강 빠르게 깜빡임
-    bz = !latchQuiet;                    // 돌다가 잠겼을 때만 울림
+    bool commLost = now - lastPing >WATCHDOG_MS;
+    bool stillDanger = (level ==3) || backupDanger();
+    
+    if(stillDanger){
+      r = (now/100) % 2== 0;
+      bz =!latchQuiet;
+    } else if (commLost){
+      b = (now/500) % 2 ==0;
+    } else{
+      b = true;
+    }          // 돌다가 잠겼을 때만 울림
   } else if (level == 3) {
     r = (now / 100) % 2 == 0;
     bz = true;
@@ -334,10 +357,12 @@ void updateOutputs() {
   }
 
   if (!latched && !motorOn) bz = false;  // 모터가 서 있으면 단계 1·2 경보음 없음
-
-  digitalWrite(LED_G, g);
-  digitalWrite(LED_Y, y);
-  digitalWrite(LED_R, r);
+  
+  if (r)  writeColor(255,0,0);
+  else if (y) writeColor(255,YELLOW_G,0);
+  else if (g) writeColor(0,255,0);
+  else if (b) writeColor(0,0,255);
+  else        writeColor(0,0,0);
   digitalWrite(BUZZER, bz);
 }
 
@@ -362,9 +387,10 @@ void setup() {
   digitalWrite(MOTOR_IN1, LOW);
   digitalWrite(MOTOR_IN2, LOW);
 
-  pinMode(LED_G, OUTPUT);
-  pinMode(LED_Y, OUTPUT);
-  pinMode(LED_R, OUTPUT);
+  ledcAttach(LED_R, 5000, 8);
+  ledcAttach(LED_G, 5000, 8);
+  ledcAttach(LED_B, 5000, 8);
+  writeColor(0,0,0);
   pinMode(BUZZER, OUTPUT);
 
   pinMode(SW_A, INPUT_PULLUP);
