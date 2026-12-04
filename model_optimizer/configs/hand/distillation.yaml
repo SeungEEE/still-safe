@@ -6,7 +6,7 @@ task: segment
 
 # Knowledge Distillation
 distill_model: models/hand/teacher/teacher_best.pt
-dis: 6.0
+dis: 8.0
 
 # Training
 epochs: 30

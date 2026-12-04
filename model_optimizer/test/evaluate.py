@@ -85,7 +85,7 @@ def main():
     parser.add_argument(
         "--imgsz",
         type=int,
-        default=640
+        default=320
     )
 
     parser.add_argument(

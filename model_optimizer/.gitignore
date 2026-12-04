@@ -112,3 +112,11 @@ test/videos/
 # Directory Placeholders
 # --------------------------------------------------
 !.gitkeep
+
+
+# Generated calibration datasets
+/datasets/**/calibration/calibration_*/
+
+# IMX500 exports and device packages
+*_imx_model/
+*.rpk
