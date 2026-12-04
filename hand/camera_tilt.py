@@ -278,14 +278,22 @@ def main():
     print("←→/a d = 좌우   ↑↓/w s = 위아래   꾹 누르면 계속 회전")
     print("c = 가운데   q = 종료")
 
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
-    tty.setcbreak(fd)                                  # Enter 없이 키 바로 읽기
+    keyboard_enabled = sys.stdin.isatty()
+    fd = None
+    old = None
+
+    if keyboard_enabled:
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+    else:
+        print("터미널 없음: MQTT로 카메라 각도를 제어합니다.", flush=True)
+                                          # Enter 없이 키 바로 읽기
     last_print = 0
     try:
         while True:
             t0 = time.time()
-            key = read_key(fd)
+            key = read_key(fd) if keyboard_enabled else None
             while key:
                 if key == "q":
                     raise KeyboardInterrupt
@@ -305,7 +313,7 @@ def main():
                     m.center()
                     motion_until = time.monotonic() + 1.0
                     publish_motion("moving", m)     
-                key = read_key(fd)
+                key = read_key(fd) if keyboard_enabled else None
 
             while web.commands:                        # 웹 버튼 (키보드와 같은 방식, 나중에 온 쪽을 따름)
                 at, cmd = web.commands.popleft()
@@ -347,7 +355,7 @@ def main():
                 publish_motion(state, m)
                 last_state_write = motion_now
 
-            if t0 - last_print > 0.2:
+            if keyboard_enabled and t0 - last_print > 0.2:
                 sys.stdout.write(f"\r좌우 {m.angle['pan']:5.1f}°   위아래 {m.angle['tilt']:5.1f}°   ")
                 sys.stdout.flush()
                 last_print = t0
@@ -359,7 +367,8 @@ def main():
         publish_motion("unavailable", m)
 
         # 아래의 기존 터미널 복구·서보 종료 코드는 유지
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
+        if old is not None:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
         print("\n 중심으로 복귀")
         m.center()
         for s in m.servo.values():
