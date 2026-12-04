@@ -38,6 +38,10 @@ class CameraWorker:
 
     def run(self):
         try:
+            stat_start = time.monotonic()
+            captured = 0
+            with_output = 0
+
             while not self.stop_event.is_set():
                 request = self.camera.capture_request()
                 received_at = time.monotonic()
@@ -80,6 +84,21 @@ class CameraWorker:
             with self.condition:
                 self.error = error
                 self.condition.notify_all()
+                captured += 1
+                if outputs is not None:
+                    with_output += 1
+
+                stat_now = time.monotonic()
+                elapsed = stat_now - stat_start
+                if elapsed >= 5:
+                    print(
+                        f"[CAMERA] 수신FPS={captured / elapsed:.2f}"
+                        f" | 출력포함FPS={with_output / elapsed:.2f}",
+                        flush=True,
+                    )
+                    stat_start = stat_now
+                    captured = 0
+                    with_output = 0
 
     def get_frame(self):
         with self.condition:
