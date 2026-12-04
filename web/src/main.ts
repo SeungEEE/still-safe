@@ -1,7 +1,7 @@
 import mqtt from "mqtt";
 import "./style.css";
 import {
-  CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_TOPIC, MOUNT_REPEAT_MS, MOUNT_TOPIC,
+  ADMIN, CAM_RETRY_MS, CAMS, CMD_TOPIC, CONFIRM_MS, CONTROL, FALL_TOPIC, HAND_TOPIC, LOG_TOPIC, MOUNT_REPEAT_MS, MOUNT_TOPIC,
   MQTT_URL, RESULT_TOPIC,
   RESULT_WAIT_MS, SCREEN_AUTO_QUERY, STALE_MS, STATE_TOPIC, VIEW,
 } from "./config";
@@ -383,7 +383,7 @@ document.addEventListener("keydown", (e) => {
   document.querySelectorAll<HTMLElement>(".cam.expanded").forEach((item) => setExpanded(item, false));
 });
 
-// ---------- 카메라 방향: Pi A 손 감지 카메라 마운트 (늘 보임) ----------
+// ---------- 카메라 방향: Pi A 손 감지 카메라 마운트 (?admin=1 일 때만) ----------
 // 화면 버튼(꾹 누르기)과 키보드(방향키·WASD, C = 처음 위치)로 움직인다. Pi A 의 hand/camera_tilt.py 가 받는다.
 // 누르고 있는 동안 MOUNT_REPEAT_MS 마다 지금 방향을 보내고, 떼면 {x:0, y:0} 을 보낸다.
 // Pi A 는 0.5초 넘게 명령이 없으면 스스로 멈춘다 (와이파이 끊김, 탭 닫힘, '뗌'을 못 보냈을 때도 멈추게).
@@ -446,7 +446,9 @@ function mountKey(e: KeyboardEvent): MountDir | "home" | null {
   return k === "c" ? "home" : MOUNT_KEYS[k] ?? null;
 }
 
-{
+if (!ADMIN) {
+  $("mount").remove();                                               // 보기 전용: 방향 버튼, 키보드 모두 없음
+} else {
   const pad = $("mount");
   pad.addEventListener("click", (e) => {                             // 버튼 누르기가 칸 누르기(크게 보기)로 번지지 않게
     if ((e.target as HTMLElement).closest(".mount-btn")) e.stopPropagation();
