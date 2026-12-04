@@ -78,12 +78,8 @@ class CameraWorker:
                         self.version += 1
 
                     self.condition.notify_all()
-            
-                
-        except Exception as error:
-            with self.condition:
-                self.error = error
-                self.condition.notify_all()
+
+                # 정상 수신한 프레임마다 집계한다.
                 captured += 1
                 if outputs is not None:
                     with_output += 1
@@ -100,6 +96,10 @@ class CameraWorker:
                     captured = 0
                     with_output = 0
 
+        except Exception as error:
+            with self.condition:
+                self.error = error
+                self.condition.notify_all()
     def get_frame(self):
         with self.condition:
             return self.latest_frame
@@ -205,8 +205,6 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
         "WARNING" if zone == "middle" else
         "SAFE"
     )
-
-    text = f"{status} | Hands: {len(keep)}"
 
     text = f"{status} | Hands: {len(keep)}"
     font = cv2.FONT_HERSHEY_SIMPLEX
@@ -327,11 +325,6 @@ class PreviewWorker:
             timings, self.timings = self.timings, []
         return timings
 
-        def take_wait_timings(self):
-            with self.condition:
-                timings, self.wait_timings = self.wait_timings, []
-            return timings
-
     def close(self):
         self.stop_event.set()
         with self.condition:
@@ -396,7 +389,7 @@ def main():
         picam2 = Picamera2(imx500.camera_num)
         config = picam2.create_preview_configuration(
             main={"size": (640, 480), "format": "RGB888"},
-            controls={"FrameRate": 30}, buffer_count=4,
+            controls={"FrameRate": 30}, buffer_count=2,
         )
         picam2.configure(config)
         full_sensor = (0, 0, 4056, 3040)
@@ -409,16 +402,16 @@ def main():
         sender = HandMQTT()
         worker = CameraWorker(picam2, imx500)
         worker.start()
-        preview = PreviewWorker(worker)
+        preview = PreviewWorker(worker, fps=30)
         preview.start()
         raw_source = make_jpeg_source(worker.get_frame, "RAW")
         view_source = make_jpeg_source(worker.get_view, "VIEW")
 
         servers.append(
-            start_mjpeg_server(raw_source, port=8000, fps=10)
+            start_mjpeg_server(raw_source, port=8000, fps=30)
         )
         servers.append(
-            start_mjpeg_server(view_source, port=8001, fps=15)
+            start_mjpeg_server(view_source, port=8001, fps=30)
         )
 
         print("원본: http://<Pi-A-IP>:8000/ | 관제: http://<Pi-A-IP>:8001/", flush=True)
@@ -428,6 +421,12 @@ def main():
         last_frame = None
         perf_start = time.perf_counter()
         perf_post, perf_age = [], []
+        stage_times = {
+            "테이프·모터상태": [],
+            "손 마스크 복원": [],
+            "위험 판정": [],
+            "MQTT 갱신 요청": [],
+        }
         while True:
             packet = worker.next_result()
             now = time.monotonic()
@@ -445,15 +444,39 @@ def main():
             outputs, frame, received_at, frame_id, received_wall = packet
             last_frame = frame
             started = time.perf_counter()
+
             tracker.update(frame, read_motion(), now)
-            mask, boxes, keep = restore_hand_mask(outputs, frame.shape[:2])
+            tape_end = time.perf_counter()
+
+            mask, boxes, keep = restore_hand_mask(
+                outputs, frame.shape[:2]
+            )
+            mask_end = time.perf_counter()
+
             result = tracker.classify(mask)
+            classify_end = time.perf_counter()
+
             if result is None:
                 sender.invalidate()
             else:
                 zone, danger_pixels, warning_pixels = result
-                sender.update(zone, len(keep), danger_pixels, warning_pixels)
+                sender.update(
+                    zone, len(keep), danger_pixels, warning_pixels
+                )
             post_end = time.perf_counter()
+
+            stage_times["테이프·모터상태"].append(
+                (tape_end - started) * 1000
+            )
+            stage_times["손 마스크 복원"].append(
+                (mask_end - tape_end) * 1000
+            )
+            stage_times["위험 판정"].append(
+                (classify_end - mask_end) * 1000
+            )
+            stage_times["MQTT 갱신 요청"].append(
+                (post_end - classify_end) * 1000
+            )
             preview.submit(frame, mask, boxes, keep, tracker, result)
             ended = time.perf_counter()
             perf_post.append((post_end - started) * 1000)
@@ -483,6 +506,15 @@ def main():
                     f"수신→판정제출 P95={np.percentile(perf_age, 95):.2f}ms",
                     flush=True,
                 )
+                for name, samples in stage_times.items():
+                    if samples:
+                        print(
+                            f"[STAGE] {name}"
+                            f" | 평균={np.mean(samples):.2f}ms"
+                            f" | P95={np.percentile(samples, 95):.2f}ms",
+                            flush=True,
+                        )
+                        samples.clear()
                 perf_post.clear()
                 perf_age.clear()
                 perf_start = time.perf_counter()
