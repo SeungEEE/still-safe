@@ -15,7 +15,7 @@ from hand.tape_zones import TapeZoneTracker, read_motion, draw_zones
 
 SIZE = 320
 CONF = 0.5
-MODEL = "/home/linux/stillsafe/models/v4_320/packaged/network.rpk"
+MODEL = "/home/linux/models/imx500/v5_320/packaged/network.rpk"
 
 class CameraWorker:
     def __init__(self, camera, device):
@@ -125,18 +125,33 @@ def restore_hand_mask(outputs, shape):
         (scores >= CONF) & (classes == 0) & np.isfinite(boxes).all(axis=1)
     )
     height, width = shape
-    union_mask = np.zeros((height, width), dtype=bool)
+
+    # 손이 없으면 마스크 복원·확대를 생략한다.
+    if keep.size == 0:
+        return np.zeros((height, width), dtype=bool), boxes, keep
+
+    union_small = np.zeros((SIZE, SIZE), dtype=bool)
     yy, xx = np.ogrid[:SIZE, :SIZE]
     proto_flat = proto.reshape(proto.shape[0], -1)
+
     for i in keep:
         logits = (coeffs[i] @ proto_flat).reshape(proto.shape[1:])
         logits = cv2.resize(logits, (SIZE, SIZE))
         x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
-        mask = ((logits > 0) & (xx >= x1) & (xx < x2)
-                & (yy >= y1) & (yy < y2))
-        mask = cv2.resize(mask.astype(np.uint8), (width, height),
-                          interpolation=cv2.INTER_NEAREST)
-        union_mask |= mask.astype(bool)
+
+        union_small |= (
+            (logits > 0)
+            & (xx >= x1) & (xx < x2)
+            & (yy >= y1) & (yy < y2)
+        )
+
+    # 작은 마스크를 합친 뒤 영상 크기로 한 번만 확대한다.
+    union_mask = cv2.resize(
+        union_small.astype(np.uint8),
+        (width, height),
+        interpolation=cv2.INTER_NEAREST,
+    ).astype(bool)
+
     return union_mask, boxes, keep
 
 
@@ -147,16 +162,7 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
     color = ((30, 30, 220) if zone == "inner" else
              (0, 165, 255) if zone == "middle" else
              (40, 150, 40) if zone is not None else (100, 100, 100))
-    if np.any(mask):
-        color_layer = np.full_like(vis, color)
-        blended = cv2.addWeighted(
-            vis, 0.75, color_layer, 0.25, 0,
-        )
-        cv2.copyTo(
-            blended,
-            mask.astype(np.uint8),
-            vis,
-        )
+    
     contours, _ = cv2.findContours(mask.astype(np.uint8),
                                    cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(vis, contours, -1, color, 1)
