@@ -44,7 +44,7 @@ def find_line(mask, width, height):
         x, y, box_width, box_height, area = stats[label]
 
         # 검출 영상 320px 기준 최소 가로 길이.
-        if box_width < 80 or area < 80:
+        if box_width < 30 or area < 80:
             continue
 
         candidates.append((label, box_width, area))
@@ -102,7 +102,7 @@ def find_line(mask, width, height):
     x1 = float(columns[keep].min())
     x2 = float(columns[keep].max())
 
-    if x2 - x1 < 80:
+    if x2 - x1 < 30:
         return None
 
     scale_x = width / mask.shape[1]
@@ -146,11 +146,25 @@ def detect_tapes(frame):
     if red_line is None:
         return None, None
 
-    # 빨간 선과 같은 기울기로 경고 경계를 만든다.
+    # 빨간선에 직각인 방향으로 경고선을 이동한다.
     x1, y1, x2, y2 = red_line
+    dx = x2 - x1
+    dy = y2 - y1
+    length = float(np.hypot(dx, dy))
+
+    if length < 1.0:
+        return None, None
+
+    # 왼쪽→오른쪽으로 정렬된 빨간선 기준 작업자 쪽 방향.
+    # 빨간선이 수평이면 화면 아래쪽을 향한다.
+    nx = -dy / length
+    ny = dx / length
+
     warning_line = (
-        x1, y1 + warning_gap,
-        x2, y2 + warning_gap,
+        x1 + nx * warning_gap,
+        y1 + ny * warning_gap,
+        x2 + nx * warning_gap,
+        y2 + ny * warning_gap,
     )
 
     return red_line, warning_line
@@ -174,18 +188,63 @@ def valid_lines(lines, shape):
 
 
 def make_zone_masks(shape, lines):
-    """각 테이프 경계의 양끝 사이에서만 구역을 만든다."""
+    """빨간선 양 끝의 직각 경계 안에 위험·경고구역을 만든다."""
     if not valid_lines(lines, shape):
         return None, None
 
     red, yellow = lines
+    x1, y1, x2, y2 = red
+
+    dx = x2 - x1
+    dy = y2 - y1
+    length = float(np.hypot(dx, dy))
+
+    if length < 1.0:
+        return None, None
+
+    # 빨간선을 따라가는 단위 방향.
+    tx = dx / length
+    ty = dy / length
+
+    # 빨간선에서 작업자 쪽으로 향하는 직각 방향.
+    nx = -ty
+    ny = tx
+
     yy, xx = np.ogrid[:shape[0], :shape[1]]
+    px = xx - x1
+    py = yy - y1
 
-    red_span = (xx >= red[0]) & (xx <= red[2])
-    yellow_span = (xx >= yellow[0]) & (xx <= yellow[2])
+    # 각 픽셀이 빨간선을 따라 얼마나 이동했는지 계산.
+    along = px * tx + py * ty
 
-    danger = red_span & (yy <= line_y_at(red, xx))
-    warning = yellow_span & (yy <= line_y_at(yellow, xx)) & ~danger
+    # 빨간선과의 직각 거리: 롤러 쪽 음수, 작업자 쪽 양수.
+    distance = px * nx + py * ny
+
+    # 경고선까지의 직각 거리.
+    warning_gap = (
+        (yellow[0] - x1) * nx
+        + (yellow[1] - y1) * ny
+    )
+
+    if not np.isfinite(warning_gap) or warning_gap <= 0:
+        return None, None
+
+    # 빨간선 양 끝에서 직각으로 뻗은 경계 사이만 사용.
+    # 빨간선 양 끝의 판정 범위를 조금 확장한다.
+    # 320px 영상 기준 양쪽 각각 8px. 설치 화면에서 조정.
+    end_margin = 8.0 * shape[1] / 320.0
+
+    span = (
+        (along >= -end_margin)
+        & (along <= length + end_margin)
+    )
+
+    danger = span & (distance <= 0.0)
+    warning = (
+        span
+        & (distance > 0.0)
+        & (distance <= warning_gap)
+    )
 
     return danger, warning
 
