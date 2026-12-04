@@ -112,7 +112,7 @@ Pi A·B 대신 메시지는 `mosquitto_pub -h 127.0.0.1`로 보낸다. 자세한
 
 ## Pi에 설치
 
-- **Pi C:** [`deploy/README.md`](deploy/README.md) (Mosquitto, 중앙·웹·스피커·녹화 자동 실행, 7인치 화면 키오스크, 웹과 3D 빌드)
+- **Pi C:** [`deploy/README.md`](deploy/README.md) (Mosquitto, 중앙·웹·스피커·녹화 자동 실행, 7인치 화면 키오스크). 코드를 받을 때는 `bash deploy/update.sh` 하나로 pull, 빌드, 다시 켜기까지 한다
 - **Pi A:** [`hand/README.md`](hand/README.md)
 - **Pi B:** [`fall/README.md`](fall/README.md)
 - **ESP32:** [`firmware/esp32_controller/README.md`](firmware/esp32_controller/README.md)
