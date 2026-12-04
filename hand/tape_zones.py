@@ -276,7 +276,12 @@ class TapeZoneTracker:
         if self.locked:
             self.mode = "LOCKED"
             return self
-        if now - self.last_detect < self.interval - 1e-9:
+        # 이동 중에는 현재 프레임에서 구역을 다시 만든다.
+        # 정지 후 구역 확정 과정은 기존 5Hz를 유지한다.
+        if (
+            motion.state != "moving"
+            and now - self.last_detect < self.interval - 1e-9
+        ):
             return self
 
         self.last_detect = now
