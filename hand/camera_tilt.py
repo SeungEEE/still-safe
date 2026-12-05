@@ -18,6 +18,7 @@ import json
 import os
 import select
 import sys
+import tempfile
 import termios
 import time
 import tty
@@ -45,7 +46,7 @@ STATE_FILE = Path(__file__).resolve().parent / "camera_motion.json"
 
 
 def publish_motion(state, mount=None):
-    """읽는 프로세스가 쓰다 만 JSON을 보지 않도록 임시 파일을 교체한다."""
+    """고유한 임시 파일에 저장한 뒤 완성된 JSON으로 교체한다."""
     data = {
         "state": state,
         "timestamp": time.time(),
@@ -54,12 +55,23 @@ def publish_motion(state, mount=None):
     if mount is not None:
         data["angles"] = dict(mount.angle)
 
-    temporary = STATE_FILE.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(data),
-        encoding="utf-8",
-    )
-    os.replace(temporary, STATE_FILE)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=STATE_FILE.parent,
+            prefix="camera_motion_",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            temporary = Path(f.name)
+            json.dump(data, f)
+
+        os.replace(temporary, STATE_FILE)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def effective_direction(name, direction):
