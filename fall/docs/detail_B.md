@@ -79,8 +79,10 @@ flowchart TB
 | **MCFD** | `mcfd_3cls_10fps.npz` | 192개 (24시나리오×8캠) | 공식 Erratum 반영(Scenario 5 Cam 5 지연 `187→18` 등), **시나리오 단위 그룹 분할**로 동일 사건의 8개 카메라가 Train/Val에 나뉘는 누수 원천 차단 |
 | **Custom** | `custom_3cls_10fps.npz` | 58개 (4피험자) | `p1`(5), `p2`(20), `p3`(20) → Train(80%, `stride=1`, 좌우반전, **3배 오버샘플링**) / Val(20%); **`p4`(13개) → 완전 미지 피험자 Test 격리** |
 
-> **MCFD 공식 인용 (Technical Report):**  
-> E. Auvinet, C. Rougier, J. Meunier, A. St-Arnaud, J. Rousseau, *"Multiple cameras fall dataset"*, Technical report 1350, DIRO - Université de Montréal, July 2010.
+> **공개 데이터셋 공식 출처 (References):**  
+> - **Le2i:** I. Charfi, J. Miteran, J. Dubois, M. Atri, R. Tourki, *"Optimised spatio-temporal descriptors for real-time fall detection: comparison of SVM and Adaboost based classification"*, *Journal of Electronic Imaging (JEI)*, vol. 22, no. 4, pp. 043007, 2013.  
+> - **UR Fall:** B. Kwolek, M. Kępski, *"Human fall detection on embedded platform using depth maps and wireless accelerometer"*, *Computer Methods and Programs in Biomedicine*, vol. 117, no. 3, pp. 489–501, 2014.  
+> - **MCFD:** E. Auvinet, C. Rougier, J. Meunier, A. St-Arnaud, J. Rousseau, *"Multiple cameras fall dataset"*, Technical report 1350, DIRO - Université de Montréal, July 2010.
 
 #### 최종 `stage3_dataset.npz` 규모 및 학습 설정
 * **텐서 규격:** `(N, 38, 20)` (`C=38` 피처, `T=20` 프레임 = 2.0초 @ 10 FPS)
