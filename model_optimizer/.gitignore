@@ -1,0 +1,122 @@
+
+# ==================================================
+# Still-Safe | Model Optimizer
+# ==================================================
+
+# --------------------------------------------------
+# Python Environment
+# --------------------------------------------------
+.venv/
+venv/
+venv313/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# --------------------------------------------------
+# Environment Variables & Secrets
+# --------------------------------------------------
+.env
+.env.*
+!.env.example
+secrets/
+
+# --------------------------------------------------
+# Datasets & Symbolic Links
+# --------------------------------------------------
+datasets/**/raw/
+datasets/**/processed/*
+!datasets/**/processed/data.yaml
+!datasets/**/processed/.gitkeep
+
+*.cache
+*.zip
+*.tar.gz
+
+# --------------------------------------------------
+# Model Weights & Checkpoints
+# --------------------------------------------------
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# --------------------------------------------------
+# Exported & Optimized Models
+# --------------------------------------------------
+*.onnx
+*.engine
+*.trt
+*.tflite
+*.rknn
+*.hef
+*_ncnn_model/
+*_openvino_model/
+*_saved_model/
+*_torchscript*
+
+# --------------------------------------------------
+# Training & Knowledge Distillation Results
+# --------------------------------------------------
+results/
+runs/
+outputs/
+checkpoints/
+wandb/
+mlruns/
+lightning_logs/
+
+# --------------------------------------------------
+# Logs & Profiling
+# --------------------------------------------------
+logs/
+*.log
+*.prof
+*.nsys-rep
+*.ncu-rep
+*.trace.json
+events.out.tfevents.*
+
+# --------------------------------------------------
+# Temporary Numerical Data
+# --------------------------------------------------
+*.npy
+*.npz
+*.tmp
+*.temp
+
+# --------------------------------------------------
+# IDE & Operating System
+# --------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.bak
+
+# Test images and generated outputs
+test/samples/
+test/outputs/
+test/videos/
+
+
+# --------------------------------------------------
+# Directory Placeholders
+# --------------------------------------------------
+!.gitkeep
+
+
+# Generated calibration datasets
+/datasets/**/calibration/calibration_*/
+
+# IMX500 exports and device packages
+*_imx_model/
+*.rpk

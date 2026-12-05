@@ -1,0 +1,20 @@
+# Still-Safe | IMX500 Quantization Configuration
+
+# Model
+model: models/hand/distillation/distillation_best.pt
+
+# Calibration Dataset
+data: datasets/hand/calibration/calibration_300/data.yaml
+fraction: 1.0
+
+# Quantization
+format: imx
+quantize: 8
+imgsz: 320
+device: 0
+
+# Post-processing
+nms: true
+conf: 0.25
+iou: 0.7
+max_det: 10

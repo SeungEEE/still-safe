@@ -1,0 +1,39 @@
+
+# Model and Dataset
+model: models/hand/student/student_n_initial.pt
+data: datasets/hand/processed/data.yaml
+task: segment
+
+# Knowledge Distillation
+distill_model: models/hand/teacher/teacher_best.pt
+dis: 8.0
+
+# Training
+epochs: 30
+imgsz: 640
+batch: 1
+device: 0
+workers: 2
+amp: true
+seed: 42
+deterministic: true
+pretrained: true
+resume: false
+
+# Optimizer
+optimizer: AdamW
+lr0: 0.001
+lrf: 0.01
+weight_decay: 0.0005
+
+# Validation
+val: true
+patience: 10
+
+# Output
+project: results/hand
+name: kd_x_to_n
+save: true
+save_period: 5
+plots: true
+exist_ok: false

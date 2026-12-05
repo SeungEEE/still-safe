@@ -1,0 +1,27 @@
+
+# Model & Dataset
+model: models/hand/teacher/yolo11x-seg.pt
+data: datasets/hand/processed/data.yaml
+
+# Training
+epochs: 100
+imgsz: 320
+batch: 2
+device: 0
+amp: true
+seed: 42
+cache: false
+
+# Training Control
+patience: 15
+warmup_epochs: 3.0
+close_mosaic: 10
+
+# Checkpoint
+save: true
+save_period: 10
+plots: true
+
+# Output
+project: results/hand
+name: teacher_integrated

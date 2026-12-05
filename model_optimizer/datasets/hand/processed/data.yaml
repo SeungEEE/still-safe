@@ -1,0 +1,33 @@
+
+# ==================================================
+# Still-Safe | Hand Segmentation Dataset
+# ==================================================
+# Unified dataset configuration for hand segmentation.
+# Used for teacher training, student training,
+# knowledge distillation and model evaluation.
+
+# Dataset root
+path: /home/erencha/still-safe/model_optimizer/datasets/hand/processed
+
+# Training datasets
+train:
+  - dataset_01_yolo/train.txt
+  - dataset_02/images/train
+  - dataset_03_splits/fold_01/train.txt
+
+# Validation datasets
+val:
+  - dataset_01_yolo/val.txt
+  - dataset_02/images/val
+  - dataset_03_splits/fold_01/val.txt
+
+# Test datasets
+test:
+  - dataset_03/yolo/images/test
+
+# Number of classes
+nc: 1
+
+# Class names
+names:
+  0: hand
