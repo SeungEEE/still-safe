@@ -5,7 +5,7 @@ import numpy as np
 
 @dataclass
 class StructureObservation:
-    homography: np.ndarray
+    homography: np.ndarray | None
     controls_px: np.ndarray
     metrics: dict
 
@@ -85,9 +85,16 @@ class ZoneLatch:
         observation = observe()
         if observation is None:
             self.samples.clear()
+            self.metrics = {}
             self.state,self.reason = 'UNCONFIRMED','fixed structures not detected'
             return None
         self.metrics = dict(observation.metrics)
+        if (observation.homography is None
+                or self.metrics.get('status','TRACKED') != 'TRACKED'):
+            self.samples.clear()
+            self.state = 'UNCONFIRMED'
+            self.reason = self.metrics.get('reason','fixed structure tracking failed')
+            return None
         h = np.asarray(observation.homography,float)
         controls = np.asarray(observation.controls_px,float)
         if (h.shape!=(3,3) or not np.isfinite(h).all() or controls.ndim!=2

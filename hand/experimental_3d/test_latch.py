@@ -1,6 +1,7 @@
 """Meaningful checks for motor gating, frozen coordinates and fixed patch support."""
 import contextlib
 import io
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,7 +14,7 @@ from .io import load,save
 from .latch import ZoneLatch,StructureObservation,motion_state
 from .manual_motion import ManualTimeline
 from .structure import StaticStructureTracker
-from .locked_preview import render
+from .locked_preview import render,observe_structure,transform_geometry,overlay
 from .offline import prepare
 from .tracking import Motion
 
@@ -135,6 +136,8 @@ class LatchTests(unittest.TestCase):
                 config=load(root/'prepare/sample_0000_template.json')
                 config.update(danger_px=[[80,30],[240,30],[240,50],[80,50]],
                               warning_px=[[80,50],[240,50],[240,60],[80,60]],
+                              pinch_line_px=[[80,40],[240,40]],
+                              approach_px=[[160,140],[160,60]],
                               reference_region_px=[[20,65],[299,65],[299,174],[20,174]])
                 save(root/'annotation.json',config)
                 settings=dict(schema_version=1,provenance='manual_video_intervals',source_sha256=config['source_sha256'],
@@ -152,6 +155,89 @@ class LatchTests(unittest.TestCase):
             self.assertEqual(report['locked_coordinate_updates'],0)
             self.assertEqual(report['detector_calls_by_motor_state'].get('moving',0),0)
             self.assertGreater(report['states']['UNCONFIRMED'],0)
+            rows=[json.loads(line) for line in (root/'comparison.jsonl').read_text().splitlines()]
+            for row in rows:
+                for key in ('danger_px','warning_px','pinch_line_px','approach_px'):
+                    self.assertEqual(key in row,row['state']=='LOCKED')
+            failed=[row for row in rows if row['tracking_status']=='INSUFFICIENT_REFERENCE']
+            self.assertTrue(failed)
+            self.assertTrue(all(row['state']=='UNCONFIRMED' and 'homography' not in row for row in failed))
+
+    def zone_config(self):
+        return dict(danger_px=[[80,30],[240,30],[240,50],[80,50]],
+                    warning_px=[[80,50],[240,50],[240,60],[80,60]],
+                    pinch_line_px=[[80,40],[240,40]],
+                    approach_px=[[160,140],[160,60]])
+
+    def test_strict_tracker_latch_motion_failure_recovery_and_shared_geometry(self):
+        ref=self.texture();config=self.zone_config()
+        tracker=StaticStructureTracker(ref,self.regions,[])
+        latch=self.make_latch()
+        def update(t,motor,frame,visible=None):
+            return latch.update(t,motor,lambda:observe_structure(frame,config,tracker,visible))
+        for i in range(5):h=update(i*.1,'stationary',ref)
+        self.assertEqual(latch.state,'LOCKED')
+        frozen=transform_geometry(config,h,ref.shape)
+        with patch.object(tracker,'estimate',side_effect=AssertionError('redundant detection')):
+            for t in (.5,.6):
+                h=update(t,'stationary',np.zeros_like(ref))
+                for key,points in transform_geometry(config,h,ref.shape).items():
+                    np.testing.assert_array_equal(points,frozen[key])
+            self.assertIsNone(update(.7,'moving',ref))
+        self.assertIsNone(latch.homography)
+        np.testing.assert_array_equal(overlay(ref,config,None),ref)
+        self.assertIsNone(update(.8,'stationary',ref))
+        # Even an unchanged image cannot confirm if only the left support is visible.
+        self.assertIsNone(update(.9,'stationary',ref,[0]))
+        self.assertEqual(latch.metrics['status'],'INSUFFICIENT_REFERENCE')
+        self.assertEqual(latch.state,'UNCONFIRMED')
+        turn=np.array([[1.,0.,3.],[0.,1.,2.]])
+        shifted=cv2.warpAffine(ref,turn,ref.shape[1::-1])
+        for t in (1.,1.1):self.assertIsNone(update(t,'stationary',shifted))
+        self.assertIsNone(update(1.2,'stationary',np.zeros_like(ref)))
+        self.assertEqual(len(latch.samples),0)
+        for t in (1.3,1.4):self.assertIsNone(update(t,'stationary',shifted))
+        h=update(1.5,'stationary',shifted)
+        self.assertIsNotNone(h,latch.reason)
+        self.assertEqual(latch.confirmations,2)
+        projected=transform_geometry(config,h,ref.shape)
+        for key,points in projected.items():
+            np.testing.assert_allclose(points,np.array(config[key])+[3,2],atol=.5)
+        with patch.object(tracker,'estimate',side_effect=AssertionError('unknown motor detection')):
+            self.assertIsNone(update(1.6,'unavailable',ref))
+        self.assertIsNone(latch.homography)
+
+    def test_failure_status_and_invalid_geometry_never_latch(self):
+        ref=self.texture();config=self.zone_config()
+        tracker=StaticStructureTracker(ref,self.regions,[])
+        for result,expected in (
+                ((np.eye(3),dict(status='INSUFFICIENT_REFERENCE',reason='left only')),'INSUFFICIENT_REFERENCE'),
+                ((np.array([[1.,0.,500.],[0.,1.,0.],[0.,0.,1.]]),dict(status='TRACKED')),'INVALID_GEOMETRY')):
+            latch=self.make_latch()
+            with patch.object(tracker,'estimate',return_value=result):
+                for i in range(6):
+                    h=latch.update(i*.1,'stationary',lambda:observe_structure(ref,config,tracker))
+                    self.assertIsNone(h)
+            self.assertEqual(latch.state,'UNCONFIRMED')
+            self.assertEqual(latch.metrics['status'],expected)
+            self.assertEqual(len(latch.samples),0)
+            self.assertEqual(latch.confirmations,0)
+
+    def test_a_and_c_are_included_in_stability_controls_and_failures_clear_metrics(self):
+        ref=self.texture();config=self.zone_config()
+        tracker=StaticStructureTracker(ref,self.regions,[])
+        observation=observe_structure(ref,config,tracker)
+        self.assertIsNotNone(observation.homography,observation.metrics)
+        for key in ('pinch_line_px','approach_px'):
+            for point in config[key]:
+                self.assertTrue(np.any(np.linalg.norm(observation.controls_px-point,axis=1)<.1))
+        latch=self.make_latch()
+        latch.update(0,'stationary',lambda:observation)
+        latch.update(.1,'stationary',lambda:observation)
+        self.assertEqual(latch.metrics['status'],'TRACKED')
+        latch.update(.2,'stationary',lambda:None)
+        self.assertEqual(latch.metrics,{})
+        self.assertEqual(len(latch.samples),0)
 
 
 if __name__=='__main__':unittest.main()

@@ -17,18 +17,59 @@ from .preview import caption, tint
 from .structure import StaticStructureTracker
 
 
+GEOMETRY_FIELDS = ('danger_px','warning_px','pinch_line_px','approach_px')
+
+
+def transform_geometry(config,h,shape):
+    """Project zones, nip line A and approach direction C with one transform.
+
+    Exclusion masks constrain tracking evidence, never these output geometries.
+    """
+    geometry = {key:warp_points(config[key],h) for key in GEOMETRY_FIELDS}
+    for key,points in geometry.items():
+        if key in ('pinch_line_px','approach_px'):
+            if len(points)!=2 or np.linalg.norm(points[1]-points[0])<2:
+                raise ValueError('invalid transformed line A or direction C')
+        elif (len(points)<3 or not cv2.isContourConvex(points.astype(np.float32))
+              or cv2.contourArea(points.astype(np.float32))<4):
+            raise ValueError('invalid transformed zone polygon')
+    danger,warning = [polygon_mask(shape,geometry[k]) for k in GEOMETRY_FIELDS[:2]]
+    if not danger.any() or not warning.any() or (danger|warning).mean()>.85:
+        raise ValueError('invalid candidate zone visibility/coverage')
+    return geometry
+
+
+def observe_structure(frame,config,structure,visible_regions=None):
+    """Adapt the strict tracker to the existing latch, preserving failure details."""
+    h,metrics = structure.estimate(frame,visible_regions=visible_regions)
+    metrics = dict(metrics)
+    if h is None or metrics.get('status')!='TRACKED':
+        return StructureObservation(None,np.empty((0,2)),metrics)
+    try:
+        geometry = transform_geometry(config,h,frame.shape)
+        controls = np.concatenate(list(geometry.values())
+            +[warp_points(region,h) for region in structure.regions])
+    except (ValueError,cv2.error) as exc:
+        metrics.update(status='INVALID_GEOMETRY',reason=str(exc))
+        return StructureObservation(None,np.empty((0,2)),metrics)
+    return StructureObservation(h,controls,metrics)
+
+
 def overlay(frame,config,h):
     view = frame.copy()
     if h is None:
         return view
-    dp,wp = [warp_points(config[key],h) for key in ('danger_px','warning_px')]
+    geometry = transform_geometry(config,h,frame.shape)
+    dp,wp = [geometry[key] for key in ('danger_px','warning_px')]
     danger = polygon_mask(frame.shape,dp)
     warning = polygon_mask(frame.shape,wp)&~danger
-    if not (danger.any() or warning.any()) or (danger|warning).mean()>.85:
-        raise ValueError('invalid candidate zone visibility/coverage')
     view = tint(view,danger,warning)
     for points,color in ((dp,(0,0,255)),(wp,(0,255,255))):
         cv2.polylines(view,[np.rint(np.clip(points,-10000,10000)).astype(np.int32)],True,color,1)
+    a,c = [np.rint(np.clip(geometry[key],-10000,10000)).astype(np.int32)
+           for key in ('pinch_line_px','approach_px')]
+    cv2.line(view,tuple(a[0]),tuple(a[1]),(255,0,255),1)
+    cv2.arrowedLine(view,tuple(c[0]),tuple(c[1]),(255,255,0),1,tipLength=.12)
     return view
 
 
@@ -46,8 +87,6 @@ def validate_manual_regions(config,shape):
                     or not np.isfinite(points).all() or np.any(points<0)
                     or np.any(points>=shape[1::-1]) or not cv2.isContourConvex(points.astype(np.float32))):
                 raise ValueError(f'invalid manual polygon in {group}')
-    if len(config['static_regions_px'])<2:
-        raise ValueError('at least two separated fixed structures required')
 
 
 def baseline_rows(path,source_sha256,expected,fps):
@@ -78,8 +117,6 @@ def render(video,annotation,motion,output,baseline=None):
     validate_manual_regions(manual,ref.shape)
     structure=StaticStructureTracker(ref,manual['static_regions_px'],manual['excluded_regions_px'])
     latch=ZoneLatch(**manual['latch'])
-    controls=np.concatenate([np.asarray(config[k],float) for k in ('danger_px','warning_px')]
-                             +[np.asarray(r,float) for r in manual['static_regions_px']])
     cap=open_video(video)
     fps,expected=cap.get(cv2.CAP_PROP_FPS),int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     if not np.isfinite(fps) or fps<=0:
@@ -110,14 +147,9 @@ def render(video,annotation,motion,output,baseline=None):
                 motor=timeline.at(at)
                 detection={}
                 def observe():
-                    h,metrics=structure.estimate(frame)
-                    detection.update(metrics)
-                    if h is None:return None
-                    try:
-                        overlay(frame,config,h)  # Validate before any candidate can latch.
-                        points=warp_points(controls,h)
-                    except (ValueError,cv2.error):return None
-                    return StructureObservation(h,points,metrics)
+                    observation=observe_structure(frame,config,structure)
+                    detection.update(observation.metrics)
+                    return observation
                 calls=latch.detections
                 h=latch.update(at,motor,observe)
                 if latch.detections!=calls:state_calls[motor]+=1
@@ -154,12 +186,13 @@ def render(video,annotation,motion,output,baseline=None):
                 row=dict(frame=count,time_s=at,motor_state=motor,state=latch.state,reason=latch.reason,
                          confirmations=latch.confirmations,locked_at=latch.locked_at,
                          detector_called=bool(detection),detection=detection,
+                         tracking_status=latch.metrics.get('status'),
                          stable_samples=len(latch.samples),before_fit=old_h is not None)
                 if old_h is not None:
                     row['before_danger_px']=warp_points(config['danger_px'],old_h).tolist()
                 if h is not None:
-                    row.update(homography=h.tolist(),danger_px=warp_points(config['danger_px'],h).tolist(),
-                               warning_px=warp_points(config['warning_px'],h).tolist())
+                    geometry=transform_geometry(config,h,frame.shape)
+                    row.update(homography=h.tolist(),**{key:points.tolist() for key,points in geometry.items()})
                 log.write(json.dumps(row,allow_nan=False)+'\n')
                 if count%125==0 or (changed and latch.state in ('LOCKED','MOVING')):
                     write_image(output.with_name(f'{output.stem}_{count:04d}.jpg'),result)
