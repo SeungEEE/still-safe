@@ -1,3 +1,13 @@
+"""
+train_pipeline/eval_events.py
+-----------------------------
+[역할]
+배포용 Stage 2 ONNX 모델(`fall_stgcn_le.onnx` 등)을 두 가지 관점에서 정량 평가하는 스크립트입니다.
+1. 윈도우 샘플 단위 평가 (`stage3_dataset.npz`의 `X_test`, 1,136개 샘플): 3클래스 리포트 + 이진 낙상 요약(PR-AUC 포함)
+2. 영상(이벤트) 단위 실시간 시뮬레이션 평가 (`stage2_keypoints.npz` Test 30개 영상):
+   임계값(`[0.55, 0.65, 0.75]`)과 연속 트리거(`streak=2`) 조합으로 `DEFAULT_FALL_PROB_THRESH=0.65` 근거 검증
+"""
+
 import os
 import sys
 import argparse
@@ -25,13 +35,35 @@ ONNX_PATH = os.path.join(ROOT_DIR, "deploy", "models", "fall_arfdnet.onnx")
 
 
 def softmax(logits: np.ndarray) -> np.ndarray:
+    """
+    2차원 로짓 배열 `(N, C)`에 수치 안정(max-shifted) Softmax를 적용해 확률 분포로 변환합니다.
+
+    - 입력 (Input): `logits` — np.ndarray, shape `(N, C)`
+    - 처리 역할: 행별 최댓값을 빼 `exp()` 오버플로를 방어한 뒤 합이 1인 확률로 정규화
+    - 출력 (Output): np.ndarray, shape `(N, C)`
+    """
     e = np.exp(logits - np.max(logits, axis=1, keepdims=True))
     return e / np.sum(e, axis=1, keepdims=True)
 
 
 def run_onnx_batch1(sess, in_name: str, X: np.ndarray) -> np.ndarray:
-    """batch_size=1 고정 ONNX 모델용 안전 추론 헬퍼"""
+    """
+    고정 배치(`batch_size=1`)로 변환된 ONNX 모델에 대해 다수 샘플 `(N, C, T)`을 1개씩 안전 추론합니다.
+
+    - 입력 (Input):
+      * sess    : ort.InferenceSession — 로드된 Stage 2 ONNX 세션
+      * in_name : str — 모델 입력 텐서 이름 (예: `"input"`)
+      * X       : np.ndarray, shape `(N, C, T)` — 평가용 시계열 윈도우 배치
+    - 처리 역할:
+      모델 기대 채널 수(`expected_c`)에 맞춰 슬라이싱 호환성 보정 후, 1샘플 `(1, C, T)`씩 순회 추론해 결합
+    - 출력 (Output): `logits` — np.ndarray, shape `(N, num_classes)`
+
+    [설계 의도]
+    실시간 배포 모델이 `batch=1` 고정 형상으로 내보내졌으므로 `X` 전체를 한 번에 넘기면 ORT shape 오류가 납니다.
+    `X[i : i + 1]`로 슬라이싱해 배치 축을 유지한 채 안전하게 전체 테스트셋을 평가합니다.
+    """
     expected_c = sess.get_inputs()[0].shape[1]
+    # [채널 호환 방어] 과거 42D/38D 등 채널 수가 다른 데이터셋과 모델 조합 시 입력 채널 수를 안전 정렬
     if isinstance(expected_c, int) and X.shape[1] != expected_c:
         X = X[:, :expected_c, :]
     X = X.astype(np.float32)
@@ -40,7 +72,13 @@ def run_onnx_batch1(sess, in_name: str, X: np.ndarray) -> np.ndarray:
 
 
 def get_test_video_ids(s2):
-    """step3_build_dataset.py와 동일한 seed=42 분할로 Test 영상 ID 복원"""
+    """
+    `step3_build_dataset.py`와 동일한 `seed=42` 계층 분할(70/15/15)로 Le2i Test 영상 ID 목록을 복원합니다.
+
+    - 입력 (Input): `s2` — `stage2_keypoints.npz` NpzFile 객체 (`n_videos`, `y_0..y_{n-1}`)
+    - 처리 역할: 낙상 영상과 정상 영상을 각각 `seed=42`로 셔플해 마지막 15%(Test 30개 영상) 인덱스 추출
+    - 출력 (Output): `list[int]` — Test 분할에 속한 영상 ID 목록 (낙상 15 + 정상 15)
+    """
     n_videos = int(s2["n_videos"])
     y_seqs = [s2[f"y_{i}"] for i in range(n_videos)]
 
@@ -58,14 +96,33 @@ def get_test_video_ids(s2):
 
 
 def evaluate_video_events(sess, in_name, feats, labels, thr=0.65, trigger_streak=2):
+    """
+    단일 영상의 38D 피처 시퀀스에 대해 슬라이딩 윈도우 실시간 추론과 연속 트리거(streak)를 시뮬레이션합니다.
+
+    - 입력 (Input):
+      * sess, in_name  : ONNX 세션 및 입력 이름
+      * feats          : np.ndarray, shape `(T, 38)` — 영상 전체 프레임의 38D 피처 시퀀스
+      * labels         : np.ndarray, shape `(T,)`    — 프레임별 정답 라벨 (0=Normal, 1=Falling, 2=Fallen)
+      * thr            : float — 낙상 합산 확률 `1 - p_normal` 판정 임계값 (기본 0.65)
+      * trigger_streak : int   — 연속 양성 프레임 트리거 수 (기본 2 = 0.2초)
+    - 처리 역할:
+      1) 텐서 변화: `(T, 38)` -> 슬라이딩 윈도우 `(T-19, 38, 20)` -> ONNX `(T-19, 3)` -> `fall_probs (T-19,)`
+      2) `fall_probs >= thr`가 `trigger_streak`회 연속 발생 시 감지 프레임 기록
+      3) 낙상 영상은 GT 낙상 구간 `[gt_start - 5, gt_end + 15]`(-0.5초~+1.5초 허용) 내 감지 시 TP,
+         정상 영상은 1회라도 감지 시 FP로 판정
+    - 출력 (Output):
+      * `(has_gt_fall: bool, hit: bool, detected_frames: list[int], max_prob: float)`
+    """
     in_shape = sess.get_inputs()[0].shape
     win_size = int(in_shape[2]) if isinstance(in_shape[2], int) else 20
 
     T = len(feats)
+    # [예외 방어] 영상 길이가 윈도우(20프레임)보다 짧으면 슬라이딩 윈도우 생성 불가 -> 미탐 처리 반환
     if T < win_size:
         has_gt = bool(np.sum(labels) > 0)
         return has_gt, False, [], 0.0
 
+    # 텐서 차원 변화: (T, 38) -> 각 시점 t의 최근 20프레임 전치 (38, 20)을 스택 -> (T - win_size + 1, 38, 20)
     windows = np.stack(
         [feats[t - (win_size - 1) : t + 1].T for t in range(win_size - 1, T)],
         axis=0,
@@ -74,6 +131,7 @@ def evaluate_video_events(sess, in_name, feats, labels, thr=0.65, trigger_streak
     logits = run_onnx_batch1(sess, in_name, windows)
     probs = softmax(logits)
 
+    # 3클래스 모델은 Falling(1)+Fallen(2) 합산 확률 = 1 - p(Normal), 2클래스 모델은 p(class 1) 사용
     fall_probs = (1.0 - probs[:, 0]) if probs.shape[1] >= 3 else probs[:, 1]
 
     streak = 0
@@ -93,6 +151,7 @@ def evaluate_video_events(sess, in_name, feats, labels, thr=0.65, trigger_streak
     if has_gt_fall:
         fall_indices = np.where(labels > 0)[0]
         gt_start, gt_end = int(fall_indices[0]), int(fall_indices[-1])
+        # [시간 허용 오차] 실제 낙상 전조(-0.5초) ~ 바닥 안착 직후(+1.5초) 구간 내 경보 발생을 정상 감지로 인정
         in_range = any((gt_start - 5) <= f <= (gt_end + 15) for f in detected_frames)
         return has_gt_fall, in_range, detected_frames, max_prob
     else:
@@ -100,6 +159,14 @@ def evaluate_video_events(sess, in_name, feats, labels, thr=0.65, trigger_streak
 
 
 def eval_stage3_windows(sess, in_name):
+    """
+    `stage3_dataset.npz`의 테스트 윈도우 샘플(`X_test`, 1,136개)에 대해 3클래스 및 이진 낙상 지표를 출력합니다.
+
+    - 입력 (Input): sess (`ort.InferenceSession`), in_name (`str`)
+    - 처리 역할: `X_test (1136, 38, 20)` 전체 추론 후 3클래스 Classification Report 및
+                 이진 낙상(Falling+Lying vs Normal) Accuracy/Precision/Recall/F1/PR-AUC/혼동행렬 출력
+    - 출력 (Output): None (콘솔 출력)
+    """
     if not os.path.exists(STAGE3_PATH):
         return
 
@@ -142,6 +209,15 @@ def eval_stage3_windows(sess, in_name):
 
 
 def main():
+    """
+    CLI 인자를 파싱해 지정된 ONNX 모델의 윈도우 단위 평가 및 30개 영상 이벤트 시뮬레이션을 실행합니다.
+
+    - 입력 (CLI): `--onnx` (평가할 ONNX 파일 경로), `--streak` (연속 트리거 프레임 수, 기본 2)
+    - 처리 역할:
+      1) `eval_stage3_windows()`로 미지 피험자 `p4` 윈도우 정량 평가
+      2) `thr in [0.55, 0.65, 0.75]` 스윕으로 영상 단위 Recall/Precision/F1/PR-AUC 및 오경보·미탐 목록 출력
+    - 출력 (Output): None (콘솔 출력)
+    """
     parser = argparse.ArgumentParser(description="ARFDNetLite ONNX 이벤트 및 윈도우 정량 평가")
     parser.add_argument("--onnx", type=str, default=ONNX_PATH, help="평가할 ONNX 모델 경로")
     parser.add_argument("--streak", type=int, default=2, help="연속 양성 프레임 트리거 수")
