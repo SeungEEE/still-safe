@@ -9,7 +9,7 @@ import numpy as np
 
 MOTION_FILE = Path(__file__).resolve().parent / "camera_motion.json"
 DETECT_FPS = 5
-CONFIRM_COUNT = 5
+CONFIRM_COUNT = 3
 
 
 @dataclass(frozen=True)
@@ -272,12 +272,36 @@ class TapeZoneTracker:
         now = time.monotonic() if now is None else now
         shape = frame.shape[:2]
         source_gap = self.last_frame is not None and now - self.last_frame > 2.0
-        if shape != self.shape or source_gap or motion != self.previous_motion:
-            self.reset(clear_reference=(shape != self.shape or source_gap))
+
+        # 같은 위치에서 이동 → 정지한 경우,
+        # 이동 중 마지막으로 정상 검출한 구역을 그대로 확정한다.
+        keep_on_stop = (
+            shape == self.shape
+            and not source_gap
+            and self.previous_motion is not None
+            and self.previous_motion.state == "moving"
+            and motion.state == "stationary"
+            and motion.position is not None
+            and motion.position == self.previous_motion.position
+            and self.available
+            and valid_lines(self.lines, shape)
+        )
+
+        if keep_on_stop:
+            self.samples.clear()
+            self.locked = True
+        elif (
+            shape != self.shape
+            or source_gap
+            or motion != self.previous_motion
+        ):
+            self.reset(
+                clear_reference=(shape != self.shape or source_gap)
+            )
+
         self.last_frame = now
         self.shape = shape
         self.previous_motion = motion
-
         if motion.state not in ("moving", "stationary") or motion.position is None:
             self.reset()
             self.mode = "MOTOR STATE UNAVAILABLE"
@@ -300,7 +324,7 @@ class TapeZoneTracker:
         if not valid_lines(lines, shape):
             self.samples.clear()
             self.mode = ("MOVING - BOUNDARIES UNAVAILABLE" if motion.state == "moving"
-                         else "CALIBRATING 0/5 - CHECK TAPES")
+                        else f"CALIBRATING 0/{CONFIRM_COUNT} - CHECK TAPES")
             return self
 
         self.reference_lines = lines
