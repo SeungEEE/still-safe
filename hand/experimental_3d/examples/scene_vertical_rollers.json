@@ -1,0 +1,14 @@
+{
+  "provenance": "estimated",
+  "notes": "STRUCTURE EXAMPLE ONLY. All mm dimensions including 400 are unmeasured guesses; not fitted to video. X=roller axis/right, Y=front/operator, Z=up. Origin=assumed nip midpoint. Rollers are metadata; only danger/warning boxes are projected.",
+  "rollers": [
+    {"name": "upper", "axis": [1, 0, 0], "length_mm": 400, "diameter_mm": 80, "center_mm": [0, 0, 45]},
+    {"name": "lower", "axis": [1, 0, 0], "length_mm": 400, "diameter_mm": 80, "center_mm": [0, 0, -45]}
+  ],
+  "pinch_point_mm": [0, 0, 0],
+  "approach_direction": [0, -1, 0],
+  "danger": {"min_mm": [-200, -25, -15], "max_mm": [200, 25, 15]},
+  "warning": {"min_mm": [-230, 25, -40], "max_mm": [230, 220, 80]},
+  "near_mm": 30,
+  "max_image_fraction": 0.85
+}

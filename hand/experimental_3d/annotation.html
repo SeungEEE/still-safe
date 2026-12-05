@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>저장 영상 구역 지정</title>
+<style>body{font:16px system-ui;max-width:1000px;margin:24px auto;background:#19202c;color:#eee}canvas{max-width:100%;border:1px solid #aaa;cursor:crosshair}button,select{font:inherit;margin:8px;padding:6px}pre{white-space:pre-wrap}a{color:#acf}</style>
+<h1>UNCALIBRATED · 임시 시각 정합</h1>
+<p>영상 한 프레임의 픽셀 구역 지정입니다. 3D 복원·실측·손 깊이 판정이 아닙니다. 모든 점은 원본 픽셀 좌표로 저장됩니다.</p>
+<p>위험·경고는 꼭짓점 3개 이상을 둘레 순서로 지정하세요. 추적 기준 영역은 <b>같은 평면의 고정 프레임</b>에서 고르고 회전 롤러·손·그림자·반사를 제외하세요. 끼임선은 양 끝 2점, 접근 화살표는 시작→끝 2점입니다.</p>
+<label>편집 대상 <select id="field"><option value="danger_px">빨강: 위험 다각형</option><option value="warning_px">노랑: 경고 다각형</option><option value="reference_region_px">초록: 평면 추적 기준 영역</option><option value="pinch_line_px">자홍: 끼임선 양 끝</option><option value="approach_px">하늘: 손 접근 시작→끝</option></select></label>
+<button id="undo">마지막 점 삭제</button><button id="clear">현재 대상 비우기</button><button id="download">JSON 저장</button>
+<label>기존 JSON 가져오기 <input id="import" type="file" accept=".json"></label>
+<p id="position"></p><canvas id="canvas"></canvas><pre id="data"></pre>
+<script id="payload" type="application/json">__PAYLOAD__</script>
+<script>
+const payload=JSON.parse(document.getElementById('payload').textContent);
+let config=payload.config; const c=document.getElementById('canvas'),ctx=c.getContext('2d'),img=new Image();
+const colors={danger_px:'#f44',warning_px:'#ff4',reference_region_px:'#4f8',pinch_line_px:'#f4f',approach_px:'#4df'};
+function draw(){ctx.drawImage(img,0,0);for(const [k,col] of Object.entries(colors)){const pts=config[k]||[];ctx.strokeStyle=col;ctx.fillStyle=col;ctx.lineWidth=2;ctx.beginPath();pts.forEach(([x,y],i)=>{if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y)});if(k.endsWith('region_px')||k==='danger_px'||k==='warning_px')ctx.closePath();ctx.stroke();pts.forEach(([x,y],i)=>{ctx.beginPath();ctx.arc(x,y,3,0,7);ctx.fill();ctx.fillText(`${k}:${i+1}`,x+4,y-5)});}document.getElementById('data').textContent=JSON.stringify(config,null,2);}
+img.onload=()=>{c.width=img.width;c.height=img.height;draw()};img.src=payload.image;
+c.onclick=e=>{const r=c.getBoundingClientRect(),x=Math.round((e.clientX-r.left)*c.width/r.width),y=Math.round((e.clientY-r.top)*c.height/r.height);(config[document.getElementById('field').value]??=[]).push([x,y]);draw()};
+c.onmousemove=e=>{const r=c.getBoundingClientRect();document.getElementById('position').textContent=`원본 좌표 x=${Math.round((e.clientX-r.left)*c.width/r.width)}, y=${Math.round((e.clientY-r.top)*c.height/r.height)}`};
+document.getElementById('undo').onclick=()=>{config[document.getElementById('field').value]?.pop();draw()};
+document.getElementById('clear').onclick=()=>{config[document.getElementById('field').value]=[];draw()};
+document.getElementById('download').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)],{type:'application/json'}));a.download='annotation.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
+document.getElementById('import').onchange=async e=>{try{const value=JSON.parse(await e.target.files[0].text());if(value.source_sha256!==config.source_sha256||value.reference_frame!==config.reference_frame)throw Error('영상 또는 기준 프레임이 다릅니다');config=value;draw()}catch(err){alert(err.message)}};
+</script>

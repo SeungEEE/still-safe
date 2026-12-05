@@ -1,0 +1,9 @@
+{
+  "provenance": "estimated",
+  "roller": {"length_mm": 400, "length_status": "unmeasured_estimate", "diameter_mm": 80, "center_mm": [0, 160, 900]},
+  "pinch_point_mm": [0, 120, 900],
+  "danger": {"min_mm": [-200, 90, 875], "max_mm": [200, 145, 925]},
+  "warning": {"min_mm": [-240, 45, 830], "max_mm": [240, 175, 970]},
+  "near_mm": 30,
+  "max_image_fraction": 0.85
+}

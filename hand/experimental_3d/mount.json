@@ -1,0 +1,7 @@
+{
+  "provenance": "simulated",
+  "pan": {"zero_deg": 61.5, "sign": 1, "axis": [0, -1, 0], "pivot_mm": [0, 0, 0]},
+  "tilt": {"zero_deg": 135, "sign": 1, "axis": [1, 0, 0], "pivot_mm": [0, 0, 35]},
+  "home_position_mm": [0, -110, 65],
+  "home_rvec_deg": [0, 0, 0]
+}

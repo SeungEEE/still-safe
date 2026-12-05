@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "provenance": "manual_video_intervals",
+  "source_sha256": "5398d8ef0d602a8fa7119096eda63f61e358cf7e62916410445aa3b3a056b2c0",
+  "intervals": [
+    {
+      "start_s": 0,
+      "end_s": 7,
+      "state": "stationary"
+    },
+    {
+      "start_s": 7,
+      "end_s": 37,
+      "state": "moving"
+    },
+    {
+      "start_s": 37,
+      "end_s": 52.4,
+      "state": "stationary"
+    }
+  ],
+  "static_regions_px": [
+    [
+      [
+        150,
+        118
+      ],
+      [
+        210,
+        118
+      ],
+      [
+        210,
+        178
+      ],
+      [
+        150,
+        178
+      ]
+    ],
+    [
+      [
+        570,
+        120
+      ],
+      [
+        628,
+        120
+      ],
+      [
+        628,
+        180
+      ],
+      [
+        570,
+        180
+      ]
+    ]
+  ],
+  "excluded_regions_px": [
+    [
+      [
+        0,
+        0
+      ],
+      [
+        639,
+        0
+      ],
+      [
+        639,
+        116
+      ],
+      [
+        0,
+        116
+      ]
+    ],
+    [
+      [
+        211,
+        50
+      ],
+      [
+        569,
+        50
+      ],
+      [
+        569,
+        479
+      ],
+      [
+        211,
+        479
+      ]
+    ]
+  ],
+  "latch": {
+    "settle_s": 0.6,
+    "stable_s": 0.8,
+    "min_samples": 8,
+    "tolerance_px": 1.5,
+    "detect_interval_s": 0.12,
+    "max_gap_s": 0.5
+  },
+  "notes": "MANUAL SIMULATION, not historical motor telemetry. Moving 7-37s conservatively covers visually changing viewpoint including short pauses and final settling. Other intervals are manually treated as stationary. Green regions are fixed support/tape endpoints. Red exclusion top covers rollers; central exclusion covers reviewed hand approach envelope. These are recording-specific manual masks, not automatic segmentation. Regions are valid for the near-home stationary views only; other views must remain unconfirmed. No camera_motion.json read."
+}

@@ -1,0 +1,8 @@
+{
+  "provenance": "simulated",
+  "notes": "STRUCTURE EXAMPLE ONLY. All axis positions, home position, motor zeros and signs are unmeasured. Machine Z is up, optical +Z points down at home. Home camera Y points toward machine -Y. Bracket protrudes toward machine +Y. Not connected to saved-video replay.",
+  "pan": {"zero_deg": 61.5, "sign": 1, "axis": [0, 0, 1], "pivot_mm": [0, 0, 700]},
+  "tilt": {"zero_deg": 135, "sign": 1, "axis": [1, 0, 0], "pivot_mm": [0, 200, 680]},
+  "home_position_mm": [0, 250, 650],
+  "home_rvec_deg": [180, 0, 0]
+}

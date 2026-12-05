@@ -1,0 +1,7 @@
+{
+  "provenance": "simulated",
+  "image_size": [640, 480],
+  "crop_xywh": [0, 0, 4056, 3040],
+  "matrix": [[560, 0, 320], [0, 560, 240], [0, 0, 1]],
+  "distortion": [0, 0, 0, 0, 0]
+}

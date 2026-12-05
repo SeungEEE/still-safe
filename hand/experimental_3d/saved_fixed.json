@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "provenance": "temporary_visual_alignment",
+  "source_sha256": "f06db4f48c16b472dc1177b5e71f13301101d4de21952f2c8049706530ecf3ac",
+  "source_name": "fixed.mkv",
+  "reference_frame": 0,
+  "image_size": [
+    640,
+    480
+  ],
+  "reference_image_sha256": "3a770ea2748120c1b7545deb15c0a6ab276f7c3b32abf62820c04babf0de38c4",
+  "geometry_confirmation": "USER CONFIRMED NIP A / APPROACH C",
+  "danger_px": [
+    [
+      178,
+      76
+    ],
+    [
+      604,
+      92
+    ],
+    [
+      604,
+      112
+    ],
+    [
+      178,
+      96
+    ]
+  ],
+  "warning_px": [
+    [
+      178,
+      96
+    ],
+    [
+      604,
+      112
+    ],
+    [
+      604,
+      182
+    ],
+    [
+      178,
+      166
+    ]
+  ],
+  "reference_region_px": [
+    [
+      175,
+      110
+    ],
+    [
+      610,
+      110
+    ],
+    [
+      610,
+      158
+    ],
+    [
+      175,
+      158
+    ]
+  ],
+  "pinch_line_px": [
+    [
+      178,
+      86
+    ],
+    [
+      604,
+      102
+    ]
+  ],
+  "approach_px": [
+    [
+      410,
+      360
+    ],
+    [
+      410,
+      190
+    ]
+  ],
+  "notes": "User confirmed nip candidate A and approach C on confirm_geometry.png. Danger +/-10px vertically around A, warning extends 70px toward operator; pixel margins are provisional, not user-measured. Planar ROI is the apparent fixed support/tape strip, coplanarity unverified; excludes rotating roller surface. No 3D reconstruction or hand assessment."
+}
