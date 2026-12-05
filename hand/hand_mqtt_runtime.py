@@ -1,3 +1,5 @@
+"""최신 판정만 보관하고, 구역 변경·하트비트 시 별도 스레드에서 발행한다."""
+
 import json
 import threading
 import time
@@ -5,7 +7,9 @@ import time
 import paho.mqtt.client as mqtt
 from common.messages import SCHEMA, check
 
+
 class HandMQTT:
+    """연결 여부와 판정 유효성을 분리해 신선한 판정 전에는 offline을 유지한다."""
     HOST = "192.168.10.10"
     DATA_TOPIC = "stillsafe/hand"
     STATUS_TOPIC = "stillsafe/status/hand"
@@ -47,9 +51,7 @@ class HandMQTT:
             self.online = False
             self.last_zone = None
             self.last_sent = 0.0
-            client.publish(
-                self.STATUS_TOPIC, "offline", qos=1, retain=True
-            )
+            self._publish_status("offline", client)
             self.connected.set()
         self.wake.set()
 
@@ -60,6 +62,7 @@ class HandMQTT:
         print("[MQTT] 연결 종료 — 자동 재연결 대기", flush=True)
 
     def update(self, zone, hands, danger_pixels, warning_pixels):
+        """벽시계는 메시지 시각에, 단조 시계는 내부 유효기간 판정에 쓴다."""
         if zone == "outer":
             zone = "visible"
         data = {
@@ -77,11 +80,18 @@ class HandMQTT:
         with self.lock:
             self.latest = (time.monotonic(), data)
         self.wake.set()
-    
+
     def invalidate(self):
+        """구역 미확정·추론 중단 시 과거의 SAFE를 다시 전송하지 않게 한다."""
         with self.lock:
             self.latest = None
         self.wake.set()
+
+    def _publish_status(self, status, client=None):
+        """상태·유언의 QoS/retain 계약은 판정 데이터의 계약과 별개다."""
+        if client is None:
+            client = self.client
+        return client.publish(self.STATUS_TOPIC, status, qos=1, retain=True)
 
     def _run(self):
         while not self.stop_event.is_set():
@@ -100,12 +110,7 @@ class HandMQTT:
 
                 if not fresh:
                     if self.online:
-                        self.client.publish(
-                            self.STATUS_TOPIC,
-                            "offline",
-                            qos=1,
-                            retain=True,
-                        )
+                        self._publish_status("offline")
                         self.online = False
                         self.last_zone = None
                         print(
@@ -144,9 +149,7 @@ class HandMQTT:
                 self.last_sent = now
 
                 if not self.online:
-                    self.client.publish(
-                        self.STATUS_TOPIC, "online", qos=1, retain=True
-                    )
+                    self._publish_status("online")
                     self.online = True
 
                 print(
@@ -161,9 +164,7 @@ class HandMQTT:
         self.worker.join(timeout=2)
         try:
             if self.connected.is_set():
-                info = self.client.publish(
-                    self.STATUS_TOPIC, "offline", qos=1, retain=True
-                )
+                info = self._publish_status("offline")
                 info.wait_for_publish(timeout=2)
         finally:
             self.client.disconnect()

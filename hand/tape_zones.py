@@ -9,16 +9,18 @@ import numpy as np
 
 MOTION_FILE = Path(__file__).resolve().parent / "camera_motion.json"
 DETECT_FPS = 5
-CONFIRM_COUNT = 3
+CONFIRM_COUNT = 5
 
 
 @dataclass(frozen=True)
 class Motion:
+    """각도는 실측값이 아닌 제어 측 지령값이며, 무효·만료는 기본값으로 나타낸다."""
     state: str = "unavailable"
     position: tuple | None = None
 
 
 def read_motion(path=MOTION_FILE, now=None, timeout=1.0):
+    """벽시계 기준 기록 시각을 검사해 오래된 각도로 구역을 고정하지 않는다."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         age = (time.time() if now is None else now) - float(data["timestamp"])
@@ -117,6 +119,7 @@ def find_line(mask, width, height):
 
 
 def detect_tapes(frame):
+    """BGR 영상에서 빨간선을 찾고 작업자 쪽으로 평행한 경고선을 만든다."""
     height, width = frame.shape[:2]
     warning_gap = 25 * width / 320
     small = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
@@ -237,6 +240,11 @@ def make_zone_masks(shape, lines):
 
 
 class TapeZoneTracker:
+    """이동 중에는 매번 갱신하고, 정지 상태의 안정된 경계는 고정한다.
+
+    선 좌표와 구역 마스크는 원본 영상 기준이다. 고정 뒤에는 검출을
+    생략하므로 손이 테이프를 가려도 구역이 유지된다.
+    """
     def __init__(self, detector=detect_tapes, detect_fps=DETECT_FPS):
         self.detector = detector
         self.interval = 1.0 / detect_fps
@@ -256,11 +264,12 @@ class TapeZoneTracker:
         return self.danger is not None
 
     def reset(self, clear_reference=False):
+        """판정을 무효화하되, 요청이 없으면 화면 안내용 경계는 남긴다."""
         self.locked = False
         self.samples.clear()
         self.danger = self.warning = None
         self.lines = (None, None)
-        # Boundary invalidation must not bypass the detection rate limit.
+        # 무효화 후에도 last_detect를 남겨 정지 상태의 검출 주기를 보존한다.
         if clear_reference:
             self.reference_lines = (None, None)
 
@@ -334,6 +343,11 @@ class TapeZoneTracker:
             self.mode = "MOVING - UPDATING"
             return self
 
+        self._confirm_stationary_lines(lines, shape)
+        return self
+
+    def _confirm_stationary_lines(self, lines, shape):
+        """좌표 흔들림이 허용 폭을 넘으면 연속 확인을 현재 표본부터 다시 센다."""
         values = np.array([*lines[0], *lines[1]], dtype=np.float64)
         self.samples.append(values)
         if np.max(np.ptp(np.stack(self.samples), axis=0)) > max(5.0, shape[1] * 0.02):
@@ -348,10 +362,13 @@ class TapeZoneTracker:
                 self.locked = True
                 self.mode = "LOCKED"
             self.samples.clear()
-        return self
 
     def classify(self, hand_mask):
-        """확정 전/경계 실패는 None: 호출 측에서 SAFE 판정·전송을 막는다."""
+        """사용할 구역이 없으면 None을 반환해 호출 측의 SAFE 전송을 막는다.
+
+        이동 중 유효한 경계도 판정에 사용하며, 겹침이 한 픽셀이라도 있으면
+        위험을 경고보다 우선한다.
+        """
         if not self.available:
             return None
         if hand_mask.shape != self.shape:

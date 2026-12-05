@@ -1,19 +1,25 @@
 """IMX500 손 마스크 + 모터 연동 테이프 구역 + MQTT + 원본/관제 스트림."""
-import time
-import threading
 import copy
+import threading
+import time
 
 import cv2
 import numpy as np
 
-from common.mjpeg import start_mjpeg_server
+from common.mjpeg import (
+    start_mjpeg_server,
+    SIZE as MJPEG_SIZE,
+    QUALITY as MJPEG_QUALITY,
+)
 from hand.tape_zones import TapeZoneTracker, read_motion, draw_zones
 
 SIZE = 320
 CONF = 0.5
 MODEL = "/home/linux/models/imx500/v5_320/packaged/network.rpk"
 
+
 class CameraWorker:
+    """촬영 요청은 반드시 해제하고, 추론 결과는 최신 한 건만 공유한다."""
     def __init__(self, camera, device):
         self.camera = camera
         self.device = device
@@ -78,6 +84,7 @@ class CameraWorker:
             with self.condition:
                 self.error = error
                 self.condition.notify_all()
+
     def get_frame(self):
         with self.condition:
             return self.latest_frame
@@ -95,6 +102,7 @@ class CameraWorker:
             self.view_frame = frame
 
     def next_result(self):
+        """조건 변수로 새 버전을 기다리고, 수신 측 예외는 판정 측에 전달한다."""
         with self.condition:
             self.condition.wait_for(
                 lambda: self.version != self.consumed
@@ -117,6 +125,11 @@ class CameraWorker:
 
 
 def restore_hand_mask(outputs, shape):
+    """320×320 모델 좌표에서 합친 마스크를 원본 (높이, 너비)로 확장한다.
+
+    손 클래스 0·신뢰도 0.5 이상만 쓰며, logit > 0과 박스의 반열린
+    범위를 적용한다. 겹친 손도 구역 판정에서는 하나의 합집합으로 취급한다.
+    """
     boxes, scores, classes, coeffs, proto = outputs
     keep = np.flatnonzero(
         (scores >= CONF) & (classes == 0) & np.isfinite(boxes).all(axis=1)
@@ -131,10 +144,10 @@ def restore_hand_mask(outputs, shape):
     yy, xx = np.ogrid[:SIZE, :SIZE]
     proto_flat = proto.reshape(proto.shape[0], -1)
 
-    for i in keep:
-        logits = (coeffs[i] @ proto_flat).reshape(proto.shape[1:])
+    for detection_index in keep:
+        logits = (coeffs[detection_index] @ proto_flat).reshape(proto.shape[1:])
         logits = cv2.resize(logits, (SIZE, SIZE))
-        x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
+        x1, y1, x2, y2 = np.clip(boxes[detection_index], 0, SIZE)
 
         union_small |= (
             (logits > 0)
@@ -153,6 +166,7 @@ def restore_hand_mask(outputs, shape):
 
 
 def draw_preview(frame, mask, boxes, keep, tracker, result):
+    """전달받은 스냅샷을 그려 판정과 표시가 같은 시점의 상태를 사용하게 한다."""
     vis = draw_zones(frame, tracker)
     height, width = frame.shape[:2]
     zone = result[0] if result is not None else None
@@ -163,14 +177,19 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
     contours, _ = cv2.findContours(mask.astype(np.uint8),
                                    cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(vis, contours, -1, color, 1)
-    for i in keep:
-        x1, y1, x2, y2 = np.clip(boxes[i], 0, SIZE)
+    for detection_index in keep:
+        x1, y1, x2, y2 = np.clip(boxes[detection_index], 0, SIZE)
         p1 = (int(np.clip(round(x1 * width / SIZE), 0, width - 1)),
               int(np.clip(round(y1 * height / SIZE), 0, height - 1)))
         p2 = (int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
               int(np.clip(round(y2 * height / SIZE), 0, height - 1)))
         cv2.rectangle(vis, p1, p2, color, 1)
-        # 상태에 따라 배너 색상 변경.
+    return _draw_status_banner(vis, zone, len(keep))
+
+
+def _draw_status_banner(vis, zone, hand_count):
+    """경계 미확정과 SAFE를 구분하고, 긴 문구도 영상 너비 안에 맞춘다."""
+    width = vis.shape[1]
     banner_color = (
         (0, 0, 230) if zone == "inner" else
         (0, 145, 255) if zone == "middle" else
@@ -184,7 +203,7 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
         "SAFE"
     )
 
-    text = f"{status} | Hands: {len(keep)}"
+    text = f"{status} | Hands: {hand_count}"
     font = cv2.FONT_HERSHEY_SIMPLEX
     font_scale = 0.65
     thickness = 2
@@ -223,9 +242,8 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
     return vis
 
 
-
 class PreviewWorker:
-    """Render only the latest immutable snapshot, at most 15 times per second."""
+    """최신 스냅샷만 지정 FPS 이하로 그린다. 기본 15, 통합 실행에서는 30이다."""
     def __init__(self, camera_worker, fps=15):
         self.camera_worker = camera_worker
         self.interval = 1.0 / fps
@@ -240,8 +258,8 @@ class PreviewWorker:
         self.thread.start()
 
     def submit(self, frame, mask, boxes, keep, tracker, result):
-        # Arrays are replaced, never modified, after submission. Copy only
-        # tracker attributes so the renderer never reads changing state.
+        # 제출한 배열은 이후 수정하지 않고 교체한다. 추적기 속성은 얕게 복사해
+        # 판정 스레드의 상태 변경이 그리기 도중 섞이지 않게 한다.
         snapshot = copy.copy(tracker)
         with self.condition:
             self.pending = (frame, mask, boxes, keep, snapshot, result)
@@ -282,6 +300,50 @@ class PreviewWorker:
         with self.condition:
             self.condition.notify_all()
         self.thread.join(timeout=2)
+
+
+def make_jpeg_source(get_frame, label):
+    """MJPEG pump가 시청자 있을 때 호출하며, 압축 시간만 별도로 기록한다."""
+    samples = []
+    last_log = time.monotonic()
+
+    def get_jpeg():
+        nonlocal last_log
+
+        frame = get_frame()
+        if frame is None:
+            return None
+
+        if (frame.shape[1], frame.shape[0]) != MJPEG_SIZE:
+            frame = cv2.resize(frame, MJPEG_SIZE)
+
+        started = time.perf_counter()
+        ok, buffer = cv2.imencode(
+            ".jpg",
+            frame,
+            [cv2.IMWRITE_JPEG_QUALITY, MJPEG_QUALITY],
+        )
+        duration_ms = (time.perf_counter() - started) * 1000
+
+        if not ok:
+            return None
+
+        samples.append(duration_ms)
+        now = time.monotonic()
+        if now - last_log >= 5:
+            print(
+                f"[JPEG:{label}] "
+                f"압축 평균={np.mean(samples):.2f}ms | "
+                f"P95={np.percentile(samples, 95):.2f}ms | "
+                f"측정={len(samples)}회",
+                flush=True,
+            )
+            samples.clear()
+            last_log = now
+
+        return buffer.tobytes()
+
+    return get_jpeg
 
 
 def main():
