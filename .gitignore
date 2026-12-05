@@ -31,3 +31,6 @@ logs/
 
 # 블랙박스(위험 순간 앞뒤 녹화) (recorder/)
 recordings/
+
+# hand_detection
+hand/camera_motion.json

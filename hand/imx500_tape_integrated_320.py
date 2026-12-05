@@ -360,7 +360,7 @@ def main():
         picam2 = Picamera2(imx500.camera_num)
         config = picam2.create_preview_configuration(
             main={"size": (640, 480), "format": "RGB888"},
-            controls={"FrameRate": 30}, buffer_count=2,
+            controls={"FrameRate": 30}, buffer_count=4,
         )
         picam2.configure(config)
         full_sensor = (0, 0, 4056, 3040)
