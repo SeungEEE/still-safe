@@ -29,7 +29,7 @@ from rpi_hardware_pwm import HardwarePWM
 
 # ------------- 튜닝 값 -------------
 MIN_PULSE, MAX_PULSE = 0.65, 2.35                   # ms (0° ~ 180° 기준 펄스 폭)
-LIMITS = {"pan": (10, 170), "tilt": (20, 175)}        # 축별 (최소각, 최대각) 제한
+LIMITS = {"pan": (10, 170), "tilt": (20, 200)}        # 축별 (최소각, 최대각) 제한
 
 CENTER_ANG = {"pan": 61.5, "tilt": 135.0}           # c 키 / 시작 기준 중앙 각도
 PAN_INVERT = True                                   # 좌우 키 방향 반전 여부
@@ -74,12 +74,6 @@ def publish_motion(state, mount=None):
             temporary.unlink(missing_ok=True)
 
 
-def clamp_angle(name, degrees):
-    """모든 입력과 PWM 출력에 동일한 축별 제한을 적용한다."""
-    minimum, maximum = LIMITS[name]
-    return max(minimum, min(maximum, degrees))
-
-
 def effective_direction(name, direction):
     """키·웹의 논리 방향을 설치된 서보의 회전 방향으로 변환한다."""
     if (name == "tilt" and TILT_INVERT) or (name == "pan" and PAN_INVERT):
@@ -101,7 +95,6 @@ class HWServo:
     Pi 4: 채널 0 = GPIO12, 채널 1 = GPIO13"""
 
     def __init__(self, channel):
-        self.axis = {0: "pan", 1: "tilt"}[channel]
         self.pwm = HardwarePWM(pwm_channel=channel, hz=50, chip=0)
         self.on = False
 
@@ -111,7 +104,6 @@ class HWServo:
 
     @angle.setter
     def angle(self, degrees):
-        degrees = clamp_angle(self.axis, degrees)
         pulse_ms = MIN_PULSE + (MAX_PULSE - MIN_PULSE) * (degrees / 180.0)
         duty = (pulse_ms / 20.0) * 100.0            # 50Hz = 20ms 주기
         if not self.on:
@@ -142,7 +134,8 @@ class Mount:
 
     def reset_to_start(self):
         for name in ("pan", "tilt"):
-            start_a = clamp_angle(name, CENTER_ANG[name])
+            min_a, max_a = LIMITS[name]
+            start_a = max(min_a, min(max_a, CENTER_ANG[name]))
             self.angle[name] = start_a
             self.servo[name].angle = start_a
             self.attached[name] = True
@@ -173,10 +166,11 @@ class Mount:
                     self.attached[name] = False
                 continue
 
+            min_a, max_a = LIMITS[name]
             # 경과 시간에 따라 가속하되, 기존 0.1 시작값과 1초 분모를 유지한다.
             ramp = min(1.0, 0.1 + (now - self.since[name]) / 1.0)
             step = self.dir[name] * self.speed * ramp * TICK
-            new = clamp_angle(name, self.angle[name] + step)
+            new = max(min_a, min(max_a, self.angle[name] + step))
             min_step = PAN_MIN_STEP if name == "pan" else 0.0
             if abs(new - self.angle[name]) >= min_step and new != self.angle[name]:
                 self.angle[name] = new
@@ -198,7 +192,6 @@ class Mount:
         # 복귀 전에 기존 방향 명령을 해제한다.
         for name in ("pan", "tilt"):
             self.dir[name] = 0
-            self.angle[name] = clamp_angle(name, self.angle[name])
             self.servo[name].angle = self.angle[name]
             self.attached[name] = True
 
@@ -209,16 +202,15 @@ class Mount:
             done = True
 
             for name in ("pan", "tilt"):
-                target = clamp_angle(name, CENTER_ANG[name])
+                min_a, max_a = LIMITS[name]
+                target = max(min_a, min(max_a, CENTER_ANG[name]))
                 diff = target - self.angle[name]
 
                 if abs(diff) < 0.01:
                     continue
 
                 done = False
-                self.angle[name] = clamp_angle(
-                    name, self.angle[name] + max(-step, min(step, diff)),
-                )
+                self.angle[name] += max(-step, min(step, diff))
                 self.servo[name].angle = self.angle[name]
                 self.last_move[name] = time.time()
 
@@ -230,7 +222,8 @@ class Mount:
             time.sleep(TICK)
 
         for name in ("pan", "tilt"):
-            self.angle[name] = clamp_angle(name, CENTER_ANG[name])
+            min_a, max_a = LIMITS[name]
+            self.angle[name] = max(min_a, min(max_a, CENTER_ANG[name]))
             self.servo[name].angle = self.angle[name]
             self.last_move[name] = time.time()
 

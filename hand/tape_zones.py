@@ -35,7 +35,7 @@ def read_motion(path=MOTION_FILE, now=None, timeout=1.0):
 
 
 def find_line(mask, width, height):
-    """주축별 중심점을 직교 회귀해 수직 테이프도 같은 기준으로 추정한다."""
+    """테이프 영역의 열별 중심점을 이용해 직선을 계산한다."""
     count, labels, stats, _ = cv2.connectedComponentsWithStats(
         mask, connectivity=8,
     )
@@ -45,52 +45,45 @@ def find_line(mask, width, height):
     for label in range(1, count):
         x, y, box_width, box_height, area = stats[label]
 
-        if max(box_width, box_height) < 30 or area < 80:
+        # 검출 영상 320px 기준 최소 가로 길이.
+        if box_width < 30 or area < 80:
             continue
 
-        ys, xs = np.where(labels == label)
-        points = np.column_stack((xs, ys)).astype(np.float64)
-        # PCA는 후보의 실제 길이/두께와 주축만 추정한다.
-        _, vectors = np.linalg.eigh(np.cov(points, rowvar=False))
-        direction = vectors[:, -1]
-        normal = np.array([-direction[1], direction[0]])
-        length = float(np.ptp(points @ direction))
-        thickness = float(np.ptp(points @ normal))
-        if length < 30 or length < 2 * thickness:
-            continue
-        candidates.append((length, area, points, direction))
+        candidates.append((label, box_width, area))
 
     if not candidates:
         return None
 
-    _, _, points, direction = max(candidates, key=lambda item: item[:2])
-    # 수평에 가까우면 열별, 수직에 가까우면 행별 중앙값을 사용한다.
-    axis = int(abs(direction[1]) > abs(direction[0]))
-    positions = np.unique(points[:, axis])
-    centers = np.empty((len(positions), 2), dtype=np.float64)
-    centers[:, axis] = positions
-    centers[:, 1 - axis] = [
-        np.median(points[points[:, axis] == value, 1 - axis])
-        for value in positions
-    ]
-    if len(centers) < 20:
+    # 가로로 가장 길게 이어진 색 영역을 선택한다.
+    selected = max(
+        candidates,
+        key=lambda item: (item[1], item[2]),
+    )[0]
+
+    ys, xs = np.where(labels == selected)
+    columns = np.unique(xs).astype(np.float64)
+
+    # 각 열에서 테이프의 가운데 위치를 구한다.
+    centers = np.array([
+        np.median(ys[xs == column])
+        for column in columns
+    ], dtype=np.float64)
+
+    if len(columns) < 20:
         return None
 
-    keep = np.ones(len(centers), dtype=bool)
-
-    def fit():
-        vx, vy, x, y = cv2.fitLine(
-            centers[keep].astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01,
-        ).ravel()
-        return np.array([vx, vy], dtype=np.float64), np.array([x, y])
+    keep = np.ones(len(columns), dtype=bool)
 
     # 중심점에서 벗어난 돌출 부분의 영향을 줄인다.
     for _ in range(3):
         if np.count_nonzero(keep) < 20:
             return None
 
-        direction, origin = fit()
-        residual = (centers - origin) @ [-direction[1], direction[0]]
+        slope, intercept = np.polyfit(
+            columns[keep], centers[keep], 1,
+        )
+
+        residual = centers - (slope * columns + intercept)
         offset = np.median(residual[keep])
         mad = np.median(np.abs(residual[keep] - offset))
 
@@ -101,19 +94,28 @@ def find_line(mask, width, height):
     if np.count_nonzero(keep) < 20:
         return None
 
-    direction, origin = fit()
-    # 기존 왼쪽→오른쪽/아래쪽 법선 정의 유지. 정확한 수직은 위→아래.
-    if abs(direction[0]) < 1e-6:
-        direction = np.array([0., 1.])
-    elif direction[0] < 0:
-        direction = -direction
-    along = (centers[keep] - origin) @ direction
-    if np.ptp(along) < 30:
+    slope, intercept = np.polyfit(
+        columns[keep], centers[keep], 1,
+    )
+
+    if abs(np.degrees(np.arctan(slope))) > 60:
         return None
 
-    endpoints = origin + np.array([along.min(), along.max()])[:, None] * direction
-    endpoints *= [width / mask.shape[1], height / mask.shape[0]]
-    return tuple(endpoints.ravel())
+    x1 = float(columns[keep].min())
+    x2 = float(columns[keep].max())
+
+    if x2 - x1 < 30:
+        return None
+
+    scale_x = width / mask.shape[1]
+    scale_y = height / mask.shape[0]
+
+    return (
+        x1 * scale_x,
+        (slope * x1 + intercept) * scale_y,
+        x2 * scale_x,
+        (slope * x2 + intercept) * scale_y,
+    )
 
 
 def detect_tapes(frame):
@@ -168,23 +170,11 @@ def valid_lines(lines, shape):
     if red is None or yellow is None:
         return False
     for line in lines:
-        if len(line) != 4 or not np.isfinite(line).all():
+        if len(line) != 4 or not np.isfinite(line).all() or line[2] <= line[0]:
             return False
-    direction = np.array(red[2:], dtype=np.float64) - red[:2]
-    other = np.array(yellow[2:], dtype=np.float64) - yellow[:2]
-    length, other_length = np.linalg.norm(direction), np.linalg.norm(other)
-    if length < 1 or other_length < 1:
-        return False
-    if direction[0] < 0 or (direction[0] == 0 and direction[1] <= 0):
-        return False
-    direction /= length
-    other /= other_length
-    # 경고선은 같은 방향의 평행선이어야 한다. 수직선도 나눗셈 없이 검증한다.
-    if np.linalg.norm(direction - other) > 1e-3:
-        return False
-    normal = np.array([-direction[1], direction[0]])
-    gaps = (np.array(yellow).reshape(2, 2) - red[:2]) @ normal
-    return bool(np.all(gaps > 2.0))
+    # 기존 시험과 동일하게 화면 양끝에서 빨강이 노랑 위인지 확인한다.
+    return all(line_y_at(red, x) + 2 < line_y_at(yellow, x)
+               for x in (0, shape[1] - 1))
 
 
 def make_zone_masks(shape, lines):

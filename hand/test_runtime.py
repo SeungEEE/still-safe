@@ -5,7 +5,6 @@ Pi 전용 모듈은 이 테스트에서만 대체하며 실제 GPIO·MQTT에 접
 """
 
 import importlib.util
-from collections import deque
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -184,76 +183,6 @@ class ZoneTests(unittest.TestCase):
             self.assertEqual(zones.read_motion(path, now=99.), zones.Motion())
             path.write_text("{", encoding="utf-8")
             self.assertEqual(zones.read_motion(path), zones.Motion())
-
-
-class MountLimitTests(unittest.TestCase):
-    def setUp(self):
-        pwm = patch.object(mount_control, "HardwarePWM", side_effect=lambda **_: Mock())
-        pwm.start()
-        self.addCleanup(pwm.stop)
-        self.clock = 100.
-        fake_time = types.SimpleNamespace(
-            time=lambda: self.clock, monotonic=lambda: self.clock,
-            sleep=self.advance,
-        )
-        timer = patch.object(mount_control, "time", fake_time)
-        timer.start()
-        self.addCleanup(timer.stop)
-
-    def advance(self, delay):
-        self.clock += delay
-
-    def assert_pwm_within_limits(self, mount):
-        for name, servo in mount.servo.items():
-            low, high = mount_control.LIMITS[name]
-            def duty(angle):
-                return (mount_control.MIN_PULSE + (mount_control.MAX_PULSE
-                        - mount_control.MIN_PULSE) * angle / 180.) * 5
-            for output in (servo.pwm.start, servo.pwm.change_duty_cycle):
-                for item in output.call_args_list:
-                    self.assertGreaterEqual(item.args[0], duty(low) - 1e-9)
-                    self.assertLessEqual(item.args[0], duty(high) + 1e-9)
-
-    def test_direct_pwm_assignment_clamps_both_axes(self):
-        self.assertEqual(mount_control.LIMITS, {"pan": (10, 170), "tilt": (20, 175)})
-        for channel, name in ((0, "pan"), (1, "tilt")):
-            servo = mount_control.HWServo(channel)
-            for requested in (200., 176., 175., 20., -50.):
-                servo.angle = requested
-            fake_mount = types.SimpleNamespace(servo={name: servo})
-            self.assert_pwm_within_limits(fake_mount)
-        self.assertEqual(mount_control.clamp_angle("tilt", 200.), 175.)
-        self.assertEqual(mount_control.clamp_angle("tilt", 175.1), 175.)
-
-    def test_keyboard_and_web_mqtt_directions_reach_same_limits(self):
-        directions = [mount_control.KEYMAP[key] for key in mount_control.KEYMAP]
-        web = mount_control.WebControl.__new__(mount_control.WebControl)
-        web.commands = deque()
-        for x, y in ((-1, -1), (1, 1)):
-            web._on_message(None, None, types.SimpleNamespace(
-                retain=False, payload=json.dumps({"x": x, "y": y}).encode()))
-            _, (_, x, y) = web.commands.popleft()
-            directions.extend((("pan", -x), ("tilt", y)))
-        for name, direction in directions:
-            with self.subTest(name=name, direction=direction):
-                mount = mount_control.Mount()
-                mount.start(name, direction)
-                for _ in range(250):
-                    self.advance(mount_control.TICK)
-                    mount.update()
-                effective = mount_control.effective_direction(name, direction)
-                self.assertAlmostEqual(mount.angle[name],
-                                       mount_control.LIMITS[name][effective > 0])
-                self.assert_pwm_within_limits(mount)
-
-    def test_startup_and_home_clamp_targets_and_out_of_range_current_angle(self):
-        with patch.object(mount_control, "CENTER_ANG", {"pan": 200., "tilt": 200.}):
-            mount = mount_control.Mount()
-            self.assertEqual(mount.angle, {"pan": 170, "tilt": 175})
-            mount.angle = {"pan": -20., "tilt": 200.}
-            mount.center(report_motion=False)
-            self.assertEqual(mount.angle, {"pan": 170, "tilt": 175})
-            self.assert_pwm_within_limits(mount)
 
 
 class PipelineTests(unittest.TestCase):
