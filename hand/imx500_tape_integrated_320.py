@@ -351,7 +351,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--retain-locked-zones", action="store_true",
-        help="비교 실험 전용: 최초 LOCKED 구역을 이동/정지 후에도 유지 (롤러·모터 비가동 시험용)",
+        help="비교 실험 전용: 최초 LOCKED 후 이동 중 구역 갱신, 정지 후 재확정 생략 (롤러·모터 비가동 시험용)",
     )
     return parser.parse_args(argv)
 
@@ -366,7 +366,7 @@ def main(*, retain_locked_zones=False):
     servers = []
     tracker = TapeZoneTracker(retain_locked_zones=retain_locked_zones)
     if retain_locked_zones:
-        print("[ZONE EXPERIMENT] retain_locked_zones=True | 영상 좌표 고정 실험; 롤러·모터 비가동 상태에서만 시험", flush=True)
+        print("[ZONE EXPERIMENT] retain_locked_zones=True | 이동 중 구역 갱신, 정지 후 재확정 생략; 롤러·모터 비가동 상태에서만 시험", flush=True)
     try:
         imx500 = IMX500(MODEL)
         picam2 = Picamera2(imx500.camera_num)

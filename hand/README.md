@@ -37,17 +37,21 @@ JPEG pump daemon이 남는 기존 문제는 별도 미해결 항목이며 이 �
 실측 FPS, RAW/VIEW 압축 로그, 모터 이동·정지 전환과 5회 확인, 테이프 가림 및
 카메라/모터 상태 단절 후 재확정을 확인해야 한다.
 
-## 최초 LOCKED 구역 유지 비교 실험
+## 정지 후 구역 재확정 생략 비교 실험
 
 기본값은 위의 현재 동작이다. `--retain-locked-zones`를 명시하면 최초 정지 상태에서
-5Hz 이하로 연속 5회 확인한 구역을 이후 이동·정지와 지령 각도 변경에도 유지한다.
-이동 중과 정지 직후 모두 `reset`, 검출, 5회 확인을 생략하며 `lines`,
-`reference_lines`, `danger`, `warning`과 `locked=True`를 그대로 보존한다.
+5Hz 이하로 연속 5회 확인한 뒤 `locked=True`를 유지한다. 이후 이동 중에는 기본
+모드와 같은 검출·좌표 갱신·마스크 생성 경로를 매 입력 프레임 실행한다. 별도 각도
+변환은 없으며 현재 영상의 테이프 검출 결과로 `lines`, `reference_lines`, `danger`,
+`warning`을 갱신한다. 이동 중 검출이 실패하면 마지막 유효 결과를 유지한다.
+정지하면 마지막 유효 좌표·마스크를 보존하고 추가 검출과 5회 확인을 생략한다.
+정지 지령 각도가 마지막 이동 지령과 달라도 재확정하지 않는다. 다시 이동하면
+매 프레임 갱신을 재개하며 정상 입력의 반복 이동·정지에서는 `reset`을 호출하지 않는다.
 최초 LOCKED 전 이동 시에는 검출·판정을 사용하지 않고 정지 후 5회 확인부터 시작한다.
 `CONFIRM_COUNT`와 기본 모드의 재확정 경로는 변경하지 않는다.
 
-실제 롤러와 모터가 작동하지 않는 상태에서만 비교한다. 좌표 유지로 실제 롤러와
-구역 표시가 어긋날 수 있다. 이 플래그 자체는 하드웨어나 MQTT 출력을 차단하지 않는다.
+실제 롤러와 모터가 작동하지 않는 상태에서만 비교한다. 검출 실패 시 마지막 유효
+결과 유지로 구역 표시가 어긋날 수 있다. 이 플래그 자체는 하드웨어나 MQTT 출력을 차단하지 않는다.
 장비 없는 검증은 아래 명령만 사용한다. 가짜 영상과 모터 상태, 대체 검출기를 사용하며
 카메라·GPIO·MQTT에 연결하지 않는다.
 
@@ -69,13 +73,15 @@ python3 -m hand.imx500_tape_integrated_320 --retain-locked-zones
 
 로그 `[ZONE EXPERIMENT]`는 `INITIAL LOCKED`, `MOVING`, `STOPPED`를 기록한다.
 `STOPPED`는 JSON의 `stationary` 상태다. 전환 로그의 `retained`,
-`redetection_skipped`, `coordinates_preserved`, `LOCKED`와 `red`/`warning` 좌표로
-유지 여부를 비교한다. 이동 중 매 프레임 로그를 반복하지 않는다.
+`redetection_skipped`, `tracking_enabled`, `coordinates_preserved`, `LOCKED`와
+`red`/`warning` 좌표로 유지 여부를 비교한다. 최초 확정 이후 MOVING은
+`tracking_enabled=True`, `redetection_skipped=False`이며 STOPPED는 그 반대다.
+좌표 로그는 전환 프레임 검출 전의 최신 유효 결과다. 이동 중 매 프레임 로그를 반복하지 않는다.
 
 영상 크기 변경, 2초 초과 프레임 단절, 모터 상태 만료/무효, 명시적 `invalidate()`는
 실험 모드에서도 기존처럼 구역을 무효화한다. 이 경우 정지 상태에서 다시 5회 확인한다.
 통합 루프의 2초 초과 추론 출력 단절도 `tracker.invalidate()`를 호출한다.
-따라서 이 실험은 정상 입력이 이어지는 동안 이동·정지로 인한 재계산만 생략한다.
+따라서 이 실험은 정상 입력이 이어지는 동안 정지 후 재검출·재확정만 생략한다.
 
 상태 전달은 `camera_tilt.main()`/`center_and_report()`/`Mount.center()`의
 `publish_motion()` → `camera_motion.json` → `read_motion()` →
