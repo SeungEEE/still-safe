@@ -1,4 +1,5 @@
 """IMX500 손 마스크 + 모터 연동 테이프 구역 + MQTT + 원본/관제 스트림."""
+import argparse
 import copy
 import threading
 import time
@@ -346,7 +347,16 @@ def make_jpeg_source(get_frame, label):
     return get_jpeg
 
 
-def main():
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--retain-locked-zones", action="store_true",
+        help="비교 실험 전용: 최초 LOCKED 구역을 이동/정지 후에도 유지 (롤러·모터 비가동 시험용)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(*, retain_locked_zones=False):
     # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
     from picamera2 import Picamera2
     from picamera2.devices import IMX500
@@ -354,7 +364,9 @@ def main():
 
     sender = worker = preview = picam2 = None
     servers = []
-    tracker = TapeZoneTracker()
+    tracker = TapeZoneTracker(retain_locked_zones=retain_locked_zones)
+    if retain_locked_zones:
+        print("[ZONE EXPERIMENT] retain_locked_zones=True | 영상 좌표 고정 실험; 롤러·모터 비가동 상태에서만 시험", flush=True)
     try:
         imx500 = IMX500(MODEL)
         picam2 = Picamera2(imx500.camera_num)
@@ -504,5 +516,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(retain_locked_zones=parse_args().retain_locked_zones)
 

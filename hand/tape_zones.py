@@ -243,9 +243,14 @@ class TapeZoneTracker:
 
     선 좌표와 구역 마스크는 원본 영상 기준이다. 고정 뒤에는 검출을
     생략하므로 손이 테이프를 가려도 구역이 유지된다.
+    retain_locked_zones=True는 최초 정지 확정 구역을 이동·정지 후에도
+    유지하는 비교 실험이다. 입력 무효화와 크기 변경은 계속 검사한다.
     """
-    def __init__(self, detector=detect_tapes, detect_fps=DETECT_FPS):
+    def __init__(self, detector=detect_tapes, detect_fps=DETECT_FPS,
+                 *, retain_locked_zones=False):
         self.detector = detector
+        # 비교 실험 전용: 최초 정지 상태에서 확정한 영상 좌표를 유지한다.
+        self.retain_locked_zones = retain_locked_zones
         self.interval = 1.0 / detect_fps
         self.previous_motion = None
         self.shape = None
@@ -280,6 +285,45 @@ class TapeZoneTracker:
         now = time.monotonic() if now is None else now
         shape = frame.shape[:2]
         source_gap = self.last_frame is not None and now - self.last_frame > 2.0
+
+        if self.retain_locked_zones:
+            valid_motion = (
+                motion.state in ("moving", "stationary")
+                and motion.position is not None
+            )
+            # 이동·각도 변경만 무시한다. 크기 변경/입력 단절/상태 만료는
+            # 기존 무효화 경로를 거쳐 새 정지 상태에서 다시 확정해야 한다.
+            retained = (
+                self.locked and self.available and shape == self.shape
+                and not source_gap and valid_motion
+            )
+            transition = (
+                self.previous_motion is None
+                or motion.state != self.previous_motion.state
+            )
+            if valid_motion and transition:
+                event = "MOVING" if motion.state == "moving" else "STOPPED"
+                print(
+                    f"[ZONE EXPERIMENT] {event} | retained={retained}"
+                    f" | redetection_skipped={retained or motion.state == 'moving'}"
+                    f" | coordinates_preserved={retained} | LOCKED={retained}"
+                    f" | red={self.lines[0] if retained else None}"
+                    f" | warning={self.lines[1] if retained else None}",
+                    flush=True,
+                )
+            if retained:
+                self.last_frame = now
+                self.previous_motion = motion
+                self.mode = "LOCKED"
+                return self
+            if valid_motion and motion.state == "moving":
+                # 최초 확정 전의 이동 표본을 정지 시 즉시 고정하지 않는다.
+                self.reset(clear_reference=True)
+                self.last_frame = now
+                self.shape = shape
+                self.previous_motion = motion
+                self.mode = "MOVING - WAITING FOR INITIAL LOCK"
+                return self
 
         # 같은 위치에서 이동 → 정지한 경우,
         # 이동 중 마지막으로 정상 검출한 구역을 그대로 확정한다.
@@ -360,6 +404,12 @@ class TapeZoneTracker:
                 self.danger, self.warning = make_zone_masks(shape, candidate)
                 self.locked = True
                 self.mode = "LOCKED"
+                if self.retain_locked_zones:
+                    print(
+                        f"[ZONE EXPERIMENT] INITIAL LOCKED | confirmations={CONFIRM_COUNT}"
+                        f" | red={self.lines[0]} | warning={self.lines[1]}",
+                        flush=True,
+                    )
             self.samples.clear()
 
     def classify(self, hand_mask):

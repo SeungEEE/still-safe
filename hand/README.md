@@ -37,6 +37,53 @@ JPEG pump daemon이 남는 기존 문제는 별도 미해결 항목이며 이 �
 실측 FPS, RAW/VIEW 압축 로그, 모터 이동·정지 전환과 5회 확인, 테이프 가림 및
 카메라/모터 상태 단절 후 재확정을 확인해야 한다.
 
+## 최초 LOCKED 구역 유지 비교 실험
+
+기본값은 위의 현재 동작이다. `--retain-locked-zones`를 명시하면 최초 정지 상태에서
+5Hz 이하로 연속 5회 확인한 구역을 이후 이동·정지와 지령 각도 변경에도 유지한다.
+이동 중과 정지 직후 모두 `reset`, 검출, 5회 확인을 생략하며 `lines`,
+`reference_lines`, `danger`, `warning`과 `locked=True`를 그대로 보존한다.
+최초 LOCKED 전 이동 시에는 검출·판정을 사용하지 않고 정지 후 5회 확인부터 시작한다.
+`CONFIRM_COUNT`와 기본 모드의 재확정 경로는 변경하지 않는다.
+
+실제 롤러와 모터가 작동하지 않는 상태에서만 비교한다. 좌표 유지로 실제 롤러와
+구역 표시가 어긋날 수 있다. 이 플래그 자체는 하드웨어나 MQTT 출력을 차단하지 않는다.
+장비 없는 검증은 아래 명령만 사용한다. 가짜 영상과 모터 상태, 대체 검출기를 사용하며
+카메라·GPIO·MQTT에 연결하지 않는다.
+
+```bash
+python -m unittest hand.test_retained_zones -v
+```
+
+통합 실행에서 실험을 선택하는 명령은 다음과 같다. 이 명령은 실제 카메라·MQTT를
+사용하므로 롤러·모터 비가동 시험 환경을 별도로 확보한 경우에만 사용한다.
+이번 변경 작업에서는 Pi 배포나 서비스 재시작을 수행하지 않는다.
+
+```bash
+python3 -m hand.imx500_tape_integrated_320 --retain-locked-zones
+```
+
+기본 방식 복구는 실행 인자에서 `--retain-locked-zones`를 빼고 프로세스를 새로 시작한다.
+직접 생성 시에는 `TapeZoneTracker(retain_locked_zones=True)`로 선택하고,
+기본 생성 또는 `False`로 복구한다. 프로세스 재시작 시 이전 좌표는 저장·복원하지 않는다.
+
+로그 `[ZONE EXPERIMENT]`는 `INITIAL LOCKED`, `MOVING`, `STOPPED`를 기록한다.
+`STOPPED`는 JSON의 `stationary` 상태다. 전환 로그의 `retained`,
+`redetection_skipped`, `coordinates_preserved`, `LOCKED`와 `red`/`warning` 좌표로
+유지 여부를 비교한다. 이동 중 매 프레임 로그를 반복하지 않는다.
+
+영상 크기 변경, 2초 초과 프레임 단절, 모터 상태 만료/무효, 명시적 `invalidate()`는
+실험 모드에서도 기존처럼 구역을 무효화한다. 이 경우 정지 상태에서 다시 5회 확인한다.
+통합 루프의 2초 초과 추론 출력 단절도 `tracker.invalidate()`를 호출한다.
+따라서 이 실험은 정상 입력이 이어지는 동안 이동·정지로 인한 재계산만 생략한다.
+
+상태 전달은 `camera_tilt.main()`/`center_and_report()`/`Mount.center()`의
+`publish_motion()` → `camera_motion.json` → `read_motion()` →
+`TapeZoneTracker.update()` 순서다. `reset()`은 잠금·표본·판정 마스크·`lines`를 지우고,
+`clear_reference=True`일 때 안내 좌표 `reference_lines`도 지운다.
+정지 확정은 `_confirm_stationary_lines()`가 5개 표본의 중앙값을 저장하고 마스크를 만든다.
+모터 제어, 손 검출·`classify()` 판정 및 MQTT 메시지 구조는 변경하지 않는다.
+
 ## 저장 영상 추론 및 속도 측정
 
 필요 파일:
