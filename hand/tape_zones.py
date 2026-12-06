@@ -126,7 +126,6 @@ def detect_tapes(frame):
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     red = cv2.inRange(hsv, (0, 100, 70), (10, 255, 255))
     red |= cv2.inRange(hsv, (170, 100, 70), (179, 255, 255))
-    yellow = cv2.inRange(hsv, (18, 100, 80), (38, 255, 255))
     kernel = np.ones((3, 3), dtype=np.uint8)
     red = cv2.morphologyEx(
         red, cv2.MORPH_CLOSE, kernel,
