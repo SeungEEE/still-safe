@@ -15,7 +15,7 @@ from common.mjpeg import (
 from hand.tape_zones import TapeZoneTracker, read_motion, draw_zones
 
 SIZE = 320
-CONF = 0.5
+CONF = 0.7
 MODEL = "/home/linux/models/imx500/v5_320/packaged/network.rpk"
 
 
