@@ -10,7 +10,7 @@ from collections import deque
 
 from central.core import (CMD_TOPIC, CONFIRM_SEC, HOLD_SEC, LOG_TOPIC, RESULT_TOPIC, STATE_TOPIC,
                           TIMEOUT_SEC, Central)
-from central.rules import TWO_PERSON_SEC
+from central.rules import NO_PEOPLE_SEC, TWO_PERSON_SEC
 
 HAND = "stillsafe/hand"
 FALL = "stillsafe/fall"
@@ -219,11 +219,27 @@ def 겹친_이유를_전부_기록():
 # ---------- 인원 ----------
 
 @case
-def 영명이면_기다리지_않고_바로_3단계():
+def 영명이면_바로_주의_15초_뒤_3단계():
     s = started()
     s.people = 0
     s.run(0.1)
+    assert s.level == (1, "two_people"), f"0명 되자마자 주의: {s.level}"
+    s.run(NO_PEOPLE_SEC - 0.6)
+    assert s.level == (1, "two_people"), f"{NO_PEOPLE_SEC - 0.5}초에는 아직 주의: {s.level}"
+    s.run(1)
     assert s.level == (3, "no_people"), s.level
+
+
+@case
+def 영명이_잠깐_1명으로_돌아오면_15초를_처음부터_다시_셈():
+    s = started()
+    s.people = 0
+    s.run(NO_PEOPLE_SEC - 1)
+    s.people = 1
+    s.run(0.1)
+    s.people = 0
+    s.run(NO_PEOPLE_SEC - 1)
+    assert s.level == (1, "two_people"), s.level
 
 
 @case

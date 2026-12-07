@@ -52,6 +52,7 @@ class Central:
         self.device_ok = {}     # 지난번 체크 시 장치 정상 여부
         self.last_level = None  # 마지막으로 결정한 (단계, 이유)
         self.short_since = None # 인원 부족이 시작된 시각
+        self.empty_since = None # 0명이 시작된 시각
         self.drop_since = None  # 더 낮은 단계 판단이 시작된 시각
         self.last_ping = 0      # 마지막으로 PING 보낸 시각
         self.sent_level = None  # ESP32 에 마지막으로 보낸 단계 (다시 연결되면 None 으로 되돌려 다시 보냄)
@@ -127,8 +128,8 @@ class Central:
         all_ok = self._check_devices(now)      # 1) 장치 정상 여부
         hand = self.latest.get("stillsafe/hand")
         fall = self.latest.get("stillsafe/fall")
-        short_sec = self._short_sec(now, fall) # 2) 인원 부족 시간
-        level, reason = self._decide(now, hand, fall, all_ok, short_sec)   # 3) 단계 결정
+        short_sec, empty_sec = self._short_sec(now, fall)   # 2) 인원 부족 시간, 0명 시간
+        level, reason = self._decide(now, hand, fall, all_ok, short_sec, empty_sec)   # 3) 단계 결정
         self._send_level(now, level)           # 4) ESP32 에 단계 알림
         self._restart(now, level, all_ok)      # 5) 재가동 요청
         self._confirm_restart(now, level)      # 5-2) 재가동 확인
@@ -177,18 +178,24 @@ class Central:
                 self.device_ok[topic] = ok
         return self.device_ok["stillsafe/hand"] and self.device_ok["stillsafe/fall"]
 
-    # 2) 인원 부족(2명 미만)이 이어진 시간
+    # 2) 인원 부족(2명 미만)이 이어진 시간, 0명이 이어진 시간
     def _short_sec(self, now, fall):
-        if fall is not None and fall["people"] < 2:
-            if self.short_since is None:
-                self.short_since = now
-            return now - self.short_since
-        self.short_since = None
-        return 0
+        people = fall["people"] if fall is not None else 2
+        if people >= 2:
+            self.short_since = None
+        elif self.short_since is None:
+            self.short_since = now
+        if people != 0:
+            self.empty_since = None
+        elif self.empty_since is None:
+            self.empty_since = now
+        short_sec = 0 if self.short_since is None else now - self.short_since
+        empty_sec = 0 if self.empty_since is None else now - self.empty_since
+        return short_sec, empty_sec
 
     # 3) 단계 결정 + 유지 규칙(주의·경고는 HOLD_SEC 뒤에 내려감) + 바뀌면 기록
-    def _decide(self, now, hand, fall, all_ok, short_sec):
-        level, reason = decide_level(hand, fall, all_ok, short_sec)
+    def _decide(self, now, hand, fall, all_ok, short_sec, empty_sec):
+        level, reason = decide_level(hand, fall, all_ok, short_sec, empty_sec)
 
         last = self.last_level
         if last is not None and level < last[0] and last[0] in (1, 2):
@@ -208,7 +215,7 @@ class Central:
                 self.log.add("start", reason, level)
             else:
                 # 겹친 이유도 전부 남긴다 (화면에는 가장 위험한 이유 하나만 나감). 유지 중이라 이유가 다르면 비움
-                found = active_reasons(hand, fall, all_ok, short_sec)
+                found = active_reasons(hand, fall, all_ok, short_sec, empty_sec)
                 self.log.add("level", reason, level, ",".join(found) if found[0] == reason else "")
             self.last_level = (level, reason)
         return level, reason
