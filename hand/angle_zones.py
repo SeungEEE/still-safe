@@ -46,11 +46,11 @@ class ZoneResult:
 
 # All installation tuning lives here; JSON remains original image coordinates.
 # Boundary offsets move only the shared endpoint in Y (negative = upward).
-ZONE_Y_OFFSET = -30
+ZONE_Y_OFFSET = -35
 INNER_BACK_EXTRA = 100
 INNER_LEFT_EXTRA = 30
 INNER_RIGHT_EXTRA = 0
-MIDDLE_FRONT_EXTRA = 25
+MIDDLE_FRONT_EXTRA = 10
 BOUNDARY_LEFT_OFFSET = -25
 BOUNDARY_RIGHT_OFFSET = 0
 
