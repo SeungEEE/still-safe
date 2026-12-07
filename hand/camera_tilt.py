@@ -178,7 +178,9 @@ class Mount:
                 self.attached[name] = True
                 self.last_move[name] = now
 
-    def center(self, report_motion=True):
+    def center(self, report_motion=True, target_angles=None):
+        if target_angles is None:
+            target_angles = CENTER_ANG
         """가운데로 복귀하면서 모터 상태와 현재 각도를 계속 기록한다."""
         last_report = float("-inf")
 
@@ -203,7 +205,7 @@ class Mount:
 
             for name in ("pan", "tilt"):
                 min_a, max_a = LIMITS[name]
-                target = max(min_a, min(max_a, CENTER_ANG[name]))
+                target = max(min_a, min(max_a, target_angles[name]))
                 diff = target - self.angle[name]
 
                 if abs(diff) < 0.01:
@@ -223,7 +225,7 @@ class Mount:
 
         for name in ("pan", "tilt"):
             min_a, max_a = LIMITS[name]
-            self.angle[name] = max(min_a, min(max_a, CENTER_ANG[name]))
+            self.angle[name] = max(min_a, min(max_a, target_angles[name]))
             self.servo[name].angle = self.angle[name]
             self.last_move[name] = time.time()
 
