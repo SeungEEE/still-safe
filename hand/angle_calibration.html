@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StillSafe · 각도별 구역 보정</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101722;color:#e9edf5}
+*{box-sizing:border-box}body{margin:0}header{padding:18px 24px;background:#172231;border-bottom:1px solid #344458}h1{font-size:21px;margin:0 0 8px}p{line-height:1.6;margin:8px 0}button,input,select{font:inherit}button,input,select{border:1px solid #526279;border-radius:6px;padding:8px;background:#233247;color:inherit}button{cursor:pointer}button:hover{background:#344b65}button:disabled{opacity:.4;cursor:default}button.active{outline:2px solid #84bcff}button.primary{background:#195a48;border-color:#64cfa1}input[type=text]{min-width:240px;flex:1}input[type=number]{width:100px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#acbace;font-size:13px}.workspace{display:grid;grid-template-columns:208px minmax(0,1fr) 300px;gap:12px;padding:12px}aside,.panel{background:#182231;padding:12px;border-radius:8px;min-width:0}#thumbs{display:flex;flex-direction:column;gap:8px;max-height:75vh;overflow:auto}.thumb{text-align:left;width:100%;font-size:13px}.thumb img{width:100%;height:80px;object-fit:contain;background:#0a1019;display:block;margin-bottom:5px}.thumb.selected{outline:2px solid #84bcff}.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}#viewport{height:65vh;min-height:340px;overflow:auto;background:#090e17;border:1px solid #526279;position:relative}#stage{display:block;touch-action:none;user-select:none;background:repeating-conic-gradient(#1a2533 0% 25%,#202d3e 0% 50%) 0/24px 24px}#stage text{font-family:system-ui,sans-serif;paint-order:stroke;stroke:#09111c;stroke-width:3px;stroke-linejoin:round;fill:white;pointer-events:none}#stage circle{cursor:grab;stroke:#fff;vector-effect:non-scaling-stroke}#stage circle:active{cursor:grabbing}.status{padding:8px;border-radius:5px;background:#233247;white-space:pre-line;font-size:13px;line-height:1.6}.ok{color:#7fe3b0}.pending{color:#ffd168}#message{min-height:26px;white-space:pre-line;color:#ffd168;font-size:14px}progress{accent-color:#65d5ac;width:220px;height:15px}fieldset{border:1px solid #42526a;margin:12px 0;padding:10px;border-radius:6px}legend{padding:0 5px}ol{padding-left:22px;font-size:13px;line-height:1.7}#vertexButtons button{padding:6px 10px}#zoneStatus{min-height:60px}#file{display:none}.full{width:100%}label{font-size:13px}details{margin-top:10px;font-size:13px}summary{cursor:pointer}code{overflow-wrap:anywhere}.red{color:#ff7979}.yellow{color:#ffe16a}@media(max-width:1050px){.workspace{grid-template-columns:160px minmax(0,1fr)}.editor{grid-column:1/-1}#thumbs{max-height:70vh}}@media(max-width:650px){.workspace{display:block}#thumbs{flex-direction:row;max-height:155px}.thumb{min-width:145px}.panel,aside{margin-bottom:10px}header{padding:12px}#viewport{height:55vh}}
+</style>
+</head>
+<body>
+<header>
+<h1>StillSafe · 각도별 구역 보정</h1>
+<div class="row"><label for="manifest">촬영 JSON 경로</label><input id="manifest" type="text" value="calibration/20261207_095929/angle_zones.json"><button id="load">이미지 자동 로딩</button><button id="import">JSON 불러오기</button><input id="file" type="file" accept=".json,application/json"></div>
+<p class="muted">촬영 JSON과 JPEG는 읽기만 합니다. 편집 결과는 브라우저에서 새 파일로 다운로드됩니다. 서버 파일에는 쓰지 않습니다.</p>
+<div class="row"><progress id="progress" max="18" value="0"></progress><span id="progressText">0 / 18 구역 확인 · 0 / 9 이미지 완료</span><button id="draft">작업 중 JSON 저장</button><button id="export" class="primary">완료 JSON 내보내기</button></div>
+</header>
+<main class="workspace">
+<aside><strong>촬영 이미지</strong><p class="muted">● 완료 · ◐ 미확정 · ○ 미작성</p><div id="thumbs"></div></aside>
+<section class="panel">
+<div class="toolbar"><button id="prev">← 이전</button><strong id="current">이미지를 로딩하세요</strong><button id="next">다음 →</button></div>
+<div class="toolbar"><button id="zoomOut" aria-label="축소">−</button><span id="zoomText">100%</span><button id="zoomIn" aria-label="확대">＋</button><button id="fit">화면 맞춤</button><label>여백 <select id="margin"><option value="0.25">25%</option><option value="0.5" selected>50%</option><option value="1">100%</option><option value="2">200%</option><option value="4">400%</option></select></label></div>
+<div id="viewport"><svg id="stage" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="원본 이미지 픽셀 좌표 기반 구역 편집 화면"></svg></div>
+<p class="muted" id="dimensions">원점은 이미지 왼쪽 위입니다. 체크무늬 여백도 클릭할 수 있습니다.</p>
+<div id="message" role="status" aria-live="polite"></div>
+</section>
+<aside class="editor">
+<div class="row"><button id="inner" class="active red">위험 inner</button><button id="middle" class="yellow">경고 middle</button></div>
+<p id="zoneStatus" class="status"></p>
+<fieldset><legend>고정된 물리적 꼭짓점 순서</legend>
+<p class="muted">첫 이미지에서 1→2→3→4를 둘레 방향으로 지정하세요. 모든 이미지에서 같은 물리적 모서리에 같은 번호를 사용하세요. 자동 정렬하지 않습니다.</p>
+<div class="row" id="vertexButtons"></div>
+<p class="muted">이미지/여백을 차례로 클릭 → 4점 지정. 이후 번호가 있는 점을 드래그해 수정합니다.</p>
+<div class="row"><label>X <input id="coordX" type="number" step="any"></label><label>Y <input id="coordY" type="number" step="any"></label><button id="applyCoord">좌표 적용</button></div>
+<p class="muted">X/Y는 원본 픽셀입니다. 음수·이미지 크기 초과 값도 입력할 수 있습니다.</p>
+</fieldset>
+<div class="row"><button id="undo">실행 취소</button><button id="reset">현재 구역 초기화</button><button id="copy">이전 이미지의 현재 구역 복사</button></div>
+<p class="muted">복사·이동·좌표 수정 시 현재 구역은 미확정 상태가 됩니다.</p>
+<button id="confirm" class="primary full">꼭짓점 대응 확인 · 현재 구역 확정</button>
+<details open><summary>검증 및 저장 안내</summary><ol>
+<li>빨강 inner와 노랑 middle을 각각 4점으로 지정합니다.</li>
+<li>각 이미지의 점 번호가 실제로 같은 모서리인지 사람이 확인해야 합니다. 프로그램은 물리적 대응을 추론할 수 없습니다.</li>
+<li>미확정, 중복점, 자기 교차, 0 면적, 오목한 사각형과 이미지 간 반대 방향 순서를 검사합니다. 이중선형 보간용으로 볼록한 사각형만 확정합니다.</li>
+<li>전체 18개 구역을 확인하면 <code>angle_zones_calibrated.json</code>을 저장합니다. 도중에는 초안 저장 후 불러오기로 계속할 수 있습니다.</li>
+<li>이미지 이동은 좌우키, 실행 취소는 Ctrl/Cmd+Z. 확대 후 스크롤로 화면을 이동합니다.</li>
+</ol></details>
+</aside>
+</main>
+<script>
+'use strict';
+// Coordinates always live in the original image pixel frame. SVG viewBox only
+// changes presentation; never clamp, sort, or normalize vertex coordinates.
+const $ = id => document.getElementById(id);
+const ZONES = ['inner', 'middle'];
+const COLORS = {inner:'#ff5454', middle:'#ffda32'};
+const ORDER = ['corner_1','corner_2','corner_3','corner_4'];
+const NS = 'http://www.w3.org/2000/svg';
+let entries = [], assets = [], index = 0, zone = 'inner', vertex = 0;
+let scale = 1, margin = .5, history = [], drag = null, busy = false, dirty = false;
+const clone = value => JSON.parse(JSON.stringify(value));
+const key = e => `${e.pan}/${e.tilt}`;
+const current = () => entries[index];
+const points = () => current()?.[zone] || [];
+function message(text='') { $('message').textContent = text; }
+function cross(a,b,c) { return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]); }
+function area(p) { return p.reduce((sum,a,i) => {const b=p[(i+1)%p.length];return sum+a[0]*b[1]-a[1]*b[0];},0)/2; }
+function onSegment(a,b,p) { return Math.abs(cross(a,b,p))<1e-7 && p[0]>=Math.min(a[0],b[0])-1e-7 && p[0]<=Math.max(a[0],b[0])+1e-7 && p[1]>=Math.min(a[1],b[1])-1e-7 && p[1]<=Math.max(a[1],b[1])+1e-7; }
+function intersects(a,b,c,d) {
+ const x=cross(a,b,c),y=cross(a,b,d),z=cross(c,d,a),w=cross(c,d,b);
+ return ((x>0&&y<0||x<0&&y>0)&&(z>0&&w<0||z<0&&w>0)) || onSegment(a,b,c)||onSegment(a,b,d)||onSegment(c,d,a)||onSegment(c,d,b);
+}
+function polygonError(p) {
+ if (!Array.isArray(p)||p.length!==4) return '꼭짓점 4개가 필요합니다.';
+ if (p.some(a=>!Array.isArray(a)||a.length!==2||!a.every(Number.isFinite))) return '유한한 숫자 [x, y] 좌표가 필요합니다.';
+ if (p.some((a,i)=>p.some((b,j)=>i!==j&&Math.hypot(a[0]-b[0],a[1]-b[1])<1e-7))) return '중복된 꼭짓점이 있습니다.';
+ if (intersects(p[0],p[1],p[2],p[3])||intersects(p[1],p[2],p[3],p[0])) return '자기 교차 또는 겹치는 변이 있습니다.';
+ if (Math.abs(area(p))<1e-7) return '면적이 0입니다.';
+ const turns=p.map((a,i)=>cross(a,p[(i+1)%4],p[(i+2)%4]));
+ if (turns.some(t=>Math.abs(t)<1e-7)||!turns.every(t=>Math.sign(t)===Math.sign(turns[0]))) return '볼록하지 않거나 일직선인 모서리가 있습니다.';
+ return '';
+}
+function orderError(e,z) {
+ const ref=entries.find(other=>other!==e&&other.confirmed[z]&&!polygonError(other[z]));
+ return ref && Math.sign(area(ref[z]))!==Math.sign(area(e[z])) ? '다른 확정 이미지와 꼭짓점 방향이 반대입니다. 물리적 번호 대응을 확인하세요.' : '';
+}
+function error(e,z) { return polygonError(e[z]) || orderError(e,z); }
+function done(e,z) { return e.confirmed[z]===true && !error(e,z); }
+function checkpoint() { history.push({entries:clone(entries),index,zone,vertex});if(history.length>150)history.shift();dirty=true; }
+function invalidate() { current().confirmed[zone]=false; }
+function svg(tag,attrs) { const node=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);return node; }
+function stageGeometry() {
+ if(!assets[index])return;
+ const a=assets[index],mx=a.width*margin,my=a.height*margin;
+ $('stage').setAttribute('viewBox',`${-mx} ${-my} ${a.width+2*mx} ${a.height+2*my}`);
+ $('stage').style.width=`${(a.width+2*mx)*scale}px`;
+ $('stage').style.height=`${(a.height+2*my)*scale}px`;
+ $('zoomText').textContent=`${Math.round(scale*100)}%`;
+}
+function draw() {
+ const stage=$('stage');stage.replaceChildren();if(!current())return;
+ const a=assets[index];stageGeometry();
+ stage.append(svg('image',{href:a.url,x:0,y:0,width:a.width,height:a.height}));
+ stage.append(svg('rect',{x:0,y:0,width:a.width,height:a.height,fill:'none',stroke:'#b7c7dc','stroke-width':1/scale,'pointer-events':'none'}));
+ // Inactive zone first, then active handles on top.
+ for(const z of [zone==='inner'?'middle':'inner',zone]) {
+  const p=current()[z]||[],active=z===zone,color=COLORS[z];
+  if(p.length)stage.append(svg(p.length===4?'polygon':'polyline',{points:p.map(q=>q.join(',')).join(' '),fill:p.length===4?color:'none','fill-opacity':active?.18:.07,stroke:color,'stroke-width':(active?2.5:1.5)/scale,'stroke-dasharray':done(current(),z)?'':`${7/scale} ${5/scale}`,'pointer-events':'none'}));
+  p.forEach((q,i)=>{
+   stage.append(svg('circle',{cx:q[0],cy:q[1],r:(active&&i===vertex?8:6)/scale,fill:color,'stroke-width':active?2:1,'data-zone':z,'data-vertex':i}));
+   const label=svg('text',{x:q[0]+11/scale,y:q[1]-11/scale,'font-size':14/scale});label.textContent=`${z==='inner'?'I':'M'}${i+1}`;stage.append(label);
+  });
+ }
+}
+function renderThumbs() {
+ $('thumbs').replaceChildren();entries.forEach((e,i)=>{
+  const b=document.createElement('button');b.className='thumb'+(i===index?' selected':'');
+  const img=document.createElement('img');img.src=assets[i].url;img.alt=e.image;b.append(img);
+  const count=ZONES.filter(z=>done(e,z)).length;
+  const text=document.createElement('span');text.textContent=`${count===2?'●':ZONES.some(z=>e[z]?.length)?'◐':'○'} Pan ${e.pan}° / Tilt ${e.tilt}° · ${count}/2`;b.append(text);b.onclick=()=>navigate(i);$('thumbs').append(b);
+ });
+}
+function refresh() {
+ const loaded=entries.length>0;
+ for(const id of ['draft','export','inner','middle','zoomOut','zoomIn','fit','margin','reset','confirm'])$(id).disabled=!loaded||busy;
+ $('prev').disabled=!loaded||index===0||busy;$('next').disabled=!loaded||index===entries.length-1||busy;
+ $('copy').disabled=!loaded||index===0||busy;$('undo').disabled=!history.length||busy;
+ $('load').disabled=busy;$('import').disabled=!loaded||busy;
+ if(!loaded)return;
+ const e=current(),a=assets[index],n=entries.reduce((s,v)=>s+ZONES.filter(z=>done(v,z)).length,0),complete=entries.filter(v=>ZONES.every(z=>done(v,z))).length;
+ $('progress').max=entries.length*2;$('progress').value=n;$('progressText').textContent=`${n} / ${entries.length*2} 구역 확인 · ${complete} / ${entries.length} 이미지 완료`;
+ $('current').textContent=`${index+1}/${entries.length} · Pan ${e.pan}° / Tilt ${e.tilt}°`;
+ $('dimensions').textContent=`${e.image} · 원본 ${a.width} × ${a.height}px · 이미지 원점 (0, 0) · 체크무늬 여백도 원본 픽셀 좌표로 저장`;
+ for(const z of ZONES)$(z).classList.toggle('active',zone===z);
+ const issue=error(e,zone),valid=done(e,zone);
+ $('zoneStatus').className='status '+(valid?'ok':'pending');
+ $('zoneStatus').textContent=`${zone==='inner'?'위험구역 (빨강)':'경고구역 (노랑)'} · ${valid?'확정 완료':points().length?'미확정':'미작성'}\n${issue|| (valid?'물리적 꼭짓점 번호를 확인한 구역입니다.':'형상 검사 통과. 물리적 번호 대응 확인 후 확정하세요.')}`;
+ $('vertexButtons').replaceChildren();for(let i=0;i<4;i++){const b=document.createElement('button');b.textContent=String(i+1);b.className=i===vertex?'active':'';b.onclick=()=>{vertex=i;refresh();};$('vertexButtons').append(b);}
+ const q=points()[vertex];$('coordX').value=q?q[0]:'';$('coordY').value=q?q[1]:'';$('applyCoord').disabled=!q;$('coordX').disabled=!q;$('coordY').disabled=!q;
+ $('confirm').disabled=!!issue||busy;
+ renderThumbs();draw();
+}
+function fit() {
+ if(!assets[index])return;const a=assets[index],v=$('viewport');
+ scale=Math.max(.01,Math.min((v.clientWidth-4)/(a.width*(1+2*margin)),(v.clientHeight-4)/(a.height*(1+2*margin))));
+ draw();v.scrollLeft=0;v.scrollTop=0;
+}
+function zoom(factor) {
+ if(!assets[index])return;const v=$('viewport'),old=scale,x=(v.scrollLeft+v.clientWidth/2)/old,y=(v.scrollTop+v.clientHeight/2)/old;
+ scale=Math.max(.01,Math.min(12,scale*factor));draw();v.scrollLeft=x*scale-v.clientWidth/2;v.scrollTop=y*scale-v.clientHeight/2;
+}
+function navigate(i) { if(busy||drag||i<0||i>=entries.length)return;index=i;vertex=0;message();refresh();fit(); }
+function eventPoint(event) { const p=new DOMPoint(event.clientX,event.clientY).matrixTransform($('stage').getScreenCTM().inverse());return [Number(p.x.toFixed(3)),Number(p.y.toFixed(3))]; }
+$('stage').addEventListener('pointerdown',event=>{
+ if(!current()||busy||event.button!==0||drag)return;
+ const target=event.target.closest('[data-vertex]');
+ if(target){
+  zone=target.dataset.zone;vertex=Number(target.dataset.vertex);checkpoint();
+  drag={id:event.pointerId,before:clone(current()),start:eventPoint(event),moved:false};
+  $('stage').setPointerCapture(event.pointerId);refresh();event.preventDefault();return;
+ }
+ if(points().length>=4){message('꼭짓점을 드래그하거나 번호를 선택해 X/Y를 수정하세요.');return;}
+ checkpoint();const p=points().slice();p.push(eventPoint(event));current()[zone]=p;vertex=p.length-1;invalidate();message();refresh();
+});
+$('stage').addEventListener('pointermove',event=>{
+ if(!drag||drag.id!==event.pointerId)return;const q=eventPoint(event);
+ if(!drag.moved&&Math.hypot(q[0]-drag.start[0],q[1]-drag.start[1])*scale<2)return;
+ drag.moved=true;current()[zone][vertex]=q;invalidate();draw();
+});
+function endDrag(cancel=false) {
+ if(!drag)return;const d=drag;drag=null;
+ if(cancel||!d.moved){entries[index]=d.before;history.pop();}
+ if($('stage').hasPointerCapture(d.id))$('stage').releasePointerCapture(d.id);
+ refresh();
+}
+$('stage').addEventListener('pointerup',()=>endDrag());
+$('stage').addEventListener('pointercancel',()=>endDrag(true));
+$('stage').addEventListener('lostpointercapture',()=>endDrag());
+$('inner').onclick=()=>{zone='inner';vertex=0;message();refresh();};
+$('middle').onclick=()=>{zone='middle';vertex=0;message();refresh();};
+$('prev').onclick=()=>navigate(index-1);$('next').onclick=()=>navigate(index+1);
+$('zoomIn').onclick=()=>zoom(1.25);$('zoomOut').onclick=()=>zoom(.8);$('fit').onclick=fit;
+$('margin').onchange=()=>{margin=Number($('margin').value);fit();};
+$('applyCoord').onclick=()=>{
+ if(!points()[vertex])return;
+ const x=$('coordX').value.trim(),y=$('coordY').value.trim(),q=[Number(x),Number(y)];
+ if(!x||!y||!q.every(Number.isFinite)){message('X/Y에 유한한 숫자를 입력하세요.');return;}
+ checkpoint();current()[zone][vertex]=q;invalidate();message();refresh();
+};
+$('undo').onclick=()=>{if(drag){endDrag(true);return;}const h=history.pop();if(!h)return;entries=h.entries;index=h.index;zone=h.zone;vertex=h.vertex;dirty=true;message('이전 작업으로 되돌렸습니다.');refresh();};
+$('reset').onclick=()=>{if(!current())return;checkpoint();current()[zone]=null;invalidate();vertex=0;message('현재 구역을 초기화했습니다. 실행 취소로 복원할 수 있습니다.');refresh();};
+$('copy').onclick=()=>{
+ if(index===0)return;const p=entries[index-1][zone];if(!p?.length){message('이전 이미지에 복사할 현재 구역 좌표가 없습니다.');return;}
+ checkpoint();current()[zone]=clone(p);invalidate();vertex=0;message('이전 이미지의 현재 구역을 복사했습니다. 각도에 맞게 수정하고 꼭짓점 번호를 확인한 후 확정하세요.');refresh();
+};
+$('confirm').onclick=()=>{const issue=error(current(),zone);if(issue){message(issue);return;}checkpoint();current().confirmed[zone]=true;message('현재 구역을 확정했습니다. 다른 이미지에서도 같은 물리적 번호를 유지하세요.');refresh();};
+document.addEventListener('keydown',event=>{
+ if(/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)||event.target.isContentEditable)return;
+ if(event.key==='Escape'&&drag){endDrag(true);return;}
+ if(event.key.toLowerCase()==='z'&&(event.ctrlKey||event.metaKey)){event.preventDefault();$('undo').click();}
+ if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+ if(event.key==='ArrowLeft'){event.preventDefault();navigate(index-1);}if(event.key==='ArrowRight'){event.preventDefault();navigate(index+1);}
+});
+function validateRecords(data) {
+ if(!Array.isArray(data)||data.length!==9)throw Error('9개 각도 항목을 가진 JSON 배열이 필요합니다.');
+ const seen=new Set(),images=new Set(),expected=new Set([5,30,65].flatMap(pan=>[120,135,150].map(tilt=>`${pan}/${tilt}`)));
+ for(const e of data){
+  if(!e||!expected.has(key(e))||typeof e.pan!=='number'||typeof e.tilt!=='number'||seen.has(key(e)))throw Error('Pan 5/30/65 × Tilt 120/135/150의 중복 없는 9개 각도가 필요합니다.');
+  if(typeof e.image!=='string'||!/^[-\w.]+\.jpe?g$/i.test(e.image)||images.has(e.image))throw Error('이미지는 중복 없는 동일 폴더 JPEG 파일명이어야 합니다.');
+  seen.add(key(e));images.add(e.image);
+  for(const z of ZONES){
+   if(e[z]!==null&&(!Array.isArray(e[z])||e[z].length>4||e[z].some(p=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite))))throw Error(`${e.image}: ${z}는 null 또는 최대 4개의 [x, y] 숫자 배열이어야 합니다.`);
+   if(e.confirmed?.[z]!==undefined&&typeof e.confirmed[z]!=='boolean')throw Error('confirmed 값은 true/false여야 합니다.');
+  }
+  if(e.coordinate_system!==undefined&&e.coordinate_system!=='original_image_pixels')throw Error('지원하지 않는 좌표계입니다.');
+  if(e.vertex_order!==undefined&&JSON.stringify(e.vertex_order)!==JSON.stringify(ORDER))throw Error('지원하지 않는 꼭짓점 순서입니다.');
+ }
+ return data;
+}
+function normalize(e,a) {
+ if((e.image_width!==undefined&&e.image_width!==a.width)||(e.image_height!==undefined&&e.image_height!==a.height))throw Error(`${e.image}: 저장된 원본 크기와 실제 이미지 크기가 다릅니다.`);
+ return {pan:e.pan,tilt:e.tilt,image:e.image,inner:clone(e.inner),middle:clone(e.middle),image_width:a.width,image_height:a.height,coordinate_system:'original_image_pixels',vertex_order:[...ORDER],confirmed:{inner:e.confirmed?.inner===true,middle:e.confirmed?.middle===true}};
+}
+function enforceConfirmed() {
+ for(const z of ZONES){let sign=0;for(const e of entries){if(!e.confirmed[z])continue;const issue=polygonError(e[z]),s=issue?0:Math.sign(area(e[z]));if(issue||(sign&&sign!==s))e.confirmed[z]=false;else sign=s;}}
+}
+async function fetchManifest(path) {
+ const url=new URL(path,location.href);if(url.origin!==location.origin)throw Error('같은 HTTP 서버의 JSON 경로를 입력하세요.');
+ const response=await fetch(url,{cache:'no-store'});if(!response.ok)throw Error(`JSON 로딩 실패 (HTTP ${response.status}): ${url.pathname}`);
+ const data=validateRecords(await response.json());
+ const loaded=await Promise.all(data.map(e=>new Promise((resolve,reject)=>{
+  const urlImage=new URL(e.image,url).href,img=new Image();img.onload=()=>resolve({url:urlImage,width:img.naturalWidth,height:img.naturalHeight});img.onerror=()=>reject(Error(`이미지 로딩 실패: ${e.image}`));img.src=urlImage;
+ })));
+ return {data,loaded,url};
+}
+async function load(initial=false) {
+ if(busy)return;if(dirty&&!window.confirm('저장하지 않은 작업이 있습니다. 새 촬영 데이터를 로딩할까요? 작업 중 JSON을 먼저 저장하는 것을 권장합니다.'))return;
+ busy=true;refresh();message('9개 촬영 이미지를 로딩하고 있습니다…');
+ try{
+  const requested=$('manifest').value.trim();if(!requested)throw Error('JSON 경로를 입력하세요.');
+  let result;
+  try{result=await fetchManifest(requested);}catch(first){
+   if(!initial||new URLSearchParams(location.search).has('json'))throw first;
+   result=await fetchManifest('20261207_095929/angle_zones.json');
+  }
+  const next=result.data.map((e,i)=>normalize(e,result.loaded[i]));
+  entries=next;assets=result.loaded;index=0;vertex=0;history=[];dirty=false;$('manifest').value=result.url.href;enforceConfirmed();message('9개 이미지 로딩 완료. 두 구역의 물리적 꼭짓점 번호 1~4를 동일하게 유지하세요.');
+ }catch(e){message(`${e.message}\nPython HTTP 서버로 접속하고 JSON 경로를 확인하세요. 기존 편집 내용은 유지됩니다.`);}
+ finally{busy=false;refresh();fit();}
+}
+$('load').onclick=()=>load();
+$('import').onclick=()=>$('file').click();
+$('file').onchange=async()=>{
+ const file=$('file').files[0];if(!file)return;
+ try{
+  if(dirty&&!window.confirm('현재 작업을 불러온 JSON으로 교체할까요?'))return;
+  const data=validateRecords(JSON.parse((await file.text()).replace(/^\uFEFF/,''))),byKey=new Map(data.map(e=>[key(e),e]));
+  const next=entries.map((old,i)=>{const e=byKey.get(key(old));if(!e||e.image!==old.image)throw Error('현재 촬영 데이터와 각도/이미지 파일명이 일치하지 않습니다.');return normalize(e,assets[i]);});
+  checkpoint();entries=next;enforceConfirmed();vertex=0;message('JSON 불러오기 완료. 확인 메타데이터가 없는 좌표와 잘못된 확정 상태는 미확정 처리됩니다.');refresh();
+ }catch(e){message(`불러오기 실패: ${e.message}`);}finally{$('file').value='';}
+};
+function save(final) {
+ if(!entries.length||drag)return;
+ if(final){const issues=[];for(const e of entries)for(const z of ZONES){const issue=error(e,z);if(issue||!e.confirmed[z])issues.push(`Pan ${e.pan} / Tilt ${e.tilt} ${z}: ${issue||'미확정'}`);}if(issues.length){message(`완료 파일 저장 불가 (${issues.length}개 구역)\n${issues.join('\n')}\n작업 중 JSON 저장은 가능합니다.`);return;}}
+ const blob=new Blob([JSON.stringify(entries,null,2)+'\n'],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download=final?'angle_zones_calibrated.json':'angle_zones_draft.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);dirty=false;
+ message(`${final?'angle_zones_calibrated.json':'angle_zones_draft.json'} 다운로드를 요청했습니다. 브라우저 다운로드 폴더를 확인하세요. 원본 JSON은 변경하지 않았습니다.`);
+}
+$('draft').onclick=()=>save(false);$('export').onclick=()=>save(true);
+window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});
+const query=new URLSearchParams(location.search).get('json');if(query)$('manifest').value=query;
+refresh();load(true);
+</script>
+</body>
+</html>
