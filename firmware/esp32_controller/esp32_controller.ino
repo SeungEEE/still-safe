@@ -28,7 +28,7 @@ const unsigned long REPORT_MS   = 500;    // motor,latch 0.5 s 상태보고
 const unsigned long BRAKE_MS    = 300;    // 브레이크 0.3s
 const unsigned int  MAX_LINE    = 32;     // 한 줄 최대 32자
 const bool COMMON_ANODE = false;          // 긴 다리를 3.3V에 꽂았는가? (RGB LED 공통극)
-const int YELLOW_G = 55;
+const int YELLOW_G = 8;
 
 // ---- 상태 ----
 int level = 0;                    // Pi C 가 보낸 단계
