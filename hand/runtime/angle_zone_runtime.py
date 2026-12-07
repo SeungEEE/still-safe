@@ -123,14 +123,6 @@ def draw_zones(frame, tracker):
     if tracker.danger is not None:
         blended = cv2.addWeighted(frame, .8, tracker.overlay, .2, 0)
         cv2.copyTo(blended, tracker.overlay_mask, vis)
-    transport = "OPERATIONAL / GATED" if getattr(tracker, "operational", False) else "TEST / MQTT OFFLINE"
-    text = f"{transport} | command={tracker.angles} | Y={correction_settings()[0]}"
-    cv2.putText(vis, text, (8, 438), cv2.FONT_HERSHEY_SIMPLEX,
-                .43, (255, 255, 255), 1, cv2.LINE_AA)
-    candidate = tracker.candidate
-    cv2.putText(vis, f"Candidate: {candidate} | {tracker.mode}"[:105],
-                (8, 463), cv2.FONT_HERSHEY_SIMPLEX, .36,
-                (255, 255, 255), 1, cv2.LINE_AA)
     return vis
 
 

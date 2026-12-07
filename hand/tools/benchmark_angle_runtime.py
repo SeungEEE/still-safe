@@ -39,17 +39,11 @@ def legacy_masks(frame, zones):
 
 
 def legacy_draw(frame, tracker):
-    """Same blend and labels as the pre-stage-3 runtime."""
+    """Pre-stage-3 blend with the current text-free zone presentation."""
     vis = frame.copy()
     if tracker.danger is not None:
         blended = cv2.addWeighted(frame, .8, tracker.overlay, .2, 0)
         cv2.copyTo(blended, tracker.overlay_mask, vis)
-    text = f"TEST / MQTT OFFLINE | command={tracker.angles} | Y={correction_settings()[0]}"
-    cv2.putText(vis, text, (8, 438), cv2.FONT_HERSHEY_SIMPLEX,
-                .43, (255, 255, 255), 1, cv2.LINE_AA)
-    cv2.putText(vis, f"Candidate: {tracker.candidate} | {tracker.mode}"[:105],
-                (8, 463), cv2.FONT_HERSHEY_SIMPLEX, .36,
-                (255, 255, 255), 1, cv2.LINE_AA)
     return vis
 
 

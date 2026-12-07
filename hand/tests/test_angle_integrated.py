@@ -70,10 +70,9 @@ class AngleIntegrationTests(unittest.TestCase):
     def test_visualization_uses_same_raster_as_overlap(self):
         self.tracker.update(self.frame, self.motion)
         vis = draw_zones(self.frame, self.tracker)
-        # Exclude bottom labels, which are not zone geometry.
-        np.testing.assert_array_equal(vis[:420, :, 2] > 0,
-                                      (self.tracker.danger | self.tracker.warning)[:420])
-        np.testing.assert_array_equal(vis[:420, :, 1] > 0, self.tracker.warning[:420])
+        np.testing.assert_array_equal(vis[:, :, 2] > 0,
+                                      self.tracker.danger | self.tracker.warning)
+        np.testing.assert_array_equal(vis[:, :, 1] > 0, self.tracker.warning)
         self.assertFalse(self.frame.any())
 
     def test_motion_and_range_failures_clear_previous_candidate(self):
@@ -272,9 +271,8 @@ class AngleIntegrationTests(unittest.TestCase):
         self.assertEqual(len(rectangle.call_args_list), count + 1)
         for call in rectangle.call_args_list[:-1]:
             self.assertEqual(call.args[3], color)
-        # Both lower diagnostic lines and their transport/mode details remain.
-        self.assertIn('TEST / MQTT OFFLINE', text.call_args_list[0].args[1])
-        self.assertIn(f'Candidate: {candidate}', text.call_args_list[1].args[1])
+        # The existing status banner is the only text in the control-room view.
+        self.assertEqual(text.call_count, 1)
         self.assertIs(self.tracker.candidate, candidate)
         np.testing.assert_array_equal(self.frame, before)
 
@@ -408,7 +406,7 @@ class AngleIntegrationTests(unittest.TestCase):
             blended = cv2.addWeighted(expected, .8, np.full_like(frame, color), .2, 0)
             expected[mask] = blended[mask]
         actual = draw_zones(frame, self.tracker)
-        np.testing.assert_array_equal(actual[:420], expected[:420])
+        np.testing.assert_array_equal(actual, expected)
 
     def test_cached_motion_still_checks_freshness_and_atomic_replacement(self):
         import os
