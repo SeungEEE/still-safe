@@ -19,6 +19,8 @@ npm run dev
 
 **Pi C에서 (모니터링 웹과 같이)**: `npm run build`를 해 두면 `deploy/web_server.py`가 `http://<Pi C 주소>:8080/3d/`로 보여 준다. 모니터링 웹 위쪽 "3D 구조" 링크가 여기로 오고, 3D 위쪽 "모니터링 웹" 버튼으로 돌아간다. 실제 상태와는 연결하지 않았다 (설명·발표용 시뮬레이션).
 
+**인터넷에서 (GitHub Pages)**: https://seungeee.github.io/still-safe/ . `main`에서 `viz_3d/`가 바뀌면 GitHub Actions(`.github/workflows/viz-3d-pages.yml`)가 빌드해서 자동으로 올린다. Pi C를 켜지 않아도 링크만으로 볼 수 있다. 처음 한 번은 레포 Settings → Pages → Source를 "GitHub Actions"로 바꿔야 한다.
+
 ## 주요 기능
 
 - **화면 3개 (위쪽 탭 / 단축키 `1`, `2`, `3`, 시점 처음으로 `R`, 닫기 `Esc`)**
