@@ -43,7 +43,7 @@ PWM 모듈을 불러오지 않으며 모터 명령, 롤러 정지 명령, 상태
   INNER_BACK_EXTRA = 100
   INNER_LEFT_EXTRA = 30
   INNER_RIGHT_EXTRA = 0
-  MIDDLE_FRONT_EXTRA = 50
+  MIDDLE_FRONT_EXTRA = 25
   BOUNDARY_LEFT_OFFSET = -25
   BOUNDARY_RIGHT_OFFSET = 0
   ```
@@ -125,8 +125,13 @@ Windows 시험으로 검증할 수 없다. mock 카메라 정리 시험은 자�
 
 ```bash
 python3 -m unittest hand.test_angle_integrated hand.test_angle_zone_preview hand.test_angle_zones hand.test_runtime hand.test_retained_zones test_angle_zones
-python3 -u -m hand.imx500_angle_integrated_320 --test-mode 2>&1 | tee /tmp/angle-zone-perf.log
+python3 -u -m hand.imx500_angle_integrated_320 --test-mode --conf 0.7 2>&1 | tee /tmp/angle-zone-perf.log
 ```
+
+기본 Confidence는 `CONF = 0.7` 한 곳에서 관리하며 `--conf`로 변경한다.
+0.7은 실기 미탐 검증을 위한 후보값이며, 실제 미탐 확인 후 운영값을 확정한다.
+손 마스크는 320×320에서 개별 복원·박스 crop·합집합을 만든 뒤 최종 마스크만
+640×480으로 한 번 확대한다. 손이 없으면 복원과 확대를 생략하며 탐지 개수를 제한하지 않는다.
 
 별도 터미널에서 기존 `python3 -m hand.camera_tilt`로 키보드/MQTT 지령을 조작한다.
 시작 시 중앙 이동과 종료 시 중앙 복귀가 수행된다. 원본 영상은 8000, 관제 영상은 8001이다.

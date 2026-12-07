@@ -127,7 +127,56 @@ class AngleIntegrationTests(unittest.TestCase):
             for a, b in zip(actual, expected):
                 np.testing.assert_array_equal(a, b)
 
-    def _exercise_main(self, *, post_motion=None, received_at=0.):
+    def test_confidence_default_override_and_invalid_values(self):
+        self.assertEqual(pipeline.CONF, .7)
+        self.assertEqual(pipeline.parse_args([]).conf, pipeline.CONF)
+        self.assertEqual(pipeline.parse_args(['--conf', '.6']).conf, .6)
+        data = outputs()
+        data[1][0] = .65
+        self.assertFalse(pipeline.restore_hand_mask(data, (480, 640))[0].any())
+        self.assertTrue(pipeline.restore_hand_mask(data, (480, 640), conf=.6)[0].all())
+        data[1][0] = .7
+        self.assertTrue(pipeline.restore_hand_mask(data, (480, 640))[0].all())
+        for value in ('-.1', '1.1', 'nan', 'inf', 'bad'):
+            with self.subTest(value=value):
+                with self.assertRaises(SystemExit), patch('sys.stderr'):
+                    pipeline.parse_args(['--conf', value])
+                with self.assertRaises(ValueError):
+                    pipeline.main(conf=value)
+
+    def test_mask_filters_crops_and_merges_all_hands_before_one_final_resize(self):
+        boxes = np.array([[0, 0, 160, 160], [80, 80, 240, 240],
+                          [-10, 240, 330, 330], [0, 0, 320, 320],
+                          [0, 0, 320, 320], [0, 0, float('nan'), 320]], float)
+        data = [boxes, np.array([.7, .8, .9, .69, .99, .99]),
+                np.array([0, 0, 0, 0, 1, 0]), np.ones((6, 1)),
+                np.ones((1, 80, 80))]
+        expected_small = np.zeros((320, 320), np.uint8)
+        expected_small[:160, :160] = 1
+        expected_small[80:240, 80:240] = 1
+        expected_small[240:, :] = 1
+        expected = cv2.resize(expected_small, (640, 480), interpolation=cv2.INTER_NEAREST)
+        with patch.object(pipeline.cv2, 'resize', wraps=cv2.resize) as resize:
+            mask, _, keep = pipeline.restore_hand_mask(data, (480, 640))
+        np.testing.assert_array_equal(keep, [0, 1, 2])
+        np.testing.assert_array_equal(mask, expected.astype(bool))
+        self.assertEqual([c.args[1] for c in resize.call_args_list],
+                         [(320, 320)] * 3 + [(640, 480)])
+        np.testing.assert_array_equal(resize.call_args.args[0], expected_small)
+
+    def test_no_hands_skips_reconstruction_and_resize(self):
+        data = outputs()
+        data[1][0] = .69
+        data[3], data[4] = Mock(), Mock()
+        with patch.object(pipeline.cv2, 'resize') as resize:
+            mask, _, keep = pipeline.restore_hand_mask(data, (480, 640))
+        self.assertFalse(mask.any())
+        self.assertEqual(mask.shape, (480, 640))
+        self.assertEqual(keep.size, 0)
+        data[4].reshape.assert_not_called()
+        resize.assert_not_called()
+
+    def _exercise_main(self, *, post_motion=None, received_at=0., conf=pipeline.CONF):
         sender, worker, preview, camera, device = [Mock() for _ in range(5)]
         snapshots = []
         preview.submit.side_effect = lambda *args: snapshots.append(
@@ -149,10 +198,12 @@ class AngleIntegrationTests(unittest.TestCase):
              patch.object(pipeline, 'make_jpeg_source', return_value=Mock()), \
              patch.object(pipeline, 'read_motion', side_effect=[self.motion, post_motion or self.motion]), \
              patch.object(pipeline, 'start_mjpeg_server', return_value=server) as start, \
+             patch.object(pipeline, 'restore_hand_mask', wraps=pipeline.restore_hand_mask) as restore, \
              patch.object(pipeline.time, 'sleep'), \
              patch.object(pipeline.time, 'monotonic', side_effect=[0., 0., 0., 0., 3.]), \
              patch('builtins.print'):
-            pipeline.main()
+            pipeline.main(conf=conf)
+        self.assertEqual(restore.call_args.kwargs['conf'], conf)
         self.assertEqual([c.kwargs['port'] for c in start.call_args_list], [8000, 8001])
         sender.update.assert_not_called()
         self.assertGreaterEqual(sender.invalidate.call_count, 3)
@@ -166,6 +217,9 @@ class AngleIntegrationTests(unittest.TestCase):
     def test_main_ports_offline_and_inference_stall_cleanup(self):
         snapshots = self._exercise_main()
         self.assertEqual(snapshots[0][1][0], 'inner')
+
+    def test_main_passes_confidence_override_to_restoration(self):
+        self._exercise_main(conf=.6)
 
     def test_main_rejects_stale_inference_packet(self):
         snapshots = self._exercise_main(received_at=-3.)
@@ -217,12 +271,12 @@ class AngleIntegrationTests(unittest.TestCase):
             self.assertIsNot(old, self.tracker.danger)
 
     def test_local_tuning_and_boundary_y_preserved_independently(self):
-        self.assertEqual(correction_settings(), (-30, 100, 30, 0, 50, -25, 0))
+        self.assertEqual(correction_settings(), (-30, 100, 30, 0, 25, -25, 0))
         model = AngleZones()
         for p in (5, 17.5, 30, 47.5, 65):
             for t in (120, 127.5, 135, 142.5, 150):
                 raw = model.interpolate(p, t)
-                baseline = adjust_zone_polygons(raw.inner, raw.middle, (-30, 100, 30, 0, 50, 0, 0))
+                baseline = adjust_zone_polygons(raw.inner, raw.middle, (-30, 100, 30, 0, 25, 0, 0))
                 inner, middle = adjust_zone_polygons(raw.inner, raw.middle)
                 self.assertEqual(inner[2], (raw.inner[2][0]-30, raw.inner[2][1]-30-25))
                 self.assertEqual(inner[1], (raw.inner[1][0], raw.inner[1][1]-30))

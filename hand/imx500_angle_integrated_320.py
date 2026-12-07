@@ -19,7 +19,7 @@ from hand.angle_zones import AngleZones, DEFAULT_PATH
 from hand.angle_zone_preview import MOTION_FILE
 
 SIZE = 320
-CONF = 0.5
+CONF = 0.7  # 실기 미탐 검증 전 후보값
 MODEL = "/home/linux/models/imx500/v5_320/packaged/network.rpk"
 
 
@@ -129,15 +129,15 @@ class CameraWorker:
         self.thread.join(timeout=2)
 
 
-def restore_hand_mask(outputs, shape):
+def restore_hand_mask(outputs, shape, conf=CONF):
     """320×320 모델 좌표에서 합친 마스크를 원본 (높이, 너비)로 확장한다.
 
-    손 클래스 0·신뢰도 0.5 이상만 쓰며, logit > 0과 박스의 반열린
+    손 클래스 0·지정 신뢰도 이상만 쓰며, logit > 0과 박스의 반열린
     범위를 적용한다. 겹친 손도 구역 판정에서는 하나의 합집합으로 취급한다.
     """
     boxes, scores, classes, coeffs, proto = outputs
     keep = np.flatnonzero(
-        (scores >= CONF) & (classes == 0) & np.isfinite(boxes).all(axis=1)
+        (scores >= conf) & (classes == 0) & np.isfinite(boxes).all(axis=1)
     )
     height, width = shape
 
@@ -352,18 +352,30 @@ def make_jpeg_source(get_frame, label):
     return get_jpeg
 
 
+def confidence(value):
+    """Reject invalid thresholds before opening Pi hardware."""
+    value = float(value)
+    if not np.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError("confidence must be finite and between 0 and 1")
+    return value
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--calibration", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--motion-file", type=Path, default=MOTION_FILE)
+    parser.add_argument("--conf", type=confidence, default=CONF,
+                        help="손 탐지 신뢰도 (0~1, 기본값: %(default)s; 실기 검증 후보값)")
     parser.add_argument("--test-mode", action="store_true", default=True,
                         help="롤러 비가동 시험 전용 (항상 적용); MQTT 판정은 offline")
     return parser.parse_args(argv)
 
 
-def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True):
+def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
+         conf=CONF):
     if test_mode is not True:
         raise ValueError("Only roller-stopped test mode is supported")
+    conf = confidence(conf)
     # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
     from picamera2 import Picamera2
     from picamera2.devices import IMX500
@@ -443,7 +455,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True):
             zone_end = time.perf_counter()
 
             mask, boxes, keep = restore_hand_mask(
-                outputs, frame.shape[:2]
+                outputs, frame.shape[:2], conf=conf
             )
             mask_end = time.perf_counter()
 
