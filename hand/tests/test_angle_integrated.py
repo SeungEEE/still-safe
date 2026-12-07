@@ -208,7 +208,9 @@ class AngleIntegrationTests(unittest.TestCase):
         self.assertEqual([c.kwargs['port'] for c in start.call_args_list], [8000, 8001])
         sender.update.assert_not_called()
         self.assertGreaterEqual(sender.invalidate.call_count, 3)
-        self.assertIsNone(preview.submit.call_args_list[0].args[-1])
+        candidate = snapshots[0][1]
+        self.assertEqual(preview.submit.call_args_list[0].args[-1],
+                         candidate[0] if candidate is not None else None)
         self.assertIsNone(preview.submit.call_args_list[1].args[-1])
         sender.close.assert_called_once()
         camera.close.assert_called_once()
@@ -230,6 +232,78 @@ class AngleIntegrationTests(unittest.TestCase):
         snapshots = self._exercise_main(post_motion=Motion('moving', (31, 135)))
         self.assertIn('MOTION CHANGED DURING POSTPROCESS', snapshots[0][0])
         self.assertIsNone(snapshots[0][1])
+
+    def test_trial_preview_candidate_status_colors_and_actual_hand_counts(self):
+        # No physical verifier: operation stays disabled even when the image is red.
+        decisions = pipeline.AngleDecisionRuntime()
+        self.tracker.update(self.frame, self.motion)
+        outside = ~(self.tracker.danger | self.tracker.warning)
+        for mask, count, zone, label, color, banner_color in (
+            (np.zeros((480, 640), bool), 0, 'none', 'SAFE', (40, 150, 40), (0, 160, 0)),
+            (outside, 1, 'visible', 'SAFE', (40, 150, 40), (0, 160, 0)),
+            (self.tracker.warning, 1, 'middle', 'WARNING', (0, 165, 255), (0, 145, 255)),
+            (self.tracker.danger, 1, 'inner', 'DANGER', (30, 30, 220), (0, 0, 230)),
+            (self.tracker.danger, 2, 'inner', 'DANGER', (30, 30, 220), (0, 0, 230)),
+            # A detected hand can have an empty reconstructed mask.
+            (np.zeros((480, 640), bool), 1, 'none', 'SAFE', (40, 150, 40), (0, 160, 0)),
+        ):
+            with self.subTest(zone=zone, hands=count):
+                self.tracker.classify(mask)
+                self.assertEqual(self.tracker.candidate[0], zone)
+                result = decisions.evaluate(self.tracker, self.frame, self.motion, 10., 10.)
+                self.assertIsNone(result)
+                self.assertIsNone(decisions.signal)
+                self._assert_preview(mask, count, self.motion, label, color, banner_color)
+
+    def _assert_preview(self, mask, count, motion, label, color, banner_color):
+        before = self.frame.copy()
+        candidate = self.tracker.candidate
+        boxes = np.tile([30., 100., 100., 200.], (count, 1))
+        with patch.object(pipeline.cv2, 'putText', wraps=cv2.putText) as text, \
+             patch.object(pipeline.cv2, 'rectangle', wraps=cv2.rectangle) as rectangle, \
+             patch.object(pipeline.cv2, 'drawContours', wraps=cv2.drawContours) as contours:
+            pipeline.draw_preview(self.frame, mask, boxes, list(range(count)), self.tracker,
+                                  pipeline.preview_zone(self.tracker, motion, 10., 10.))
+        self.assertEqual(text.call_args.args[1], f'{label} | Hands: {count}')
+        self.assertEqual(text.call_args.args[3:5], (cv2.FONT_HERSHEY_SIMPLEX, .65))
+        self.assertEqual(rectangle.call_args.args[1], (10, 10))
+        self.assertEqual(rectangle.call_args.args[3], banner_color)
+        self.assertEqual(contours.call_args.args[3], color)
+        self.assertEqual(len(rectangle.call_args_list), count + 1)
+        for call in rectangle.call_args_list[:-1]:
+            self.assertEqual(call.args[3], color)
+        # Both lower diagnostic lines and their transport/mode details remain.
+        self.assertIn('TEST / MQTT OFFLINE', text.call_args_list[0].args[1])
+        self.assertIn(f'Candidate: {candidate}', text.call_args_list[1].args[1])
+        self.assertIs(self.tracker.candidate, candidate)
+        np.testing.assert_array_equal(self.frame, before)
+
+    def test_preview_unavailable_for_moving_invalid_and_missing_candidate(self):
+        mask = np.ones((480, 640), bool)
+        for motion in (Motion('moving', (30, 135)), Motion(),
+                       Motion('stationary', (66, 135)),
+                       Motion('stationary', (30, 135), 'stale/future motion timestamp')):
+            with self.subTest(motion=motion):
+                self.tracker.update(self.frame, motion)
+                self.tracker.classify(mask)
+                # Moving geometry can still have a candidate; it must stay gray.
+                self._assert_preview(mask, 1, motion, 'UNAVAILABLE',
+                                     (100, 100, 100), (100, 100, 100))
+        for invalidation in ('INFERENCE OUTPUT STALE', 'SOURCE STALE', 'INVALID HAND MASK'):
+            with self.subTest(invalidation=invalidation):
+                self.tracker.update(self.frame, self.motion)
+                self.tracker.classify(mask)
+                self.tracker.invalidate(invalidation)
+                self._assert_preview(mask, 1, self.motion, 'UNAVAILABLE',
+                                     (100, 100, 100), (100, 100, 100))
+        self.tracker.update(self.frame, self.motion)
+        self._assert_preview(mask, 1, self.motion, 'UNAVAILABLE',
+                             (100, 100, 100), (100, 100, 100))
+        self.tracker.classify(mask)
+        for received_at in (7., 8., 10.1, float('nan')):
+            with self.subTest(received_at=received_at):
+                self.assertIsNone(pipeline.preview_zone(
+                    self.tracker, self.motion, received_at, 10.))
 
     def test_cache_reuses_geometry_masks_and_overlay_but_never_candidate(self):
         model = Mock(wraps=AngleZones())

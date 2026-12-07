@@ -173,11 +173,20 @@ def restore_hand_mask(outputs, shape, conf=CONF):
     return union_mask, boxes, keep
 
 
-def draw_preview(frame, mask, boxes, keep, tracker, result):
+def preview_zone(tracker, motion, received_at, now):
+    """Image-only overlap status; SAFE does not authorize operation or MQTT."""
+    if (motion.state != "stationary" or motion.reason
+            or not tracker.zones.valid or tracker.candidate is None
+            or not 0 <= now - received_at < AngleDecisionRuntime.SOURCE_TIMEOUT):
+        return None
+    return tracker.candidate[0]
+
+
+def draw_preview(frame, mask, boxes, keep, tracker, display_zone):
     """전달받은 스냅샷을 그려 판정과 표시가 같은 시점의 상태를 사용하게 한다."""
     vis = draw_zones(frame, tracker)
     height, width = frame.shape[:2]
-    zone = result[0] if result is not None else None
+    zone = display_zone
     color = ((30, 30, 220) if zone == "inner" else
              (0, 165, 255) if zone == "middle" else
              (40, 150, 40) if zone is not None else (100, 100, 100))
@@ -192,11 +201,10 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
         p2 = (int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
               int(np.clip(round(y2 * height / SIZE), 0, height - 1)))
         cv2.rectangle(vis, p1, p2, color, 1)
-    return _draw_status_banner(vis, zone, len(keep),
-                               getattr(tracker, "operational", False))
+    return _draw_status_banner(vis, zone, len(keep))
 
 
-def _draw_status_banner(vis, zone, hand_count, operational=False):
+def _draw_status_banner(vis, zone, hand_count):
     """경계 미확정과 SAFE를 구분하고, 긴 문구도 영상 너비 안에 맞춘다."""
     width = vis.shape[1]
     banner_color = (
@@ -206,7 +214,7 @@ def _draw_status_banner(vis, zone, hand_count, operational=False):
         (100, 100, 100)
     )
     status = (
-        ("UNAVAILABLE / OFFLINE" if operational else "TEST ONLY / MQTT OFFLINE") if zone is None else
+        "UNAVAILABLE" if zone is None else
         "DANGER" if zone == "inner" else
         "WARNING" if zone == "middle" else
         "SAFE"
@@ -267,14 +275,14 @@ class PreviewWorker:
     def start(self):
         self.thread.start()
 
-    def submit(self, frame, mask, boxes, keep, tracker, result):
+    def submit(self, frame, mask, boxes, keep, tracker, display_zone):
         if not self.has_viewers():
             return
         # 제출한 배열은 이후 수정하지 않고 교체한다. 추적기 속성은 얕게 복사해
         # 판정 스레드의 상태 변경이 그리기 도중 섞이지 않게 한다.
         snapshot = copy.copy(tracker)
         with self.condition:
-            self.pending = (frame, mask, boxes, keep, snapshot, result)
+            self.pending = (frame, mask, boxes, keep, snapshot, display_zone)
             self.condition.notify()
 
     def run(self):
@@ -620,7 +628,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             stage_times["MQTT 갱신 요청"].append(
                 (post_end - classify_end) * 1000
             )
-            preview.submit(frame, mask, boxes, keep, tracker, result)
+            display_zone = preview_zone(tracker, current_motion, received_at, now)
+            preview.submit(frame, mask, boxes, keep, tracker, display_zone)
             ended = time.perf_counter()
             perf_post.append((post_end - started) * 1000)
             perf_age.append((time.monotonic() - received_at) * 1000)
