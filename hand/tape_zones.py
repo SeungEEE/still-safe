@@ -14,11 +14,13 @@ CONFIRM_COUNT = 5
 
 @dataclass(frozen=True)
 class Motion:
+    """각도는 실측값이 아닌 제어 측 지령값이며, 무효·만료는 기본값으로 나타낸다."""
     state: str = "unavailable"
     position: tuple | None = None
 
 
 def read_motion(path=MOTION_FILE, now=None, timeout=1.0):
+    """벽시계 기준 기록 시각을 검사해 오래된 각도로 구역을 고정하지 않는다."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         age = (time.time() if now is None else now) - float(data["timestamp"])
@@ -33,36 +35,130 @@ def read_motion(path=MOTION_FILE, now=None, timeout=1.0):
 
 
 def find_line(mask, width, height):
-    lines = cv2.HoughLinesP(mask, 1, np.pi / 180, 35,
-                            minLineLength=80, maxLineGap=20)
-    best, longest = None, 0.0
-    if lines is None:
+    """테이프 영역의 열별 중심점을 이용해 직선을 계산한다."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        mask, connectivity=8,
+    )
+
+    candidates = []
+
+    for label in range(1, count):
+        x, y, box_width, box_height, area = stats[label]
+
+        # 검출 영상 320px 기준 최소 가로 길이.
+        if box_width < 30 or area < 80:
+            continue
+
+        candidates.append((label, box_width, area))
+
+    if not candidates:
         return None
-    for values in lines[:, 0]:
-        x1, y1, x2, y2 = map(float, values)
-        if x1 > x2:
-            x1, y1, x2, y2 = x2, y2, x1, y1
-        dx, dy = x2 - x1, y2 - y1
-        length = np.hypot(dx, dy)
-        if dx > 0 and abs(np.degrees(np.arctan2(dy, dx))) <= 60 and length > longest:
-            best, longest = (x1, y1, x2, y2), length
-    if best is None:
+
+    # 가로로 가장 길게 이어진 색 영역을 선택한다.
+    selected = max(
+        candidates,
+        key=lambda item: (item[1], item[2]),
+    )[0]
+
+    ys, xs = np.where(labels == selected)
+    columns = np.unique(xs).astype(np.float64)
+
+    # 각 열에서 테이프의 가운데 위치를 구한다.
+    centers = np.array([
+        np.median(ys[xs == column])
+        for column in columns
+    ], dtype=np.float64)
+
+    if len(columns) < 20:
         return None
-    return tuple(v * (width / mask.shape[1] if i % 2 == 0 else height / mask.shape[0])
-                 for i, v in enumerate(best))
+
+    keep = np.ones(len(columns), dtype=bool)
+
+    # 중심점에서 벗어난 돌출 부분의 영향을 줄인다.
+    for _ in range(3):
+        if np.count_nonzero(keep) < 20:
+            return None
+
+        slope, intercept = np.polyfit(
+            columns[keep], centers[keep], 1,
+        )
+
+        residual = centers - (slope * columns + intercept)
+        offset = np.median(residual[keep])
+        mad = np.median(np.abs(residual[keep] - offset))
+
+        keep = np.abs(residual - offset) <= max(
+            2.0, 3.0 * 1.4826 * mad,
+        )
+
+    if np.count_nonzero(keep) < 20:
+        return None
+
+    slope, intercept = np.polyfit(
+        columns[keep], centers[keep], 1,
+    )
+
+    if abs(np.degrees(np.arctan(slope))) > 60:
+        return None
+
+    x1 = float(columns[keep].min())
+    x2 = float(columns[keep].max())
+
+    if x2 - x1 < 30:
+        return None
+
+    scale_x = width / mask.shape[1]
+    scale_y = height / mask.shape[0]
+
+    return (
+        x1 * scale_x,
+        (slope * x1 + intercept) * scale_y,
+        x2 * scale_x,
+        (slope * x2 + intercept) * scale_y,
+    )
 
 
 def detect_tapes(frame):
+    """BGR 영상에서 빨간선을 찾고 작업자 쪽으로 평행한 경고선을 만든다."""
     height, width = frame.shape[:2]
+    warning_gap = 25 * width / 320
     small = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     red = cv2.inRange(hsv, (0, 100, 70), (10, 255, 255))
     red |= cv2.inRange(hsv, (170, 100, 70), (179, 255, 255))
     yellow = cv2.inRange(hsv, (18, 100, 80), (38, 255, 255))
     kernel = np.ones((3, 3), dtype=np.uint8)
-    red = cv2.morphologyEx(red, cv2.MORPH_CLOSE, kernel)
-    yellow = cv2.morphologyEx(yellow, cv2.MORPH_CLOSE, kernel)
-    return find_line(red, width, height), find_line(yellow, width, height)
+    red = cv2.morphologyEx(
+        red, cv2.MORPH_CLOSE, kernel,
+    )
+
+    red_line = find_line(red, width, height)
+
+    if red_line is None:
+        return None, None
+
+    # 빨간선에 직각인 방향으로 경고선을 이동한다.
+    x1, y1, x2, y2 = red_line
+    dx = x2 - x1
+    dy = y2 - y1
+    length = float(np.hypot(dx, dy))
+
+    if length < 1.0:
+        return None, None
+
+    # 왼쪽→오른쪽으로 정렬된 빨간선 기준 작업자 쪽 방향.
+    # 빨간선이 수평이면 화면 아래쪽을 향한다.
+    nx = -dy / length
+    ny = dx / length
+
+    warning_line = (
+        x1 + nx * warning_gap,
+        y1 + ny * warning_gap,
+        x2 + nx * warning_gap,
+        y2 + ny * warning_gap,
+    )
+
+    return red_line, warning_line
 
 
 def line_y_at(line, x):
@@ -83,18 +179,72 @@ def valid_lines(lines, shape):
 
 
 def make_zone_masks(shape, lines):
-    """롤러가 위쪽인 배치. 각 테이프 양끝의 폭 안쪽만 구역으로 사용."""
+    """빨간선 양 끝의 직각 경계 안에 위험·경고구역을 만든다."""
     if not valid_lines(lines, shape):
         return None, None
     red, yellow = lines
+    x1, y1, x2, y2 = red
+
+    dx = x2 - x1
+    dy = y2 - y1
+    length = float(np.hypot(dx, dy))
+
+    if length < 1.0:
+        return None, None
+
+    # 빨간선을 따라가는 단위 방향.
+    tx = dx / length
+    ty = dy / length
+
+    # 빨간선에서 작업자 쪽으로 향하는 직각 방향.
+    nx = -ty
+    ny = tx
+
     yy, xx = np.ogrid[:shape[0], :shape[1]]
-    danger = (xx >= red[0]) & (xx <= red[2]) & (yy <= line_y_at(red, xx))
-    warning = ((xx >= yellow[0]) & (xx <= yellow[2])
-               & (yy <= line_y_at(yellow, xx)) & ~danger)
+    px = xx - x1
+    py = yy - y1
+
+    # 각 픽셀이 빨간선을 따라 얼마나 이동했는지 계산.
+    along = px * tx + py * ty
+
+    # 빨간선과의 직각 거리: 롤러 쪽 음수, 작업자 쪽 양수.
+    distance = px * nx + py * ny
+
+    # 경고선까지의 직각 거리.
+    warning_gap = (
+        (yellow[0] - x1) * nx
+        + (yellow[1] - y1) * ny
+    )
+
+    if not np.isfinite(warning_gap) or warning_gap <= 0:
+        return None, None
+
+    # 빨간선 양 끝에서 직각으로 뻗은 경계 사이만 사용.
+    # 빨간선 양 끝의 판정 범위를 조금 확장한다.
+    # 320px 영상 기준 양쪽 각각 8px. 설치 화면에서 조정.
+    end_margin = 8.0 * shape[1] / 320.0
+
+    span = (
+        (along >= -end_margin)
+        & (along <= length + end_margin)
+    )
+
+    danger = span & (distance <= 0.0)
+    warning = (
+        span
+        & (distance > 0.0)
+        & (distance <= warning_gap)
+    )
+
     return danger, warning
 
 
 class TapeZoneTracker:
+    """이동 중에는 매번 갱신하고, 정지 상태의 안정된 경계는 고정한다.
+
+    선 좌표와 구역 마스크는 원본 영상 기준이다. 고정 뒤에는 검출을
+    생략하므로 손이 테이프를 가려도 구역이 유지된다.
+    """
     def __init__(self, detector=detect_tapes, detect_fps=DETECT_FPS):
         self.detector = detector
         self.interval = 1.0 / detect_fps
@@ -114,11 +264,12 @@ class TapeZoneTracker:
         return self.danger is not None
 
     def reset(self, clear_reference=False):
+        """판정을 무효화하되, 요청이 없으면 화면 안내용 경계는 남긴다."""
         self.locked = False
         self.samples.clear()
         self.danger = self.warning = None
         self.lines = (None, None)
-        # Boundary invalidation must not bypass the detection rate limit.
+        # 무효화 후에도 last_detect를 남겨 정지 상태의 검출 주기를 보존한다.
         if clear_reference:
             self.reference_lines = (None, None)
 
@@ -130,12 +281,36 @@ class TapeZoneTracker:
         now = time.monotonic() if now is None else now
         shape = frame.shape[:2]
         source_gap = self.last_frame is not None and now - self.last_frame > 2.0
-        if shape != self.shape or source_gap or motion != self.previous_motion:
-            self.reset(clear_reference=(shape != self.shape or source_gap))
+
+        # 같은 위치에서 이동 → 정지한 경우,
+        # 이동 중 마지막으로 정상 검출한 구역을 그대로 확정한다.
+        keep_on_stop = (
+            shape == self.shape
+            and not source_gap
+            and self.previous_motion is not None
+            and self.previous_motion.state == "moving"
+            and motion.state == "stationary"
+            and motion.position is not None
+            and motion.position == self.previous_motion.position
+            and self.available
+            and valid_lines(self.lines, shape)
+        )
+
+        if keep_on_stop:
+            self.samples.clear()
+            self.locked = True
+        elif (
+            shape != self.shape
+            or source_gap
+            or motion != self.previous_motion
+        ):
+            self.reset(
+                clear_reference=(shape != self.shape or source_gap)
+            )
+
         self.last_frame = now
         self.shape = shape
         self.previous_motion = motion
-
         if motion.state not in ("moving", "stationary") or motion.position is None:
             self.reset()
             self.mode = "MOTOR STATE UNAVAILABLE"
@@ -143,7 +318,12 @@ class TapeZoneTracker:
         if self.locked:
             self.mode = "LOCKED"
             return self
-        if now - self.last_detect < self.interval - 1e-9:
+        # 이동 중에는 현재 프레임에서 구역을 다시 만든다.
+        # 정지 후 구역 확정 과정은 기존 5Hz를 유지한다.
+        if (
+            motion.state != "moving"
+            and now - self.last_detect < self.interval - 1e-9
+        ):
             return self
 
         self.last_detect = now
@@ -153,7 +333,7 @@ class TapeZoneTracker:
         if not valid_lines(lines, shape):
             self.samples.clear()
             self.mode = ("MOVING - BOUNDARIES UNAVAILABLE" if motion.state == "moving"
-                         else "CALIBRATING 0/5 - CHECK TAPES")
+                        else f"CALIBRATING 0/{CONFIRM_COUNT} - CHECK TAPES")
             return self
 
         self.reference_lines = lines
@@ -163,6 +343,11 @@ class TapeZoneTracker:
             self.mode = "MOVING - UPDATING"
             return self
 
+        self._confirm_stationary_lines(lines, shape)
+        return self
+
+    def _confirm_stationary_lines(self, lines, shape):
+        """좌표 흔들림이 허용 폭을 넘으면 연속 확인을 현재 표본부터 다시 센다."""
         values = np.array([*lines[0], *lines[1]], dtype=np.float64)
         self.samples.append(values)
         if np.max(np.ptp(np.stack(self.samples), axis=0)) > max(5.0, shape[1] * 0.02):
@@ -177,10 +362,13 @@ class TapeZoneTracker:
                 self.locked = True
                 self.mode = "LOCKED"
             self.samples.clear()
-        return self
 
     def classify(self, hand_mask):
-        """확정 전/경계 실패는 None: 호출 측에서 SAFE 판정·전송을 막는다."""
+        """사용할 구역이 없으면 None을 반환해 호출 측의 SAFE 전송을 막는다.
+
+        이동 중 유효한 경계도 판정에 사용하며, 겹침이 한 픽셀이라도 있으면
+        위험을 경고보다 우선한다.
+        """
         if not self.available:
             return None
         if hand_mask.shape != self.shape:
@@ -194,15 +382,53 @@ class TapeZoneTracker:
 
 def draw_zones(frame, tracker):
     vis = frame.copy()
+    height, width = vis.shape[:2]
     if tracker.available:
-        for mask, color in ((tracker.danger, (0, 0, 255)),
-                            (tracker.warning, (0, 255, 255))):
-            vis[mask] = (vis[mask] * 0.8 + np.array(color) * 0.2).astype(np.uint8)
-    # 고정 중에는 가려져도 같은 색 선을 유지. 미확정/실패 시 회색 참고선.
-    lines = tracker.lines if tracker.available else tracker.reference_lines
-    for line, color in zip(lines, ((0, 0, 255), (0, 255, 255))):
-        if line is not None:
-            p1 = tuple(int(round(v)) for v in line[:2])
-            p2 = tuple(int(round(v)) for v in line[2:])
-            cv2.line(vis, p1, p2, color if tracker.available else (160, 160, 160), 2)
+        for mask, color in (
+            (tracker.danger, (0, 0, 255)),
+            (tracker.warning, (0, 255, 255)),
+        ):
+            if not np.any(mask):
+                continue
+
+            color_layer = np.full_like(vis, color)
+            blended = cv2.addWeighted(
+                vis, 0.8, color_layer, 0.2, 0,
+            )
+            cv2.copyTo(
+                blended,
+                mask.astype(np.uint8),
+                vis,
+            )
+        
+    lines = (
+        tracker.lines
+        if tracker.available
+        else tracker.reference_lines
+    )
+
+    for line, color in zip(
+        lines,
+        ((0, 0, 255), (0, 255, 255)),
+    ):
+        if line is None:
+            continue
+
+        x1, y1, x2, y2 = line
+        p1 = (int(round(x1)), int(round(y1)))
+        p2 = (int(round(x2)), int(round(y2)))
+
+        visible, start, end = cv2.clipLine(
+            (0, 0, width, height), p1, p2,
+        )
+
+        if visible:
+            cv2.line(
+                vis,
+                start,
+                end,
+                color if tracker.available else (160, 160, 160),
+                2,
+            )
+
     return vis
