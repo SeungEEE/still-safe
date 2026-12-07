@@ -1,8 +1,10 @@
-TWO_PERSON_SEC = 10   # 2인 1조: 1명이 이 시간(초) 이어지면 1단계(주의). 0명은 기다리지 않고 바로 3단계(no_people)
+TWO_PERSON_SEC = 10   # 2인 1조: 1명이 이 시간(초) 이어지면 1단계(주의)
+NO_PEOPLE_SEC = 15    # 0명: 바로 1단계(주의), 이 시간(초) 이어지면 3단계(no_people). 잠깐 화면 밖으로 나가도 멈추지 않게
 
-def decide_level(hand, fall, all_ok, short_sec):
+def decide_level(hand, fall, all_ok, short_sec, empty_sec):
     """hand, fall: 마지막으로 받은 메시지 (딕셔너리)
     all_ok: 장치 두 개가 모두 정상이면 True
+    short_sec: 인원 부족(2명 미만)이 이어진 시간, empty_sec: 0명이 이어진 시간
     돌려주는 값: (단계, 이유)"""
 
     # 3 위험
@@ -15,36 +17,37 @@ def decide_level(hand, fall, all_ok, short_sec):
     if fall["signal"]["fall"]:
         return 3, "fall"
 
-    if fall["people"] == 0:                # 아무도 없음: 기다리지 않고 바로 멈춤
+    if fall["people"] == 0 and empty_sec >= NO_PEOPLE_SEC:   # 아무도 없음이 이어짐: 멈춤
         return 3, "no_people"
 
     # 2 경고
     if hand["signal"]["middle"]:
         return 2, "hand_middle"
 
-    # 1 주의 (1명이 TWO_PERSON_SEC 이어짐. 0명은 위에서 3단계)
-    if short_sec >= TWO_PERSON_SEC:
+    # 1 주의 (0명은 바로, 1명은 TWO_PERSON_SEC 이어지면)
+    if fall["people"] == 0 or short_sec >= TWO_PERSON_SEC:
         return 1, "two_people"
 
     # 0 안전
     return 0, "safe"
 
 
-def active_reasons(hand, fall, all_ok, short_sec):
+def active_reasons(hand, fall, all_ok, short_sec, empty_sec):
     """지금 걸려 있는 이유를 전부, decide_level 과 같은 순서(위험한 것부터)로 돌려준다. 기록용.
     첫 번째가 decide_level 의 이유와 같다. 장치 이상이면 다른 값은 믿을 수 없으므로 그것 하나만."""
     if not all_ok:
         return ["device_error"]
     found = []
+    no_people = fall["people"] == 0 and empty_sec >= NO_PEOPLE_SEC
     if hand["signal"]["inner"]:
         found.append("hand_inner")
     if fall["signal"]["fall"]:
         found.append("fall")
-    if fall["people"] == 0:
+    if no_people:
         found.append("no_people")
     if hand["signal"]["middle"]:
         found.append("hand_middle")
-    if short_sec >= TWO_PERSON_SEC and fall["people"] != 0:   # 0명이면 no_people 로 이미 남김
+    if not no_people and (fall["people"] == 0 or short_sec >= TWO_PERSON_SEC):   # no_people 면 이미 남김
         found.append("two_people")
     return found or ["safe"]
 
@@ -79,42 +82,45 @@ def make_fall(fall=False, people=2):
     return {"people": people, "signal": {"fall": fall}}
 
 
-# (설명, hand, fall, all_ok, short_sec, 기대 단계, 기대 이유)
+# (설명, hand, fall, all_ok, short_sec, empty_sec, 기대 단계, 기대 이유)
 CASES = [
     # 기본: 하나씩만 걸릴 때
-    ("안전",                    make_hand(),            make_fall(),                True,  0,   0, "safe"),
-    ("경고 구역",               make_hand(middle=True), make_fall(),                True,  0,   2, "hand_middle"),
-    ("위험 구역",               make_hand(inner=True),  make_fall(),                True,  0,   3, "hand_inner"),
-    ("쓰러짐",                  make_hand(),            make_fall(fall=True),       True,  0,   3, "fall"),
-    ("인원 부족 15초",           make_hand(),            make_fall(people=1),        True,  15,   1, "two_people"),
-    ("장치 이상",               make_hand(),            make_fall(),                False, 0,   3, "device_error"),
+    ("안전",                    make_hand(),            make_fall(),                True,  0,   0,  0, "safe"),
+    ("경고 구역",               make_hand(middle=True), make_fall(),                True,  0,   0,  2, "hand_middle"),
+    ("위험 구역",               make_hand(inner=True),  make_fall(),                True,  0,   0,  3, "hand_inner"),
+    ("쓰러짐",                  make_hand(),            make_fall(fall=True),       True,  0,   0,  3, "fall"),
+    ("인원 부족 15초",          make_hand(),            make_fall(people=1),        True,  15,  0,  1, "two_people"),
+    ("장치 이상",               make_hand(),            make_fall(),                False, 0,   0,  3, "device_error"),
 
     # 우선순위: 둘 이상 동시에 걸릴 때 (높은 단계, 같은 단계면 위에서 먼저 검사한 것)
-    ("장치 이상 + 위험 구역",   make_hand(inner=True),  make_fall(),                False, 0,   3, "device_error"),
-    ("위험 구역 + 쓰러짐",      make_hand(inner=True),  make_fall(fall=True),       True,  0,   3, "hand_inner"),
-    ("위험 + 경고 신호 동시",   make_hand(inner=True, middle=True), make_fall(),    True,  0,   3, "hand_inner"),
-    ("쓰러짐 + 경고 구역",      make_hand(middle=True), make_fall(fall=True),       True,  0,   3, "fall"),
-    ("쓰러짐 + 사람 1명",       make_hand(),            make_fall(fall=True, people=1), True, 5, 3, "fall"),
-    ("경고 구역 + 인원 부족",   make_hand(middle=True), make_fall(people=1),        True,  5,   2, "hand_middle"),
+    ("장치 이상 + 위험 구역",   make_hand(inner=True),  make_fall(),                False, 0,   0,  3, "device_error"),
+    ("위험 구역 + 쓰러짐",      make_hand(inner=True),  make_fall(fall=True),       True,  0,   0,  3, "hand_inner"),
+    ("위험 + 경고 신호 동시",   make_hand(inner=True, middle=True), make_fall(),    True,  0,   0,  3, "hand_inner"),
+    ("쓰러짐 + 경고 구역",      make_hand(middle=True), make_fall(fall=True),       True,  0,   0,  3, "fall"),
+    ("쓰러짐 + 사람 1명",       make_hand(),            make_fall(fall=True, people=1), True, 5, 0, 3, "fall"),
+    ("경고 구역 + 인원 부족",   make_hand(middle=True), make_fall(people=1),        True,  5,   0,  2, "hand_middle"),
 
     # 경계값: TWO_PERSON_SEC = 10
-    ("인원 부족 9.9초",         make_hand(),            make_fall(people=1),        True,  9.9, 0, "safe"),
-    ("인원 부족 정확히 10초",   make_hand(),            make_fall(people=1),        True,  10,  1, "two_people"),
-    ("인원 부족 5초는 아직 안전", make_hand(),          make_fall(people=1),        True,  5,   0, "safe"),
-    ("인원 부족 1초",           make_hand(),            make_fall(people=1),        True,  1,   0, "safe"),
+    ("인원 부족 9.9초",         make_hand(),            make_fall(people=1),        True,  9.9, 0,  0, "safe"),
+    ("인원 부족 정확히 10초",   make_hand(),            make_fall(people=1),        True,  10,  0,  1, "two_people"),
+    ("인원 부족 5초는 아직 안전", make_hand(),          make_fall(people=1),        True,  5,   0,  0, "safe"),
+    ("인원 부족 1초",           make_hand(),            make_fall(people=1),        True,  1,   0,  0, "safe"),
 
-    # 0명: 기다리지 않고 바로 3단계
-    ("0명이면 바로 위험",       make_hand(),            make_fall(people=0),        True,  0,   3, "no_people"),
-    ("0명 + 경고 구역",         make_hand(middle=True), make_fall(people=0),        True,  0,   3, "no_people"),
-    ("0명 + 위험 구역",         make_hand(inner=True),  make_fall(people=0),        True,  0,   3, "hand_inner"),
-    ("0명 + 인원 부족 15초",    make_hand(),            make_fall(people=0),        True,  15,  3, "no_people"),
-    ("장치 이상 + 0명",         make_hand(),            make_fall(people=0),        False, 0,   3, "device_error"),
-    ("3명은 안전",              make_hand(),            make_fall(people=3),        True,  0,   0, "safe"),
+    # 0명: 바로 1단계 주의, NO_PEOPLE_SEC(15) 이어지면 3단계
+    ("0명 되자마자 주의",       make_hand(),            make_fall(people=0),        True,  0,   0,  1, "two_people"),
+    ("0명 14.9초는 아직 주의",  make_hand(),            make_fall(people=0),        True,  14.9, 14.9, 1, "two_people"),
+    ("0명 정확히 15초면 위험",  make_hand(),            make_fall(people=0),        True,  15,  15, 3, "no_people"),
+    ("1명 10초 뒤 0명 5초",     make_hand(),            make_fall(people=0),        True,  15,  5,  1, "two_people"),
+    ("0명 + 경고 구역 (기다리는 중)", make_hand(middle=True), make_fall(people=0),  True,  5,   5,  2, "hand_middle"),
+    ("0명 + 경고 구역 15초",    make_hand(middle=True), make_fall(people=0),        True,  15,  15, 3, "no_people"),
+    ("0명 + 위험 구역",         make_hand(inner=True),  make_fall(people=0),        True,  0,   0,  3, "hand_inner"),
+    ("장치 이상 + 0명",         make_hand(),            make_fall(people=0),        False, 20,  20, 3, "device_error"),
+    ("3명은 안전",              make_hand(),            make_fall(people=3),        True,  0,   0,  0, "safe"),
 
     # zone과 signal이 다를 때: 판단은 확정값(signal)으로만 한다
-    ("위험 구역 첫 프레임 (확정 전)", make_hand(zone="inner"), make_fall(),         True,  0,   0, "safe"),
-    ("zone만 middle, signal 아직", make_hand(zone="middle"), make_fall(),           True,  0,   0, "safe"),
-    ("손 보임, 박스 밖",        make_hand(zone="visible"), make_fall(),             True,  0,   0, "safe"),
+    ("위험 구역 첫 프레임 (확정 전)", make_hand(zone="inner"), make_fall(),         True,  0,   0,  0, "safe"),
+    ("zone만 middle, signal 아직", make_hand(zone="middle"), make_fall(),           True,  0,   0,  0, "safe"),
+    ("손 보임, 박스 밖",        make_hand(zone="visible"), make_fall(),             True,  0,   0,  0, "safe"),
 ]
 
 
@@ -132,22 +138,23 @@ RESTART_CASES = [
 ]
 
 
-# 기록용 겹친 이유: (설명, hand, fall, all_ok, short_sec, 기대 목록)
+# 기록용 겹친 이유: (설명, hand, fall, all_ok, short_sec, empty_sec, 기대 목록)
 ACTIVE_CASES = [
-    ("안전",                    make_hand(),            make_fall(),                True,  0, ["safe"]),
-    ("위험 구역 + 쓰러짐",      make_hand(inner=True),  make_fall(fall=True),       True,  0, ["hand_inner", "fall"]),
-    ("쓰러짐 + 경고 + 인원 부족", make_hand(middle=True), make_fall(fall=True, people=1), True, 12, ["fall", "hand_middle", "two_people"]),
-    ("경고 구역 + 인원 부족",   make_hand(middle=True), make_fall(people=1),        True,  12, ["hand_middle", "two_people"]),
-    ("장치 이상이면 그것만",    make_hand(inner=True),  make_fall(fall=True),       False, 0, ["device_error"]),
-    ("0명 + 경고 (인원 부족은 따로 안 남김)", make_hand(middle=True), make_fall(people=0), True, 15, ["no_people", "hand_middle"]),
+    ("안전",                    make_hand(),            make_fall(),                True,  0,  0,  ["safe"]),
+    ("위험 구역 + 쓰러짐",      make_hand(inner=True),  make_fall(fall=True),       True,  0,  0,  ["hand_inner", "fall"]),
+    ("쓰러짐 + 경고 + 인원 부족", make_hand(middle=True), make_fall(fall=True, people=1), True, 12, 0, ["fall", "hand_middle", "two_people"]),
+    ("경고 구역 + 인원 부족",   make_hand(middle=True), make_fall(people=1),        True,  12, 0,  ["hand_middle", "two_people"]),
+    ("장치 이상이면 그것만",    make_hand(inner=True),  make_fall(fall=True),       False, 0,  0,  ["device_error"]),
+    ("0명 기다리는 중 + 경고",  make_hand(middle=True), make_fall(people=0),        True,  5,  5,  ["hand_middle", "two_people"]),
+    ("0명 15초 + 경고 (인원 부족은 따로 안 남김)", make_hand(middle=True), make_fall(people=0), True, 15, 15, ["no_people", "hand_middle"]),
 ]
 
 
 if __name__ == "__main__":
     passed = 0
     total = len(CASES) + len(RESTART_CASES) + len(ACTIVE_CASES) + len(CASES)
-    for desc, hand, fall, all_ok, short_sec, want_level, want_reason in CASES:
-        got = decide_level(hand, fall, all_ok, short_sec)
+    for desc, hand, fall, all_ok, short_sec, empty_sec, want_level, want_reason in CASES:
+        got = decide_level(hand, fall, all_ok, short_sec, empty_sec)
         if got == (want_level, want_reason):
             passed += 1
         else:
@@ -162,8 +169,8 @@ if __name__ == "__main__":
             print(f"실패 (재가동): {desc}")
             print(f"  기대 {want}, 결과 {got}")
 
-    for desc, hand, fall, all_ok, short_sec, want in ACTIVE_CASES:
-        got = active_reasons(hand, fall, all_ok, short_sec)
+    for desc, hand, fall, all_ok, short_sec, empty_sec, want in ACTIVE_CASES:
+        got = active_reasons(hand, fall, all_ok, short_sec, empty_sec)
         if got == want:
             passed += 1
         else:
@@ -171,8 +178,8 @@ if __name__ == "__main__":
             print(f"  기대 {want}, 결과 {got}")
 
     # 모든 판단 시험에서 active_reasons 의 첫 번째가 decide_level 의 이유와 같아야 한다
-    for desc, hand, fall, all_ok, short_sec, _, want_reason in CASES:
-        got = active_reasons(hand, fall, all_ok, short_sec)[0]
+    for desc, hand, fall, all_ok, short_sec, empty_sec, _, want_reason in CASES:
+        got = active_reasons(hand, fall, all_ok, short_sec, empty_sec)[0]
         if got == want_reason:
             passed += 1
         else:

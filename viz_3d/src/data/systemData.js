@@ -205,11 +205,11 @@ export const SCENARIOS = [
   {
     id: 'danger_empty',
     shortLabel: '위험 · 0명',
-    title: '작업자가 없음',
+    title: '작업자가 15초 넘게 없음',
     level: 3,
     reason: 'no_people',
-    reasonKo: '작업 구역에 아무도 없어서 기다리지 않고 바로 멈췄어요',
-    ruleExpr: 'people = 0 → 기다리지 않고 (3, "no_people")',
+    reasonKo: '작업 구역에 아무도 없는 상태가 15초 이어져서 멈췄어요 (그 전 15초는 1단계 주의)',
+    ruleExpr: 'people=0 이 15.2초 이어짐 ≥ NO_PEOPLE_SEC(15) → (3, "no_people")',
     motor: false,
     latched: true,
     latchQuiet: false,
@@ -372,13 +372,15 @@ export const HARDWARE_NODES = {
     summary:
       '모든 판단은 여기서 해요. 받은 메시지는 common/messages.py 형식으로 검사하고, 3초(TIMEOUT_SEC) 동안 정상 메시지가 없거나 offline이 오면 장치 이상(3단계)이에요. 주의·경고는 조건이 사라져도 2초(HOLD_SEC) 기다렸다 내려가서 깜빡임을 막아요. 3단계에서 0단계로 돌아와도 기계는 저절로 다시 돌지 않고, 화면의 재가동 버튼을 눌러야 해요.',
     codeSample: `# central/rules.py — 위에서부터 먼저 걸리는 것
-def decide_level(hand, fall, all_ok, short_sec):
+def decide_level(hand, fall, all_ok, short_sec, empty_sec):
     if not all_ok:                 return 3, "device_error"
     if hand["signal"]["inner"]:    return 3, "hand_inner"
     if fall["signal"]["fall"]:     return 3, "fall"
-    if fall["people"] == 0:        return 3, "no_people"
+    if fall["people"] == 0 and empty_sec >= NO_PEOPLE_SEC:
+                                   return 3, "no_people"   # 15초
     if hand["signal"]["middle"]:   return 2, "hand_middle"
-    if short_sec >= TWO_PERSON_SEC: return 1, "two_people"  # 10초
+    if fall["people"] == 0 or short_sec >= TWO_PERSON_SEC:
+                                   return 1, "two_people"  # 0명은 바로, 1명은 10초
     return 0, "safe"`,
   },
 
@@ -1147,7 +1149,7 @@ export const CODEBASE_NODES = [
   {
     id: 'mod_central_rules', cluster: 'central', label: 'central/rules.py', short: 'central/rules.py',
     pos: [-0.8, 0.55, -3.4], color: '#c084fc',
-    exports: ['decide_level(hand, fall, all_ok, short_sec)', 'active_reasons()', 'restart_block()', 'TWO_PERSON_SEC=10'],
+    exports: ['decide_level(hand, fall, all_ok, short_sec, empty_sec)', 'active_reasons()', 'restart_block()', 'TWO_PERSON_SEC=10', 'NO_PEOPLE_SEC=15'],
     summary: '단계(0~3)를 정하는 함수. 먼저 걸리는 순서: device_error > hand_inner > fall > no_people > hand_middle > two_people > safe.',
   },
   {
