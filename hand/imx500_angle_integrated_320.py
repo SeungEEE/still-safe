@@ -1,6 +1,7 @@
 """IMX500 V5 각도 판정 시험 + 네트워크 없는 MQTT 시험 + 원본/관제 스트림."""
 import argparse
 import copy
+import os
 import threading
 import time
 
@@ -258,12 +259,15 @@ class PreviewWorker:
         self.pending = None
         self.timings = []
         self.error = None
+        self.has_viewers = lambda: True
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def start(self):
         self.thread.start()
 
     def submit(self, frame, mask, boxes, keep, tracker, result):
+        if not self.has_viewers():
+            return
         # 제출한 배열은 이후 수정하지 않고 교체한다. 추적기 속성은 얕게 복사해
         # 판정 스레드의 상태 변경이 그리기 도중 섞이지 않게 한다.
         snapshot = copy.copy(tracker)
@@ -284,6 +288,8 @@ class PreviewWorker:
                     if self.stop_event.is_set():
                         break
                     packet, self.pending = self.pending, None
+                if not self.has_viewers():
+                    continue
                 draw_start = time.monotonic()
                 started = time.perf_counter()
                 self.camera_worker.set_view(draw_preview(*packet))
@@ -313,13 +319,38 @@ def make_jpeg_source(get_frame, label):
     """MJPEG pump가 시청자 있을 때 호출하며, 압축 시간만 별도로 기록한다."""
     samples = []
     last_log = time.monotonic()
+    last_frame = last_jpeg = None
+    reused = 0
+    lock = threading.Lock()
 
     def get_jpeg():
-        nonlocal last_log
+        # The shared pump is the usual caller; serialize for other callers too.
+        with lock:
+            return encode_latest()
+
+    def encode_latest():
+        nonlocal last_log, last_frame, last_jpeg, reused
 
         frame = get_frame()
         if frame is None:
             return None
+
+        now = time.monotonic()
+        if now - last_log >= 5:
+            elapsed = now - last_log
+            print(f"[JPEG:{label}] encodeFPS={len(samples) / elapsed:.2f} "
+                  f"reused={reused} mean={np.mean(samples) if samples else 0:.2f}ms "
+                  f"P95={np.percentile(samples, 95) if samples else 0:.2f}ms",
+                  flush=True)
+            samples.clear()
+            reused = 0
+            last_log = now
+        # CameraWorker and PreviewWorker publish new arrays, never mutate them.
+        # Keep the array reference as well as bytes (id alone can be recycled).
+        if frame is last_frame:
+            reused += 1
+            return last_jpeg
+        source_frame = frame
 
         if (frame.shape[1], frame.shape[0]) != MJPEG_SIZE:
             frame = cv2.resize(frame, MJPEG_SIZE)
@@ -336,19 +367,8 @@ def make_jpeg_source(get_frame, label):
             return None
 
         samples.append(duration_ms)
-        now = time.monotonic()
-        if now - last_log >= 5:
-            print(
-                f"[JPEG:{label}] "
-                f"압축 평균={np.mean(samples):.2f}ms | "
-                f"P95={np.percentile(samples, 95):.2f}ms | "
-                f"측정={len(samples)}회",
-                flush=True,
-            )
-            samples.clear()
-            last_log = now
-
-        return buffer.tobytes()
+        last_frame, last_jpeg = source_frame, buffer.tobytes()
+        return last_jpeg
 
     return get_jpeg
 
@@ -361,6 +381,24 @@ def confidence(value):
     return value
 
 
+def report_threads(opencv_threads=None):
+    """Keep defaults unless an explicit experiment requests a thread limit."""
+    if opencv_threads is not None:
+        if opencv_threads < 1:
+            raise ValueError("opencv_threads must be >= 1")
+        cv2.setNumThreads(opencv_threads)
+    names = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+             "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
+    print(f"[THREADS] OpenCV={cv2.getNumThreads()} env="
+          f"{ {name: os.environ.get(name, 'unset') for name in names} }", flush=True)
+    try:
+        from threadpoolctl import threadpool_info
+        print(f"[THREADS] pools={threadpool_info()}", flush=True)
+    except ImportError:
+        print("[THREADS] threadpoolctl unavailable; build configuration follows", flush=True)
+        np.show_config()
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--calibration", type=Path, default=DEFAULT_PATH)
@@ -369,14 +407,21 @@ def parse_args(argv=None):
                         help="손 탐지 신뢰도 (0~1, 기본값: %(default)s; 실기 검증 후보값)")
     parser.add_argument("--test-mode", action="store_true", default=True,
                         help="롤러 비가동 시험 전용 (항상 적용); 실제 MQTT 연결 없음")
+    parser.add_argument("--opencv-threads", type=int, default=None,
+                        help="explicit comparison only; default keeps OpenCV settings")
+    parser.add_argument("--thread-info", action="store_true",
+                        help="print thread configuration and exit without hardware")
     return parser.parse_args(argv)
 
 
 def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
-         conf=CONF, alignment_check=None):
+         conf=CONF, alignment_check=None, opencv_threads=None, thread_info=False):
     if test_mode is not True:
         raise ValueError("Only roller-stopped test mode is supported")
     conf = confidence(conf)
+    report_threads(opencv_threads)
+    if thread_info:
+        return
     # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
     from picamera2 import Picamera2
     from picamera2.devices import IMX500
@@ -421,10 +466,17 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
         print("원본: http://<Pi-A-IP>:8000/ | 관제: http://<Pi-A-IP>:8001/", flush=True)
         print("모터: 별도 터미널에서 python3 -m hand.camera_tilt", flush=True)
         previous = None
+        preview.has_viewers = servers[-1].has_viewers
+        print(f"[WORKERS] camera_tid={worker.thread.native_id} "
+              f"preview_tid={preview.thread.native_id} "
+              f"jpeg_raw_tid={servers[0].jpeg_thread.native_id} "
+              f"jpeg_view_tid={servers[1].jpeg_thread.native_id}", flush=True)
         last_log = last_output = time.monotonic()
         last_frame = None
         perf_start = time.perf_counter()
         perf_post, perf_age = [], []
+        cache_previous = (0, 0)
+        motion_times, hand_times = {}, {}
         stage_times = {
             "각도 기반 구역 생성": [],
             "손 마스크 복원": [],
@@ -432,7 +484,9 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             "MQTT 갱신 요청": [],
         }
         stage_times.update({"motion read": [], "geometry (cache miss)": [],
-                            "mask/overlay (cache miss)": [], "overlap only": []})
+                            "decision mask (cache miss)": [], "overlap only": [],
+                            "decision gate": [], "motion recheck": [],
+                            "zone rebuild after recheck": []})
         while True:
             packet = worker.next_result()
             now = time.monotonic()
@@ -476,10 +530,12 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 zone_timings.append((tracker.geometry_ms, tracker.mask_ms))
                 tracker.mode += " / MOTION CHANGED DURING POSTPROCESS"
             motion_changed = current_motion != motion
+            recheck_zone_end = time.perf_counter()
             if time.monotonic() - received_at > 2.0:
                 tracker.invalidate("INFERENCE OUTPUT STALE")
             classify_started = time.perf_counter()
             tracker.classify(mask)
+            overlap_end = time.perf_counter()
             if motion_changed:
                 decisions.invalidate("MOTION CHANGED DURING POSTPROCESS")
                 # Candidate from a previous camera pose is not evidence.
@@ -506,12 +562,17 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 )
             post_end = time.perf_counter()
 
-            stage_times["overlap only"].append((classify_end - classify_started) * 1000)
+            stage_times["overlap only"].append((overlap_end - classify_started) * 1000)
+            stage_times["decision gate"].append((classify_end - overlap_end) * 1000)
+            stage_times["motion recheck"].append((motion_recheck_end - mask_end) * 1000)
+            if motion_changed:
+                stage_times["zone rebuild after recheck"].append(
+                    (recheck_zone_end - motion_recheck_end) * 1000)
             stage_times["motion read"].append(
                 (motion_end - started + motion_recheck_end - mask_end) * 1000)
             for geometry_ms, mask_ms in zone_timings:
                 for name, value in (("geometry (cache miss)", geometry_ms),
-                                    ("mask/overlay (cache miss)", mask_ms)):
+                                    ("decision mask (cache miss)", mask_ms)):
                     if value is not None:
                         stage_times[name].append(value)
             stage_times["각도 기반 구역 생성"].append(
@@ -521,7 +582,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 (mask_end - zone_end) * 1000
             )
             stage_times["위험 판정"].append(
-                (classify_end - mask_end) * 1000
+                (classify_end - classify_started) * 1000
             )
             stage_times["MQTT 갱신 요청"].append(
                 (post_end - classify_end) * 1000
@@ -530,6 +591,10 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             ended = time.perf_counter()
             perf_post.append((post_end - started) * 1000)
             perf_age.append((time.monotonic() - received_at) * 1000)
+            motion_label = "changed" if motion_changed else current_motion.state
+            motion_times.setdefault(motion_label, []).append((post_end - started) * 1000)
+            hand_times.setdefault((motion_label, len(keep)), []).append(
+                (mask_end - zone_end) * 1000)
             state = (tracker.mode, None if result is None else result[0])
             if state != previous or now - last_log >= 1:
                 print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)}",
@@ -548,8 +613,25 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                     flush=True,
                 )
                 total = tracker.cache_hits + tracker.cache_misses
-                print(f"[CACHE] hits={tracker.cache_hits} misses={tracker.cache_misses} "
-                      f"rate={tracker.cache_hits / max(1, total):.1%}", flush=True)
+                hits = tracker.cache_hits - cache_previous[0]
+                misses = tracker.cache_misses - cache_previous[1]
+                print(f"[CACHE] cumulative hits={tracker.cache_hits} misses={tracker.cache_misses} "
+                      f"rate={tracker.cache_hits / max(1, total):.1%} | "
+                      f"window hits={hits} misses={misses} rate={hits / max(1, hits + misses):.1%}",
+                      flush=True)
+                cache_previous = tracker.cache_hits, tracker.cache_misses
+                print(f"[PREVIEW] generatedFPS={len(draw_times) / elapsed:.2f} "
+                      f"viewers={bool(preview.has_viewers())}", flush=True)
+                for state_name, samples in motion_times.items():
+                    print(f"[MOTION] {state_name} n={len(samples)} "
+                          f"post_mean={np.mean(samples):.2f}ms "
+                          f"post_P95={np.percentile(samples, 95):.2f}ms", flush=True)
+                for (state_name, count), samples in hand_times.items():
+                    print(f"[HANDS] {state_name} hands={count} n={len(samples)} "
+                          f"restore_mean={np.mean(samples):.2f}ms "
+                          f"restore_P95={np.percentile(samples, 95):.2f}ms", flush=True)
+                motion_times.clear()
+                hand_times.clear()
                 if draw_times:
                     print(f"[STAGE] preview | mean={np.mean(draw_times):.2f}ms "
                           f"P95={np.percentile(draw_times, 95):.2f}ms", flush=True)

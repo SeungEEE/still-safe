@@ -1,5 +1,122 @@
 # 각도 기반 위험구역 독립 미리보기
 
+## 3단계 성능 최적화 (2026-12-07)
+
+적용 대상은 `hand.imx500_angle_integrated_320`이다. 아래 이전 단계의 성능 수치보다
+이 절을 우선한다. Pi 실측은 아직 없으며, 15 FPS 회복 여부는 미확인이다.
+
+변경 및 원인:
+
+- 좌표 보간은 소수 정점만 처리하지만 기존 캐시 미스는 640×480 배열을 여러 번
+  생성·변환하고 3채널 배열에 Boolean scatter 두 번을 수행했다. PC에서도 이 경로의
+  비용 차이가 확인됐다. Pi의 77ms 중 CPU 경합이 차지하는 비율은 추가 실측 대상이다.
+- `fillPoly`·클리핑·반올림은 유지한다. 0/1 uint8 마스크를 bool view로 사용하고,
+  포화 `cv2.subtract(middle, inner)`로 공유 경계를 제외한다. bool 변환 복사를 없앴다.
+- 색상 영상은 `cv2.merge/multiply`로 관제 스레드에서 지연 생성한다. 같은 구역의
+  스냅샷끼리만 캐시를 공유한다. 판정 스레드에서는 색상 영상을 만들지 않는다.
+  기존 `addWeighted`와 `copyTo` 합성식은 유지한다.
+- 8001 시청자가 없으면 관제 제출·생성을 생략한다. 원본만 시청해도 관제를 만들지 않는다.
+  JPEG는 기존에도 포트별 pump가 모든 시청자에게 공유했지만, 30Hz pump가 동일 배열을
+  반복 압축했다. 이제 배열 참조와 JPEG bytes를 함께 보관해 동일 프레임 압축을 재사용한다.
+- 카메라 요청 해제 전 frame/output 복사, 손 복원 수식·Confidence 0.7,
+  320×320 Merge 후 640×480 단일 Resize, 모델, 좌표 보정, MQTT·안전 게이트는 유지한다.
+
+CPU 경합 확인:
+
+CameraWorker의 프레임/출력 복사, 판정 스레드의 NumPy `coeff @ proto`,
+PreviewWorker의 색상 합성·윤곽선, RAW/VIEW JPEG pump 두 개가 동시에 실행될 수 있다.
+BLAS/OpenCV 내부 스레드가 더해질 수 있다. `[WORKERS]`의 Linux TID와 아래 명령으로
+실제 CPU 사용·문맥 전환을 비교한다. 코드 분석만으로 Pi 경합의 크기를 확정하지 않는다.
+
+```bash
+python3 -m hand.imx500_angle_integrated_320 --thread-info
+# threadpoolctl이 이미 설치된 환경에서는 실제 BLAS pools/num_threads까지 출력한다.
+# 미설치 시 환경변수와 NumPy 빌드 정보를 출력하며 MAX_THREADS는 실제 활성 수가 아니다.
+pgrep -af 'hand.imx500_angle_integrated_320'
+# 위에서 확인한 PID 사용; pidstat은 설치된 환경에서만 사용한다.
+ps -L -p <PID> -o pid,tid,pcpu,comm
+pidstat -t -u -w -p <PID> 1
+```
+
+스레드 기본 설정은 변경하지 않는다. BLAS 환경변수는 NumPy import 전에 지정해야 한다.
+Pi 저장소 루트의 동일한 Python 환경에서 아래 실행을 **하나씩** 비교한다. 각 실행마다
+고정 → 이동 → 이동 후 정지를 각각 최소 30초 유지하고, 무시청/8000만/8001만/둘 다
+시청을 같은 순서로 반복한다. 각 조건을 3회 이상 반복하고 온도·스로틀 상태도 기록한다.
+롤러 비가동 시험 모드 및 기존 모터 제어 절차를 유지한다. systemd는 변경하지 않는다.
+
+```bash
+# A: 현재 기본값
+python3 -u -m hand.imx500_angle_integrated_320 --test-mode --conf 0.7 2>&1 | tee /tmp/angle-A.log
+# B: OpenCV만 1
+python3 -u -m hand.imx500_angle_integrated_320 --test-mode --conf 0.7 --opencv-threads 1 2>&1 | tee /tmp/angle-B.log
+# C: BLAS만 1 (프로세스 한정)
+env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1 python3 -u -m hand.imx500_angle_integrated_320 --test-mode --conf 0.7 2>&1 | tee /tmp/angle-C.log
+# D: 둘 다 1
+env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1 python3 -u -m hand.imx500_angle_integrated_320 --test-mode --conf 0.7 --opencv-threads 1 2>&1 | tee /tmp/angle-D.log
+vcgencmd measure_temp
+vcgencmd get_throttled
+```
+
+변경 전 버전과의 전체 파이프라인 비교는 별도 checkout에서 변경 전 코드를 실행하여
+같은 조건으로 측정한다. 동시에 카메라를 열지 않는다. 위 A~D는 변경 후의 스레드 비교다.
+브라우저를 대신하는 시청 부하가 필요하면 PC에서 포트별로 별도 터미널에서 실행한다:
+
+```bash
+curl --max-time 30 -o /dev/null http://<Pi-A-IP>:8000/stream.mjpg
+curl --max-time 30 -o /dev/null http://<Pi-A-IP>:8001/stream.mjpg
+```
+
+로그 해석:
+
+- `[CACHE] cumulative`는 실행 누적, `window`는 직전 약 5초의 적중/미스/적중률이다.
+  초기 구역 생성과 모터 재확인 후 구역 갱신을 모두 센다. 유효 각도가 없는 호출은 제외한다.
+- `[MOTION] stationary/moving/changed/unavailable`는 구간 내 상태별 전체 후처리 평균/P95,
+  `[HANDS]`는 상태·필터 통과 손 개수별 복원 평균/P95와 표본 수다. `changed`는
+  복원 전후 모터 상태가 달라진 프레임이다. 정지 전/후는 시험 순서와 로그 시각으로 구별한다.
+- `[PREVIEW] generatedFPS`는 실제 생성한 화면 수/구간 시간이다.
+  `[JPEG:RAW/VIEW] encodeFPS`는 실제 압축 횟수/로그 경과 시간, `reused`는 재사용 횟수다.
+  시청자가 없으면 pump가 source를 호출하지 않으므로 JPEG 로그도 없다.
+- `[STAGE] decision mask (cache miss)`에는 색상 생성이 포함되지 않는다.
+  지연 색상 생성은 preview 시간에 포함된다. `overlap only`는 교차 픽셀 계산만,
+  `decision gate`는 안정화·정합 확인, `motion recheck`는 파일 재확인,
+  `zone rebuild after recheck`는 상태 변경 때의 추가 구역 갱신이다.
+  `위험 판정`에서도 모터 재확인과 구역 재생성 시간을 분리했다.
+- 판정 FPS, 수신→판정제출 P95, 손 복원 P95, 구역 미스율, 실제 관제 생성/압축 FPS를
+  함께 비교한다. `수신` 시각은 기존과 같이 CameraWorker가 출력 복사를 마친 시각이다.
+
+하드웨어 없는 검증 및 재현 가능한 단계별 측정:
+
+```bash
+python3 -m unittest hand.test_angle_integrated hand.test_angle_zone_preview hand.test_angle_zones hand.test_angle_decisions hand.test_runtime hand.test_retained_zones test_angle_zones hand.test_angle_performance
+python3 -m hand.benchmark_angle_runtime --iterations 300
+env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -m hand.benchmark_angle_runtime --iterations 300 --opencv-threads 1
+```
+
+Windows 11 / Python 3.12.10 / NumPy 2.5.4 / OpenCV 5.0.0, 기본 OpenCV 8스레드,
+BLAS 환경변수 미설정. 워밍업 20회 + 측정 300회. 변경 전 마스크 생성 경로를 재현한
+독립 참조 함수와 변경 후 코드를 비교했다. 합성 모델 출력을 사용한 마이크로벤치마크이며
+IMX500 추론·실제 카메라 이동·동시 웹 부하·Pi FPS를 측정한 것이 아니다.
+
+| 처리 | 평균 ms | P95 ms |
+| --- | ---: | ---: |
+| 기존 보간+마스크+색상 캐시 미스 참조 | 12.4750 | 21.9779 |
+| 변경 후 보간+판정 마스크 | 0.2784 | 0.6128 |
+| 변경 후 보간+판정 마스크+지연 색상 생성 | 1.2793 | 2.4115 |
+| 동일 프레임 JPEG 반복 압축 참조 | 1.3241 | 2.0949 |
+| 동일 프레임 JPEG 재사용 | 0.0003 | 0.0005 |
+
+스레드 비교도 300회씩 수행했다. 기본/OpenCV만 1/BLAS만 1/둘 다 1에서 손 1개 복원
+평균은 각각 0.7408/0.6130/0.4497/0.3958ms, 손 4개는
+0.8116/1.0206/1.0929/0.6524ms였다. 실행 간 변동과 상반된 결과가 있으므로
+스레드 수를 확정하지 않았다. 현재 PC에는 threadpoolctl이 없어 실제 BLAS 활성 수는
+미확인이다(OpenBLAS 빌드 MAX_THREADS=24와 구별).
+
+기존 107개 회귀 테스트와 추가 9개 테스트, 총 116개를 검증한다. 추가 검증은
+325개 각도(9개 보정점 포함)의 판정 마스크·색상 마스크 픽셀 동등성, 이동/정지·손 개수별
+전체 관제 영상 동등성, 지연 캐시 스냅샷 수명, JPEG 동시 호출 재사용/실패 재시도,
+무시청자 관제 생략, 5초 로그 경로와 스레드 기본값 보존을 포함한다.
+기존 7,381개 반 도 단위 보간·polygon 안전 검증도 유지한다.
+
 ## 2단계 현재 실행 정책 (아래 1단계 통합 시험 설명보다 우선)
 
 `imx500_angle_integrated_320`은 기본 시험 모드만 지원한다. MQTT 상태를 포함한

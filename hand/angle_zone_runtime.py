@@ -21,7 +21,7 @@ class AngleZoneTracker:
 
     def invalidate(self, mode="SOURCE STALE"):
         self._cache_key = None
-        self.overlay = self.overlay_mask = None
+        self._visuals = {}  # shared only by snapshots of this geometry generation
         self.mode = mode
         self.zones = ZoneResult(False, reason=mode)
         self.danger = self.warning = None
@@ -66,25 +66,39 @@ class AngleZoneTracker:
             mask = np.zeros((480, 640), np.uint8)
             if len(clipped) >= 3:
                 cv2.fillPoly(mask, [np.rint(clipped).astype(np.int32)], 1)
-            if not mask.any():
+            if not cv2.countNonZero(mask):
                 self.mode = "ZONE OUTSIDE IMAGE"
                 return self
-            masks.append(mask.astype(bool))
+            masks.append(mask)
         self.zones = ZoneResult(True, inner, middle)
-        self.danger = masks[0]
+        self.danger = masks[0].view(np.bool_)
         # Shared rasterized edge belongs to inner; middle is a separate strip.
-        self.warning = masks[1] & ~self.danger
-        if not self.warning.any():
+        warning = cv2.subtract(masks[1], masks[0])
+        self.warning = warning.view(np.bool_)
+        if not cv2.countNonZero(warning):
             self.invalidate("EMPTY WARNING STRIP")
             return self
-        self.overlay = np.zeros_like(frame)
-        self.overlay[self.danger] = (0, 0, 255)
-        self.overlay[self.warning] = (0, 255, 255)
-        self.overlay_mask = (self.danger | self.warning).astype(np.uint8)
         self._cache_key = key
         self.mask_ms = (time.perf_counter() - started) * 1000
         self.mode = mode
         return self
+
+    @property
+    def overlay_mask(self):
+        if "mask" not in self._visuals and self.danger is not None:
+            self._visuals["mask"] = cv2.bitwise_or(self.danger.view(np.uint8),
+                                                  self.warning.view(np.uint8))
+        return self._visuals.get("mask")
+
+    @property
+    def overlay(self):
+        # Called by the preview snapshot, never by the decision path. Arrays are
+        # replaced on update; shallow snapshots keep the matching old masks.
+        if "overlay" not in self._visuals and self.danger is not None:
+            self._visuals["overlay"] = cv2.merge((np.zeros(self.danger.shape, np.uint8),
+                                                 cv2.multiply(self.warning.view(np.uint8), 255),
+                                                 cv2.multiply(self.overlay_mask, 255)))
+        return self._visuals.get("overlay")
 
     def classify(self, hand_mask):
         """Calculate a local candidate; MQTT decisions remain unavailable."""
