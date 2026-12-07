@@ -44,6 +44,81 @@ class ZoneResult:
     reason: str = ""
 
 
+# All installation tuning lives here; JSON remains original image coordinates.
+# Boundary offsets move only the shared endpoint in Y (negative = upward).
+ZONE_Y_OFFSET = -30
+INNER_BACK_EXTRA = 100
+INNER_LEFT_EXTRA = 30
+INNER_RIGHT_EXTRA = 0
+MIDDLE_FRONT_EXTRA = 50
+BOUNDARY_LEFT_OFFSET = -25
+BOUNDARY_RIGHT_OFFSET = 0
+
+
+def correction_settings():
+    """Immutable cache key, refreshed on each update to detect tuning changes."""
+    return (ZONE_Y_OFFSET, INNER_BACK_EXTRA, INNER_LEFT_EXTRA,
+            INNER_RIGHT_EXTRA, MIDDLE_FRONT_EXTRA,
+            BOUNDARY_LEFT_OFFSET, BOUNDARY_RIGHT_OFFSET)
+
+
+def adjust_zone_polygons(inner, middle, settings=None):
+    """Transform raw coordinates once, preserving the exact shared boundary.
+
+    Keep the local tuning order: translation, back/side expansion, front
+    expansion; then shift the shared endpoints independently in image Y.
+    No vertex clamping or input mutation is performed.
+    """
+    y, back, left, right, front, boundary_left, boundary_right = (
+        correction_settings() if settings is None else settings)
+    inner = [(x, py + y) for x, py in inner]
+    middle = [(x, py + y) for x, py in middle]
+    ax, ay = inner[1]
+    bx, by = inner[2]
+    length = math.hypot(bx-ax, by-ay)
+    if length:
+        nx, ny = -(by-ay)/length, (bx-ax)/length
+        for i in (0, 3):
+            x, py = inner[i]
+            inner[i] = (x + nx*back, py + ny*back)
+    for indices, delta in (((2, 3), -left), ((0, 1), right)):
+        for i in indices:
+            x, py = inner[i]
+            inner[i] = (x + delta, py)
+    for indices, delta in (((2, 3), -left), ((0, 1), right)):
+        for i in indices:
+            x, py = middle[i]
+            middle[i] = (x + delta, py)
+    ax, ay = middle[0]
+    bx, by = middle[3]
+    length = math.hypot(bx-ax, by-ay)
+    if length:
+        nx, ny = (by-ay)/length, -(bx-ax)/length
+        for i in (1, 2):
+            x, py = middle[i]
+            middle[i] = (x + nx*front, py + ny*front)
+    for i, j, offset in ((2, 3, boundary_left), (1, 0, boundary_right)):
+        x, py = inner[i]
+        inner[i] = middle[j] = (x, py + offset)
+    return tuple(inner), tuple(middle)
+
+
+@lru_cache(maxsize=1)
+def corrected_zones(result, settings):
+    """Validate both sides of the transform; callers pass RAW ZoneResult only."""
+    if not result.valid:
+        return result
+    issue = zones_error(result.inner, result.middle)
+    if issue:
+        return ZoneResult(False, reason=issue)
+    if not all(_number(v) for v in settings):
+        return ZoneResult(False, reason="invalid correction settings")
+    inner, middle = adjust_zone_polygons(result.inner, result.middle, settings)
+    issue = zones_error(inner, middle)
+    return (ZoneResult(False, reason=f"invalid corrected geometry: {issue}") if issue
+            else ZoneResult(True, inner, middle))
+
+
 def _number(value):
     # bool 및 숫자로 보이는 문자열은 각도/좌표로 받지 않는다.
     try:

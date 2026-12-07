@@ -6,18 +6,22 @@ the installed camera. There is deliberately no switch to publish SAFE.
 import cv2
 import numpy as np
 
-from hand.angle_zones import AngleZones, ZoneResult, zones_error
-from hand.angle_zone_preview import (
-    FRAME_SIZE, ZONE_Y_OFFSET, clip_polygon, read_motion,
-)
+import time
+from hand.angle_zones import (AngleZones, ZoneResult, corrected_zones,
+                              correction_settings)
+from hand.angle_zone_preview import FRAME_SIZE, clip_polygon, read_motion
 
 
 class AngleZoneTracker:
     def __init__(self, interpolator=None):
         self.interpolator = interpolator if interpolator is not None else AngleZones()
+        self.cache_hits = self.cache_misses = 0
+        self.geometry_ms = self.mask_ms = None
         self.invalidate()
 
     def invalidate(self, mode="SOURCE STALE"):
+        self._cache_key = None
+        self.overlay = self.overlay_mask = None
         self.mode = mode
         self.zones = ZoneResult(False, reason=mode)
         self.danger = self.warning = None
@@ -25,33 +29,37 @@ class AngleZoneTracker:
         self.candidate = None
 
     def update(self, frame, motion, now=None):
-        self.invalidate("ANGLE STATE UNAVAILABLE")
+        # Only geometry is reusable; each frame must produce its own candidate.
+        self.candidate = None
+        self.geometry_ms = self.mask_ms = None
         if frame.shape != (480, 640, 3):
-            self.mode = "EXPECTED ORIGINAL 640x480"
+            self.invalidate("EXPECTED ORIGINAL 640x480")
             return self
         if motion.angles is None or motion.reason:
-            self.mode = motion.reason or self.mode
+            self.invalidate(motion.reason or "ANGLE STATE UNAVAILABLE")
             return self
         self.angles = motion.angles
-        if motion.state != "stationary":
-            self.mode = "MOVING / POSITION UNAVAILABLE"
+        if motion.state not in ("stationary", "moving"):
+            self.invalidate("POSITION UNAVAILABLE")
             return self
-        result = self.interpolator.interpolate(*motion.angles)
+        key = (motion.angles, frame.shape, correction_settings())
+        mode = ("MOVING / EXPECTED ONLY - COMMAND ANGLES" if motion.state == "moving"
+                else "TEST ONLY - PHYSICAL ALIGNMENT UNVERIFIED")
+        if self._cache_key == key:
+            self.cache_hits += 1
+            self.mode = mode
+            return self
+        self.cache_misses += 1
+        self.invalidate("ANGLE STATE UNAVAILABLE")
+        self.angles = motion.angles
+        started = time.perf_counter()
+        result = corrected_zones(self.interpolator.interpolate(*motion.angles), key[2])
+        self.geometry_ms = (time.perf_counter() - started) * 1000
         if not result.valid:
             self.mode = result.reason
             return self
-        issue = zones_error(result.inner, result.middle)
-        if issue:
-            self.mode = issue
-            return self
-        # Translate BEFORE both rasterization and display. Out-of-frame vertices
-        # are expected in calibration; clip polygon edges, never clamp vertices.
-        inner, middle = (tuple((x, y + ZONE_Y_OFFSET) for x, y in quad)
-                         for quad in (result.inner, result.middle))
-        issue = zones_error(inner, middle)
-        if issue:
-            self.mode = issue
-            return self
+        inner, middle = result.inner, result.middle
+        started = time.perf_counter()
         masks = []
         for quad in (inner, middle):
             clipped = clip_polygon(quad, *FRAME_SIZE)
@@ -69,7 +77,13 @@ class AngleZoneTracker:
         if not self.warning.any():
             self.invalidate("EMPTY WARNING STRIP")
             return self
-        self.mode = "TEST ONLY - PHYSICAL ALIGNMENT UNVERIFIED"
+        self.overlay = np.zeros_like(frame)
+        self.overlay[self.danger] = (0, 0, 255)
+        self.overlay[self.warning] = (0, 255, 255)
+        self.overlay_mask = (self.danger | self.warning).astype(np.uint8)
+        self._cache_key = key
+        self.mask_ms = (time.perf_counter() - started) * 1000
+        self.mode = mode
         return self
 
     def classify(self, hand_mask):
@@ -91,12 +105,10 @@ class AngleZoneTracker:
 def draw_zones(frame, tracker):
     """Use exactly the masks used for candidate overlap; no second transform."""
     vis = frame.copy()
-    for mask, color in ((tracker.danger, (0, 0, 255)),
-                        (tracker.warning, (0, 255, 255))):
-        if mask is not None:
-            blended = cv2.addWeighted(vis, .8, np.full_like(vis, color), .2, 0)
-            vis[mask] = blended[mask]
-    text = f"TEST / MQTT OFFLINE | command={tracker.angles} | Y={ZONE_Y_OFFSET}"
+    if tracker.danger is not None:
+        blended = cv2.addWeighted(frame, .8, tracker.overlay, .2, 0)
+        cv2.copyTo(blended, tracker.overlay_mask, vis)
+    text = f"TEST / MQTT OFFLINE | command={tracker.angles} | Y={correction_settings()[0]}"
     cv2.putText(vis, text, (8, 438), cv2.FONT_HERSHEY_SIMPLEX,
                 .43, (255, 255, 255), 1, cv2.LINE_AA)
     candidate = tracker.candidate

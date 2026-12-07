@@ -18,12 +18,12 @@ import cv2
 import numpy as np
 
 # 두 구역 전체의 렌더링 Y축 이동량(px): 음수는 위쪽, 양수는 아래쪽.
-ZONE_Y_OFFSET = -80
-
 if __package__:
-    from .angle_zones import AngleZones, DEFAULT_PATH, PANS, TILTS, ZoneResult, zones_error
+    from .angle_zones import (AngleZones, DEFAULT_PATH, PANS, TILTS, ZoneResult,
+                              corrected_zones, correction_settings)
 else:
-    from angle_zones import AngleZones, DEFAULT_PATH, PANS, TILTS, ZoneResult, zones_error
+    from angle_zones import (AngleZones, DEFAULT_PATH, PANS, TILTS, ZoneResult,
+                            corrected_zones, correction_settings)
 
 MOTION_FILE = Path(__file__).with_name("camera_motion.json")
 FRAME_SIZE = (640, 480)
@@ -44,10 +44,32 @@ class Motion:
     reason: str = ""
 
 
+_motion_cache = {}  # one latest atomic file generation; no polling delay
+
+
 def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
-    """Reopen the atomic replacement each frame; never retain stale angles on error."""
+    """Stat every call; parse only changed files, check timestamp on every call."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        path = Path(path)
+        stat = path.stat()
+        key = (str(path.resolve()), stat.st_dev, stat.st_ino,
+               stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        if key in _motion_cache:
+            data = _motion_cache[key]
+        else:
+            with path.open(encoding="utf-8") as source:
+                import os
+                opened = os.fstat(source.fileno())
+                data = json.load(source)
+                finished = os.fstat(source.fileno())
+            if ((opened.st_mtime_ns, opened.st_ctime_ns, opened.st_size) !=
+                    (finished.st_mtime_ns, finished.st_ctime_ns, finished.st_size)):
+                raise ValueError("motion changed while reading")
+            # A concurrent atomic replacement must be observed by the next call.
+            if (opened.st_ino, opened.st_mtime_ns, opened.st_ctime_ns, opened.st_size) == (
+                    stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size):
+                _motion_cache.clear()
+                _motion_cache[key] = data
         if not isinstance(data, dict):
             raise ValueError("motion must be an object")
         state = data.get("state")
@@ -69,6 +91,7 @@ def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
             raise ValueError("pan/tilt must be finite numbers")
         return Motion(state, position)
     except (OSError, UnicodeError, ValueError, TypeError, OverflowError) as exc:
+        _motion_cache.clear()
         return Motion(reason=f"motion read error: {exc}")
 
 
@@ -96,12 +119,14 @@ class PreviewModel:
         self.cached = ZoneResult(False, reason="angles unavailable")
 
     def update(self, motion):
-        if motion.angles is None:
+        if motion.angles is None or motion.reason or motion.state not in ("moving", "stationary"):
+            self.last_angles = None
+            self.cached = ZoneResult(False, reason=motion.reason or "angles unavailable")
             return PreviewState(motion, ZoneResult(False, reason=motion.reason), "NONE")
         if motion.angles != self.last_angles:
             result = self.interpolator.interpolate(*motion.angles)
             if result.valid:
-                issue = zones_error(result.inner, result.middle)
+                issue = corrected_zones(result, correction_settings()).reason
                 if issue:
                     result = ZoneResult(False, reason=issue)
             self.cached, self.last_angles = result, motion.angles
@@ -140,14 +165,18 @@ def draw_zones(frame, state):
     vis = frame.copy()
     if not state.zones.valid:
         return vis
+    
     moving = state.motion.state == "moving"
-    for name, color in (("inner", (0, 0, 255)), ("middle", (0, 255, 255))):
-        # Translate once, before clipping; fills, edges and markers share these points.
-        original = tuple(
-            (x, y + ZONE_Y_OFFSET)
-            for x, y in getattr(state.zones, name)
-        )
+
+    adjusted = corrected_zones(state.zones, correction_settings())
+    if not adjusted.valid:
+        return vis
+    for name, original, color in (
+        ("inner", adjusted.inner, (0, 0, 255)),
+        ("middle", adjusted.middle, (0, 255, 255)),
+    ):
         clipped = clip_polygon(original)
+
         if len(clipped) < 3:
             continue
         polygon = np.rint(clipped).astype(np.int32)
