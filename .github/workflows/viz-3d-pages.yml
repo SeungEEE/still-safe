@@ -1,0 +1,52 @@
+# 3D 구조 보기(viz_3d)를 GitHub Pages 에 올린다
+#   - main 에서 viz_3d/ 가 바뀌면 자동, Actions 탭에서 손으로도 실행 가능
+#   - 처음 한 번: 레포 Settings → Pages → Source 를 "GitHub Actions" 로
+#   - 주소: https://seungeee.github.io/still-safe/
+#   - 모니터링 웹(web/)은 올리지 않는다 (Pi C 안에서만 동작)
+name: viz_3d Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "viz_3d/**"
+      - ".github/workflows/viz-3d-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: viz_3d
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: viz_3d/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: viz_3d/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
