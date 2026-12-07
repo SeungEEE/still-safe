@@ -3,7 +3,7 @@
 #  GPIO12 (32번 핀) = 좌우,  GPIO13 (33번 핀) = 위아래
 #
 #  ※ 하드웨어 PWM 버전 (config.txt에 pwm-2chan 설정 필요)
-#  사용법: python3 motor_smooth.py   (Enter 필요 없음)
+#  사용법: python3 -m hand.camera_tilt   (레포 루트에서, Enter 필요 없음)
 #    ← → 또는 a d : 좌우      ↑ ↓ 또는 w s : 위아래
 #    꾹 누르고 있으면 계속 부드럽게 돌고, 떼면 멈춤
 #    + / - : 속도 조절      c : 가운데      q : 종료
@@ -14,22 +14,23 @@
 #    {"home": true}             c 키와 같음 (가운데)
 #    웹은 누르는 동안 0.15초마다 보낸다. WEB_HOLD(0.5초) 넘게 안 오면 멈춘다
 # ===================================================
+import json
 import os
 import select
 import sys
 import termios
 import time
 import tty
-from rpi_hardware_pwm import HardwarePWM
-import json
 from collections import deque
 from pathlib import Path
+
+from rpi_hardware_pwm import HardwarePWM
 
 # ------------- 튜닝 값 -------------
 MIN_PULSE, MAX_PULSE = 0.65, 2.35                   # ms (0° ~ 180° 기준 펄스 폭)
 LIMITS = {"pan": (10, 170), "tilt": (20, 200)}        # 축별 (최소각, 최대각) 제한
 
-CENTER_ANG = {"pan": 67.5, "tilt": 142.0}           # c 키 / 시작 기준 중앙 각도
+CENTER_ANG = {"pan": 61.5, "tilt": 135.0}           # c 키 / 시작 기준 중앙 각도
 PAN_INVERT = True                                   # 좌우 키 방향 반전 여부
 TILT_INVERT = True                               # 위아래 키 방향 반전 여부
 TICK = 0.03                                         # 0.03초마다 각도 갱신
@@ -44,6 +45,7 @@ STATE_FILE = Path(__file__).resolve().parent / "camera_motion.json"
 
 
 def publish_motion(state, mount=None):
+    """읽는 프로세스가 쓰다 만 JSON을 보지 않도록 임시 파일을 교체한다."""
     data = {
         "state": state,
         "timestamp": time.time(),
@@ -59,6 +61,23 @@ def publish_motion(state, mount=None):
     )
     os.replace(temporary, STATE_FILE)
 
+
+def effective_direction(name, direction):
+    """키·웹의 논리 방향을 설치된 서보의 회전 방향으로 변환한다."""
+    if (name == "tilt" and TILT_INVERT) or (name == "pan" and PAN_INVERT):
+        return -direction
+    return direction
+
+
+def center_and_report(mount):
+    """복귀 전후에도 이동 상태를 기록하고, 호출 측의 안정화 기한을 반환한다."""
+    publish_motion("moving", mount)
+    mount.center()
+    motion_until = time.monotonic() + 1.0
+    publish_motion("moving", mount)
+    return motion_until
+
+
 class HWServo:
     """하드웨어 PWM으로 서보 구동 (소프트웨어 PWM보다 떨림이 적음)
     Pi 4: 채널 0 = GPIO12, 채널 1 = GPIO13"""
@@ -72,8 +91,8 @@ class HWServo:
         return None
 
     @angle.setter
-    def angle(self, a):
-        pulse_ms = MIN_PULSE + (MAX_PULSE - MIN_PULSE) * (a / 180.0)
+    def angle(self, degrees):
+        pulse_ms = MIN_PULSE + (MAX_PULSE - MIN_PULSE) * (degrees / 180.0)
         duty = (pulse_ms / 20.0) * 100.0            # 50Hz = 20ms 주기
         if not self.on:
             self.pwm.start(duty)
@@ -116,10 +135,7 @@ class Mount:
 
     # 웹 버튼을 누를 때 = start, 뗄 때 = stop 으로 쓰면 됨
     def start(self, name, direction):
-        if name == "tilt" and TILT_INVERT:
-            direction = -direction
-        elif name == "pan" and PAN_INVERT:
-            direction = -direction
+        direction = effective_direction(name, direction)
         if self.dir[name] != direction:
             self.since[name] = time.time()
         self.dir[name] = direction
@@ -139,7 +155,7 @@ class Mount:
                 continue
 
             min_a, max_a = LIMITS[name]
-            # 처음엔 천천히 → 0.5초 동안 최고 속도까지 가속
+            # 경과 시간에 따라 가속하되, 기존 0.1 시작값과 1초 분모를 유지한다.
             ramp = min(1.0, 0.1 + (now - self.since[name]) / 1.0)
             step = self.dir[name] * self.speed * ramp * TICK
             new = max(min_a, min(max_a, self.angle[name] + step))
@@ -150,38 +166,66 @@ class Mount:
                 self.attached[name] = True
                 self.last_move[name] = now
 
-    def center(self):
+    def center(self, report_motion=True):
+        """가운데로 복귀하면서 모터 상태와 현재 각도를 계속 기록한다."""
+        last_report = float("-inf")
 
+        def report():
+            nonlocal last_report
+            now = time.monotonic()
+            if report_motion and now - last_report >= 0.1:
+                publish_motion("moving", self)
+                last_report = now
+
+        # 복귀 전에 기존 방향 명령을 해제한다.
         for name in ("pan", "tilt"):
+            self.dir[name] = 0
             self.servo[name].angle = self.angle[name]
             self.attached[name] = True
 
+        report()
         step = self.speed * TICK
 
         while True:
             done = True
-            for name in ("pan","tilt"):
+
+            for name in ("pan", "tilt"):
                 min_a, max_a = LIMITS[name]
                 target = max(min_a, min(max_a, CENTER_ANG[name]))
                 diff = target - self.angle[name]
-                if abs(diff) <0.01:
+
+                if abs(diff) < 0.01:
                     continue
-                done = False    
+
+                done = False
                 self.angle[name] += max(-step, min(step, diff))
                 self.servo[name].angle = self.angle[name]
+                self.last_move[name] = time.time()
+
+            report()
+
             if done:
                 break
+
             time.sleep(TICK)
 
-        
-        for name in ("pan","tilt"):
+        for name in ("pan", "tilt"):
             min_a, max_a = LIMITS[name]
             self.angle[name] = max(min_a, min(max_a, CENTER_ANG[name]))
             self.servo[name].angle = self.angle[name]
-        time.sleep(0.8)
+            self.last_move[name] = time.time()
+
+        # 도착 후 안정화 중에도 상태 기록을 유지한다.
+        settle_until = time.monotonic() + 0.8
+        while True:
+            remaining = settle_until - time.monotonic()
+            if remaining <= 0:
+                break
+            report()
+            time.sleep(min(TICK, remaining))
 
         if not HOLD_ON:
-            for name in ("pan","tilt"):
+            for name in ("pan", "tilt"):
                 self.servo[name].detach()
                 self.attached[name] = False
 
@@ -268,7 +312,7 @@ class WebControl:
 
 def main():
     publish_motion("moving")
-    m = Mount()
+    mount = Mount()
     web = WebControl()
 
     # 초기 위치 이동 후 1초간 안정화
@@ -278,63 +322,58 @@ def main():
     print("←→/a d = 좌우   ↑↓/w s = 위아래   꾹 누르면 계속 회전")
     print("c = 가운데   q = 종료")
 
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
-    tty.setcbreak(fd)                                  # Enter 없이 키 바로 읽기
+    keyboard_enabled = sys.stdin.isatty()
+    fd = None
+    old = None
+
+    if keyboard_enabled:
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+    else:
+        print("터미널 없음: MQTT로 카메라 각도를 제어합니다.", flush=True)
     last_print = 0
     try:
         while True:
             t0 = time.time()
-            key = read_key(fd)
+            key = read_key(fd) if keyboard_enabled else None
             while key:
                 if key == "q":
                     raise KeyboardInterrupt
                 if key in KEYMAP:
-                    name, d = KEYMAP[key]
-                    if name == "tilt" and TILT_INVERT:
-                        effective_d = -d
-                    elif name == "pan" and PAN_INVERT:
-                        effective_d = -d
-                    else:
-                        effective_d = d
-                    first = m.dir[name] != effective_d
-                    m.start(name, d)
+                    name, direction = KEYMAP[key]
+                    first = mount.dir[name] != effective_direction(name, direction)
+                    mount.start(name, direction)
                     deadline[name] = t0 + (FIRST_WAIT if first else REPEAT_WAIT)
                 elif key == "c":
-                    publish_motion("moving", m)
-                    m.center()
-                    motion_until = time.monotonic() + 1.0
-                    publish_motion("moving", m)     
-                key = read_key(fd)
+                    motion_until = center_and_report(mount)
+                key = read_key(fd) if keyboard_enabled else None
 
             while web.commands:                        # 웹 버튼 (키보드와 같은 방식, 나중에 온 쪽을 따름)
                 at, cmd = web.commands.popleft()
                 if time.monotonic() - at > WEB_HOLD:   # 가운데로 가는 동안 쌓인 옛 명령은 버림
                     continue
                 if cmd[0] == "home":
-                    publish_motion("moving", m)
-                    m.center()
-                    motion_until = time.monotonic() + 1.0
-                    publish_motion("moving", m)
+                    motion_until = center_and_report(mount)
                     continue
                 _, x, y = cmd
-                # KEYMAP 과 같은 뜻: 왼쪽 = ("pan", +1), 위 = ("tilt", -1). 반전은 m.start 가 한다
-                for name, d in (("pan", -x), ("tilt", y)):
-                    if d:
-                        m.start(name, d)
+                # KEYMAP 과 같은 뜻: 왼쪽 = ("pan", +1), 위 = ("tilt", -1). 반전은 mount.start 가 한다
+                for name, direction in (("pan", -x), ("tilt", y)):
+                    if direction:
+                        mount.start(name, direction)
                         deadline[name] = t0 + WEB_HOLD
                     else:
-                        m.stop(name)
+                        mount.stop(name)
 
             for name in ("pan", "tilt"):               # 입력이 끊기면 멈춤
-                if m.dir[name] != 0 and t0 > deadline[name]:
-                    m.stop(name)
-            m.update()
+                if mount.dir[name] != 0 and t0 > deadline[name]:
+                    mount.stop(name)
+            mount.update()
 
             # 방향 명령이 있으면 이동 중으로 취급한다.
             motion_now = time.monotonic()
 
-            if any(m.dir.values()):
+            if any(mount.dir.values()):
                 motion_until = motion_now + 1.0
 
             # 0.1초마다 상태 기록
@@ -344,11 +383,11 @@ def main():
                     if motion_now < motion_until
                     else "stationary"
                 )
-                publish_motion(state, m)
+                publish_motion(state, mount)
                 last_state_write = motion_now
 
-            if t0 - last_print > 0.2:
-                sys.stdout.write(f"\r좌우 {m.angle['pan']:5.1f}°   위아래 {m.angle['tilt']:5.1f}°   ")
+            if keyboard_enabled and t0 - last_print > 0.2:
+                sys.stdout.write(f"\r좌우 {mount.angle['pan']:5.1f}°   위아래 {mount.angle['tilt']:5.1f}°   ")
                 sys.stdout.flush()
                 last_print = t0
             time.sleep(max(0, TICK - (time.time() - t0)))
@@ -356,13 +395,14 @@ def main():
         pass
     finally:
         web.close()
-        publish_motion("unavailable", m)
+        publish_motion("unavailable", mount)
 
         # 아래의 기존 터미널 복구·서보 종료 코드는 유지
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
+        if old is not None:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
         print("\n 중심으로 복귀")
-        m.center()
-        for s in m.servo.values():
+        mount.center(report_motion=False)
+        for s in mount.servo.values():
             s.detach()
 
 

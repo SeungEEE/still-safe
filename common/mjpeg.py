@@ -44,6 +44,7 @@ class _Hub:
 
 
 def _encode(frame):
+    """배열은 공통 해상도로 맞추되, 호출자가 만든 JPEG는 재인코딩하지 않는다."""
     if frame is None:
         return None
     if isinstance(frame, (bytes, bytearray)):
@@ -104,24 +105,28 @@ class _Server(socketserver.ThreadingMixIn, server.HTTPServer):
 
 
 def start_mjpeg_server(get_frame, port=PORT, fps=FPS):
-    """뒤에서 영상 서버를 켠다. 추론 프로그램은 그대로 계속 돈다 (daemon 스레드)."""
+    """daemon 서버를 시작하고 HTTPServer를 반환한다.
+
+    get_frame은 BGR 배열·JPEG bytes·None을 반환한다. 기존 호출자가
+    shutdown/server_close로 HTTP 서버를 종료하는 계약을 유지한다.
+    """
     hub = _Hub()
 
     def pump():
         interval = 1.0 / fps
         while True:
-            t0 = time.time()
+            started_at = time.time()
             if hub.viewers > 0:   # 보는 사람이 있을 때만 JPEG 를 만든다
                 try:
                     jpeg = _encode(get_frame())
                     if jpeg:
                         hub.publish(jpeg)
-                except Exception as e:   # 영상 문제로 추론이 멈추면 안 되므로 삼키고 계속
-                    print("[mjpeg] 프레임 변환 실패:", e)
-            time.sleep(max(0.0, interval - (time.time() - t0)))
+                except Exception as error:   # 영상 문제로 추론이 멈추면 안 되므로 삼키고 계속
+                    print("[mjpeg] 프레임 변환 실패:", error)
+            time.sleep(max(0.0, interval - (time.time() - started_at)))
 
-    srv = _Server(("", port), _make_handler(hub))
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    http_server = _Server(("", port), _make_handler(hub))
+    threading.Thread(target=http_server.serve_forever, daemon=True).start()
     threading.Thread(target=pump, daemon=True).start()
     print(f"[mjpeg] 영상 서버: http://0.0.0.0:{port}/stream.mjpg ({fps}fps)")
-    return srv
+    return http_server

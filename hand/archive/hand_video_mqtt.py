@@ -49,9 +49,9 @@ def main():
         for _ in range(5):
             model.infer(frame)
 
-        host = os.getenv("MQTT_HOST", "192.168.20.21")
-        topic = "stillsafe/hand"
-        status_topic = "stillsafe/status/hand"
+        host = os.getenv("MQTT_HOST", "192.168.10.10")
+        topic = "stillsafe/test/hand"
+        status_topic = "stillsafe/test/status/hand"
         connected = threading.Event()
 
         def on_connect(client, userdata, flags, reason_code, properties):
@@ -159,7 +159,7 @@ def main():
             if client.is_connected():
                 try:
                     info = client.publish(
-                        "stillsafe/status/hand",
+                        status_topic,
                         "offline", qos=1, retain=True,
                     )
                     info.wait_for_publish(timeout=2)

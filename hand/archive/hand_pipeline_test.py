@@ -24,7 +24,7 @@ message = {
     "sent_ts": round(time.time(), 3),
 }
 
-host = os.getenv("MQTT_HOST", "192.168.20.21")
+host = os.getenv("MQTT_HOST", "192.168.10.10")
 topic = "stillsafe/test/hand"
 
 print("\n3. 구역 판정 결과 MQTT 전송")

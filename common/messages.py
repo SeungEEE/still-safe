@@ -34,7 +34,11 @@ SCHEMA = {
 
 
 def check(data, schema):
-    """문제가 있으면 이유(글자)를, 없으면 None 을 돌려준다."""
+    """첫 오류의 이유 또는 None을 반환한다. 추가 필드는 호환성을 위해 허용한다.
+
+    중첩 오류는 점으로 연결한 경로로 보고한다. bool과 int를 구별해야
+    중앙 수신 측에서도 송신 측과 같은 메시지 계약을 적용할 수 있다.
+    """
     if type(data) is not dict:
         return "딕셔너리가 아님"
 
@@ -44,18 +48,18 @@ def check(data, schema):
         value = data[key]
 
         if type(rule) is dict:          # 안쪽 묶음
-            why = check(value, rule)
-            if why:
-                return f"{key}.{why}"
+            nested_error = check(value, rule)
+            if nested_error:
+                return f"{key}.{nested_error}"
 
         elif type(rule) is list:        # 정해진 값 중 하나
             if value not in rule:
                 return f"{key} 값이 {rule} 중 하나가 아님: {value!r}"
 
         else:                           # 종류
-            kinds = rule if type(rule) is tuple else (rule,)
+            allowed_types = rule if type(rule) is tuple else (rule,)
             # isinstance 대신 type 을 쓴다: True 가 int 로 통과하지 않게
-            if type(value) not in kinds:
+            if type(value) not in allowed_types:
                 return f"{key} 종류가 틀림: {value!r}"
 
     return None
