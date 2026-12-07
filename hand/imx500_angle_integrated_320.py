@@ -180,7 +180,7 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
     color = ((30, 30, 220) if zone == "inner" else
              (0, 165, 255) if zone == "middle" else
              (40, 150, 40) if zone is not None else (100, 100, 100))
-    
+
     contours, _ = cv2.findContours(mask.astype(np.uint8),
                                    cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(vis, contours, -1, color, 1)

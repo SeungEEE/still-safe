@@ -1,7 +1,7 @@
 """하드웨어/외부 패키지 없는 독립 테스트.
 
-저장소 루트에서: python -m unittest hand.test_angle_zones -v
-직접 실행: python hand/test_angle_zones.py -v
+저장소 루트에서: python -m unittest hand.tests.test_angle_zones -v
+직접 실행: python hand/tests/test_angle_zones.py -v
 두께 통계는 공유 직선에서 경고 띠 외측 두 끝점까지의 수직 거리(px)이다.
 """
 
@@ -16,14 +16,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-if __package__:
-    from .angle_zones import (AngleZones, CalibrationError, DEFAULT_PATH, PANS,
+if not __package__:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from hand.angle_zones import (AngleZones, CalibrationError, DEFAULT_PATH, PANS,
                               TILTS, _default_interpolator, get_zones, polygon_error,
                               zones_error)
-else:
-    from angle_zones import (AngleZones, CalibrationError, DEFAULT_PATH, PANS,
-                             TILTS, _default_interpolator, get_zones, polygon_error,
-                             zones_error)
 
 
 def cross(a, b, c):

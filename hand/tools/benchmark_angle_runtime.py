@@ -1,6 +1,6 @@
 """Hardware-free stage benchmark, not a Pi end-to-end FPS measurement.
 
-python3 -m hand.benchmark_angle_runtime --iterations 300
+python3 -m hand.tools.benchmark_angle_runtime --iterations 300
 Legacy reference reproduces the pre-stage-3 mask/overlay and drawing paths.
 """
 import argparse

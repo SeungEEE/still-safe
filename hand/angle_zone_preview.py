@@ -174,7 +174,7 @@ def draw_zones(frame, state):
     vis = frame.copy()
     if not state.zones.valid:
         return vis
-    
+
     moving = state.motion.state == "moving"
 
     settings = correction_settings()

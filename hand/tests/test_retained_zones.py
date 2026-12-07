@@ -1,6 +1,6 @@
 """카메라·GPIO·MQTT 없이 정지 후 재확정 생략 실험을 검증한다.
 
-레포 루트: py -m unittest hand.test_retained_zones -v
+레포 루트: py -m unittest hand.tests.test_retained_zones -v
 """
 import unittest
 from unittest.mock import Mock, patch

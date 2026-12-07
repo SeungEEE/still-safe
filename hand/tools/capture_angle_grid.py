@@ -33,7 +33,7 @@ ANGLE_GRID = [
 ]
 # 촬영마다 새로운 폴더 생성
 SAVE_DIR = (
-    Path(__file__).resolve().parent
+    Path(__file__).resolve().parents[1]
     / "calibration"
     / datetime.now().strftime("%Y%m%d_%H%M%S")
 )

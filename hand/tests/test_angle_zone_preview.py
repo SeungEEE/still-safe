@@ -14,7 +14,7 @@ from hand.angle_zones import AngleZones, DEFAULT_PATH, ZoneResult
 from hand.angle_zone_preview import (Motion, PreviewModel, PreviewServer, clip_polygon,
                                      draw_zones, parse_args, read_motion, render, run)
 
-IMAGE_DIR = Path(__file__).with_name("20261207_095929")
+IMAGE_DIR = Path(__file__).resolve().parents[1] / "20261207_095929"
 
 
 class PreviewTests(unittest.TestCase):

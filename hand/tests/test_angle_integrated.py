@@ -1,4 +1,4 @@
-"""Hardware-free integration tests: python3 -m unittest hand.test_angle_integrated."""
+"""Hardware-free integration tests: python3 -m unittest hand.tests.test_angle_integrated."""
 import json
 from pathlib import Path
 import tempfile

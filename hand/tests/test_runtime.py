@@ -1,6 +1,6 @@
 """장비·브로커 없이 경계 상태와 통신 계약을 검증한다.
 
-레포 루트에서 python3 -m unittest hand.test_runtime 로 실행한다.
+레포 루트에서 python3 -m unittest hand.tests.test_runtime 로 실행한다.
 Pi 전용 모듈은 이 테스트에서만 대체하며 실제 GPIO·MQTT에 접근하지 않는다.
 """
 
@@ -32,7 +32,7 @@ def load_isolated(name, path, replacements):
     return module
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 mount_control = load_isolated(
     "test_mount_control", ROOT / "hand/camera_tilt.py",
     {name: Mock() for name in ("rpi_hardware_pwm", "termios", "tty")},
@@ -406,7 +406,7 @@ class CommunicationTests(unittest.TestCase):
         # 기존 pump는 HTTP shutdown 후에도 남는다. 제품 종료 로직은 건드리지 않고
         # 실제 HTTP 검증만 자식 프로세스에 격리해 다른 테스트의 시간 대체와 분리한다.
         result = subprocess.run(
-            [sys.executable, "-c", "from hand.test_runtime import CommunicationTests; "
+            [sys.executable, "-c", "from hand.tests.test_runtime import CommunicationTests; "
              "CommunicationTests()._check_http_routes_and_multipart()"],
             cwd=ROOT, capture_output=True, text=True, timeout=15,
         )

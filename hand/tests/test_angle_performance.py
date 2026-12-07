@@ -12,7 +12,7 @@ from common import mjpeg
 from hand import imx500_angle_integrated_320 as pipeline
 from hand.angle_zone_preview import Motion
 from hand.angle_zone_runtime import AngleZoneTracker, draw_zones
-from hand.benchmark_angle_runtime import legacy_draw, legacy_masks, synthetic_outputs
+from hand.tools.benchmark_angle_runtime import legacy_draw, legacy_masks, synthetic_outputs
 
 
 class PerformanceTests(unittest.TestCase):
@@ -151,7 +151,7 @@ class PerformanceTests(unittest.TestCase):
             pipeline.report_threads(0)
 
     def test_five_second_log_path_including_motion_rebuild(self):
-        from hand.test_angle_integrated import AngleIntegrationTests
+        from hand.tests.test_angle_integrated import AngleIntegrationTests
         fixture = AngleIntegrationTests()
         fixture.setUp()
         def timed_mock(*args, **kwargs):
@@ -159,7 +159,7 @@ class PerformanceTests(unittest.TestCase):
             mock.take_timings.return_value = []
             return mock
 
-        with patch('hand.test_angle_integrated.Mock', side_effect=timed_mock), \
+        with patch('hand.tests.test_angle_integrated.Mock', side_effect=timed_mock), \
                 patch.object(pipeline.time, 'perf_counter', side_effect=itertools.count()):
             fixture._exercise_main(post_motion=Motion('moving', (31, 135)))
 
