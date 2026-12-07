@@ -5,7 +5,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from hand_video_test import Segmenter, PRIORITY
+if __package__:
+    from .hand_video_test import Segmenter, PRIORITY
+else:
+    from hand_video_test import Segmenter, PRIORITY
 
 
 def resize_frame(frame):

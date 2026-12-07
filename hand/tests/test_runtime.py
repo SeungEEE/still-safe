@@ -1,6 +1,6 @@
 """장비·브로커 없이 경계 상태와 통신 계약을 검증한다.
 
-레포 루트에서 python3 -m unittest hand.test_runtime 로 실행한다.
+레포 루트에서 python3 -m unittest hand.tests.test_runtime 로 실행한다.
 Pi 전용 모듈은 이 테스트에서만 대체하며 실제 GPIO·MQTT에 접근하지 않는다.
 """
 
@@ -19,8 +19,8 @@ import cv2
 import numpy as np
 
 from common import messages, mjpeg
-from hand import imx500_tape_integrated_320 as pipeline
-from hand import tape_zones as zones
+from hand.legacy import imx500_tape_integrated_320 as pipeline
+from hand.legacy import tape_zones as zones
 
 
 def load_isolated(name, path, replacements):
@@ -32,7 +32,7 @@ def load_isolated(name, path, replacements):
     return module
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 mount_control = load_isolated(
     "test_mount_control", ROOT / "hand/camera_tilt.py",
     {name: Mock() for name in ("rpi_hardware_pwm", "termios", "tty")},
@@ -48,7 +48,7 @@ mqtt_package.__path__ = []
 mqtt_package.client = mqtt_stub
 paho_stub.mqtt = mqtt_package
 mqtt_runtime = load_isolated(
-    "test_mqtt_runtime", ROOT / "hand/hand_mqtt_runtime.py",
+    "test_mqtt_runtime", ROOT / "hand/runtime/hand_mqtt_runtime.py",
     {"paho": paho_stub, "paho.mqtt": mqtt_package, "paho.mqtt.client": mqtt_stub},
 )
 
@@ -191,7 +191,7 @@ class PipelineTests(unittest.TestCase):
         camera_module.Picamera2 = Mock()
         device_module = types.ModuleType("picamera2.devices")
         device_module.IMX500 = Mock()
-        sender_module = types.ModuleType("hand.hand_mqtt_runtime")
+        sender_module = types.ModuleType("hand.runtime.hand_mqtt_runtime")
         sender_module.HandMQTT = Mock()
         servers = [Mock(), Mock()]
         sources = []
@@ -204,7 +204,7 @@ class PipelineTests(unittest.TestCase):
 
         with patch.dict(sys.modules, {"picamera2": camera_module,
                                      "picamera2.devices": device_module,
-                                     "hand.hand_mqtt_runtime": sender_module}), \
+                                     "hand.runtime.hand_mqtt_runtime": sender_module}), \
                 patch.object(pipeline.threading, "Thread") as thread, \
                 patch.object(pipeline, "PreviewWorker", wraps=pipeline.PreviewWorker) as preview_factory, \
                 patch.object(pipeline.CameraWorker, "next_result", side_effect=KeyboardInterrupt) as next_result, \
@@ -220,7 +220,7 @@ class PipelineTests(unittest.TestCase):
         camera = camera_module.Picamera2.return_value
         camera.create_preview_configuration.assert_called_once_with(
             main={"size": (640, 480), "format": "RGB888"},
-            controls={"FrameRate": 30}, buffer_count=2,
+            controls={"FrameRate": 30}, buffer_count=4,
         )
         self.assertEqual(thread.call_count, 2)  # 촬영·관제: 실제 스레드는 시작하지 않는다.
         self.assertTrue(all(item.kwargs["daemon"] for item in thread.call_args_list))
@@ -288,7 +288,7 @@ class PipelineTests(unittest.TestCase):
     def test_mask_filter_threshold_and_coordinates(self):
         boxes = np.array([[0., 0., 160., 160.]] * 4)
         boxes[3, 0] = np.nan
-        outputs = (boxes, np.array([.5, .49, .9, .9]), np.array([0, 0, 1, 0]),
+        outputs = (boxes, np.array([.7, .69, .9, .9]), np.array([0, 0, 1, 0]),
                    np.ones((4, 1)), np.ones((1, 8, 8)))
         mask, _, keep = pipeline.restore_hand_mask(outputs, (480, 640))
         np.testing.assert_array_equal(keep, [0])
@@ -406,7 +406,7 @@ class CommunicationTests(unittest.TestCase):
         # 기존 pump는 HTTP shutdown 후에도 남는다. 제품 종료 로직은 건드리지 않고
         # 실제 HTTP 검증만 자식 프로세스에 격리해 다른 테스트의 시간 대체와 분리한다.
         result = subprocess.run(
-            [sys.executable, "-c", "from hand.test_runtime import CommunicationTests; "
+            [sys.executable, "-c", "from hand.tests.test_runtime import CommunicationTests; "
              "CommunicationTests()._check_http_routes_and_multipart()"],
             cwd=ROOT, capture_output=True, text=True, timeout=15,
         )
@@ -484,8 +484,8 @@ class CommunicationTests(unittest.TestCase):
         self.assertEqual(sleep.call_args_list, [call(1 / 30)] * 4)
 
     def test_target_sources_compile(self):
-        paths = ["hand/imx500_tape_integrated_320.py", "hand/camera_tilt.py",
-                 "hand/tape_zones.py", "hand/hand_mqtt_runtime.py",
+        paths = ["hand/imx500_tape_integrated_320.py", "hand/legacy/imx500_tape_integrated_320.py", "hand/camera_tilt.py",
+                 "hand/legacy/tape_zones.py", "hand/runtime/hand_mqtt_runtime.py",
                  "common/messages.py", "common/mjpeg.py"]
         for relative_path in paths:
             with self.subTest(path=relative_path):

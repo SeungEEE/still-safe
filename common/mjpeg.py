@@ -126,7 +126,13 @@ def start_mjpeg_server(get_frame, port=PORT, fps=FPS):
             time.sleep(max(0.0, interval - (time.time() - started_at)))
 
     http_server = _Server(("", port), _make_handler(hub))
+    def has_viewers():
+        with hub.cond:
+            return hub.viewers > 0
+
+    http_server.has_viewers = has_viewers
     threading.Thread(target=http_server.serve_forever, daemon=True).start()
-    threading.Thread(target=pump, daemon=True).start()
+    http_server.jpeg_thread = threading.Thread(target=pump, daemon=True)
+    http_server.jpeg_thread.start()
     print(f"[mjpeg] 영상 서버: http://0.0.0.0:{port}/stream.mjpg ({fps}fps)")
     return http_server

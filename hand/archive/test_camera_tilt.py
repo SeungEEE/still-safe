@@ -1,6 +1,6 @@
 """camera_tilt 웹 버튼(MQTT) 시험 (서보, 터미널 없이 노트북에서).
 
-실행 (레포 맨 위): python -m hand.test_camera_tilt
+실행 (레포 맨 위): python -m hand.archive.test_camera_tilt
 PWM, 터미널, 시계, MQTT 를 가짜로 바꾸고 camera_tilt.main() 을 그대로 돌린다. 하나라도 실패하면 종료 코드 1.
 """
 import json

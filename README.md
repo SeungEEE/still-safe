@@ -128,4 +128,4 @@ Pi A·B 대신 메시지는 `mosquitto_pub -h 127.0.0.1`로 보낸다. 자세한
 | `python -m central.rules` | 단계 판단, 재가동 막기 |
 | `python -m common.messages` | 메시지 형식 검사 |
 | `python -m recorder.blackbox` | 블랙박스 저장·정리 |
-| `python -m hand.test_camera_tilt` | 카메라 방향 (키보드·웹 버튼, 끊기면 멈춤) |
+| `python -m hand.archive.test_camera_tilt` | 카메라 방향 (키보드·웹 버튼, 끊기면 멈춤) |

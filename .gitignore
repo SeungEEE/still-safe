@@ -31,3 +31,9 @@ logs/
 
 # 블랙박스(위험 순간 앞뒤 녹화) (recorder/)
 recordings/
+
+# hand_detection
+hand/camera_motion.json
+# Atomic camera state leftovers and newly captured calibration sessions.
+hand/camera_motion_*.tmp
+hand/calibration/

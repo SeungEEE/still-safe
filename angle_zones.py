@@ -1,0 +1,240 @@
+"""640x480 보정 좌표를 서보 목표 각도로 보간한다 (하드웨어 접근 없음).
+
+사용 예::
+
+    result = get_zones(30, 135)
+    if result.valid:
+        inner, middle = result.inner, result.middle
+
+기본 JSON은 get_zones의 첫 호출에서 한 번만 읽는다. 다른 파일은
+AngleZones(path)를 한 번 생성해 재사용한다. 로딩/보정 오류는
+CalibrationError, 잘못된 입력 각도/보간 도형은 valid=False로 구별한다.
+좌표는 불변 tuple이며 클리핑, 반올림, 꼭짓점 재정렬을 하지 않는다.
+수학적 방향/번호 대응을 검증하지만 실제 물리적 꼭짓점의 동일성은
+보정 작업자가 확인한 confirmed 및 vertex_order 메타데이터에 의존한다.
+"""
+
+from bisect import bisect_left
+from dataclasses import dataclass
+from functools import lru_cache
+import json
+import math
+from pathlib import Path
+
+
+DEFAULT_PATH = Path(__file__).resolve().with_name("angle_zones_calibrated.json")
+PANS = (5, 30, 65)
+TILTS = (120, 135, 150)
+REFERENCE_ANGLES = (30, 135)
+VERTEX_ORDER = ("corner_1", "corner_2", "corner_3", "corner_4")
+EPSILON = 1e-7  # 픽셀 좌표 기하 검사의 수치 오차 허용값
+Point = tuple[float, float]
+Quad = tuple[Point, Point, Point, Point]
+
+
+class CalibrationError(ValueError):
+    """JSON을 신뢰할 수 없을 때 발생. 부분 데이터로 진행하지 않는다."""
+
+
+@dataclass(frozen=True)
+class ZoneResult:
+    valid: bool
+    inner: Quad | None = None
+    middle: Quad | None = None
+    reason: str = ""
+
+
+def _number(value):
+    # bool 및 숫자로 보이는 문자열은 각도/좌표로 받지 않는다.
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _cross(a, b, c):
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def signed_area(points):
+    """부호 있는 면적(px²). 이미지 좌표에서는 양수가 시계 방향이다."""
+    a, b, c, d = points
+    return (_cross(a, b, c) + _cross(a, c, d)) / 2
+
+
+def _on_segment(a, b, p):
+    return (abs(_cross(a, b, p)) <= EPSILON
+            and min(a[0], b[0]) - EPSILON <= p[0] <= max(a[0], b[0]) + EPSILON
+            and min(a[1], b[1]) - EPSILON <= p[1] <= max(a[1], b[1]) + EPSILON)
+
+
+def _intersects(a, b, c, d):
+    x, y, z, w = _cross(a, b, c), _cross(a, b, d), _cross(c, d, a), _cross(c, d, b)
+    return ((x > EPSILON and y < -EPSILON or x < -EPSILON and y > EPSILON)
+            and (z > EPSILON and w < -EPSILON or z < -EPSILON and w > EPSILON)
+            or any((_on_segment(a, b, c), _on_segment(a, b, d),
+                    _on_segment(c, d, a), _on_segment(c, d, b))))
+
+
+def polygon_error(points):
+    """엄격한 볼록 사각형이면 빈 문자열, 아니면 실패 이유를 반환한다."""
+    if not isinstance(points, (list, tuple)) or len(points) != 4:
+        return "expected four vertices"
+    if any(not isinstance(p, (list, tuple)) or len(p) != 2
+           or not all(_number(v) for v in p) for p in points):
+        return "coordinates must be finite numbers [x, y]"
+    if any(math.dist(points[i], points[j]) <= EPSILON
+           for i in range(4) for j in range(i)):
+        return "duplicate vertices"
+    try:
+        turns = [_cross(points[i], points[(i + 1) % 4], points[(i + 2) % 4])
+                 for i in range(4)]
+        area = signed_area(points)
+    except OverflowError:
+        return "geometry arithmetic is not finite"
+    if not all(_number(v) for v in (*turns, area)):
+        return "geometry arithmetic is not finite"
+    if (_intersects(points[0], points[1], points[2], points[3])
+            or _intersects(points[1], points[2], points[3], points[0])):
+        return "self intersection or overlapping edges"
+    if abs(area) <= EPSILON:
+        return "zero area"
+    if not (all(v > EPSILON for v in turns) or all(v < -EPSILON for v in turns)):
+        return "not strictly convex or collinear vertices"
+    return ""
+
+
+def zones_error(inner, middle):
+    """공유 변과 그 바깥쪽 경고 띠를 포함해 두 사각형을 검증한다."""
+    for name, points in (("inner", inner), ("middle", middle)):
+        issue = polygon_error(points)
+        if issue:
+            return f"{name}: {issue}"
+        if signed_area(points) <= EPSILON:
+            return f"{name}: expected clockwise vertex order in image coordinates"
+    # 반대 방향으로 순회하는 동일한 변. 임의로 스냅/보정하지 않는다.
+    if tuple(inner[1]) != tuple(middle[0]) or tuple(inner[2]) != tuple(middle[3]):
+        return "shared boundary mismatch: inner[1:3] vs middle[0], middle[3]"
+    a, b = inner[1], inner[2]
+    if not (all(_cross(a, b, inner[i]) > EPSILON for i in (0, 3))
+            and all(_cross(a, b, middle[i]) < -EPSILON for i in (1, 2))):
+        return "warning strip must lie outside inner across the shared edge"
+    return ""
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise CalibrationError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise CalibrationError(f"non-finite JSON constant: {value}")
+
+
+class AngleZones:
+    """생성 시 전체 3x3 보정을 검증해 메모리에 유지하는 보간기.
+
+    inner[1]--inner[2]와 middle[0]--middle[3]가 공유 경계이다.
+    middle은 inner를 포함하는 외곽 사각형이 아니라 외부의 별도 띠이다.
+    """
+
+    def __init__(self, path=DEFAULT_PATH):
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"),
+                              object_pairs_hook=_unique_object,
+                              parse_constant=_reject_constant)
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise CalibrationError(f"cannot load calibration: {exc}") from exc
+        if not isinstance(data, list):
+            raise CalibrationError("calibration must be a list")
+        grid, issues = {}, []
+        for index, entry in enumerate(data):
+            label = f"entry {index}"
+            if not isinstance(entry, dict):
+                issues.append(f"{label}: expected object")
+                continue
+            pan, tilt = entry.get("pan"), entry.get("tilt")
+            if not (_number(pan) and _number(tilt)):
+                issues.append(f"{label}: invalid pan/tilt")
+                continue
+            key = (pan, tilt)
+            label = f"pan={pan}, tilt={tilt}"
+            if key in grid:
+                issues.append(f"{label}: duplicate angle combination")
+            if pan not in PANS or tilt not in TILTS:
+                issues.append(f"{label}: unexpected angle combination")
+            confirmed = entry.get("confirmed")
+            for zone in ("inner", "middle"):
+                if not isinstance(confirmed, dict) or confirmed.get(zone) is not True:
+                    issues.append(f"{label}: {zone} unconfirmed")
+            if (type(entry.get("image_width")) is not int
+                    or type(entry.get("image_height")) is not int
+                    or (entry["image_width"], entry["image_height"]) != (640, 480)
+                    or entry.get("coordinate_system") != "original_image_pixels"):
+                issues.append(f"{label}: expected original_image_pixels, 640x480")
+            if entry.get("vertex_order") != list(VERTEX_ORDER):
+                issues.append(f"{label}: unsupported vertex_order")
+            inner, middle = entry.get("inner"), entry.get("middle")
+            issue = zones_error(inner, middle)
+            if issue:
+                issues.append(f"{label}: {issue}")
+                # 존재는 기록하여 잘못된 도형을 누락 각도로 오인하지 않는다.
+                grid[key] = None
+            else:
+                grid[key] = ZoneResult(True, tuple(map(tuple, inner)), tuple(map(tuple, middle)))
+        missing = {(p, t) for p in PANS for t in TILTS} - grid.keys()
+        if missing:
+            issues.append(f"missing angle combinations: {sorted(missing)}")
+        if issues:
+            raise CalibrationError("invalid calibration:\n" + "\n".join(issues))
+        self._grid = grid
+
+    @staticmethod
+    def _bracket(values, angle):
+        index = bisect_left(values, angle)
+        if values[index] == angle:
+            return values[index], values[index], 0.0
+        low, high = values[index - 1], values[index]
+        return low, high, (angle - low) / (high - low)
+
+    def interpolate(self, pan, tilt):
+        """유효하지 않은 입력/도형은 좌표 없이 ZoneResult(False, reason=...) 반환."""
+        if not (_number(pan) and _number(tilt)):
+            return ZoneResult(False, reason="pan/tilt must be finite numbers")
+        if not (PANS[0] <= pan <= PANS[-1] and TILTS[0] <= tilt <= TILTS[-1]):
+            return ZoneResult(False, reason="angles outside pan [5, 65], tilt [120, 150]")
+        if (pan, tilt) in self._grid:
+            return self._grid[pan, tilt]  # 원본 수치 그대로, 산술 연산 없음
+        p0, p1, u = self._bracket(PANS, pan)
+        t0, t1, v = self._bracket(TILTS, tilt)
+
+        def lerp(a, b, weight):
+            # 보정 격자 경계에서는 해당 경계의 좌표만 사용한다.
+            return a if weight == 0 else b if weight == 1 else (1 - weight) * a + weight * b
+
+        def quad(name):
+            corners = [getattr(self._grid[p, t], name)
+                       for p, t in ((p0, t0), (p1, t0), (p0, t1), (p1, t1))]
+            return tuple(tuple(lerp(lerp(corners[0][i][j], corners[1][i][j], u),
+                                    lerp(corners[2][i][j], corners[3][i][j], u), v)
+                               for j in range(2)) for i in range(4))
+
+        inner, middle = quad("inner"), quad("middle")
+        issue = zones_error(inner, middle)
+        if issue:
+            return ZoneResult(False, reason=f"invalid interpolated geometry: {issue}")
+        return ZoneResult(True, inner, middle)
+
+
+@lru_cache(maxsize=1)
+def _default_interpolator():
+    return AngleZones()
+
+
+def get_zones(pan, tilt):
+    """기본 JSON을 한 번 로딩한 보간기를 재사용한다. 자동 재로딩 없음."""
+    return _default_interpolator().interpolate(pan, tilt)

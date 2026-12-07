@@ -18,6 +18,7 @@ import json
 import os
 import select
 import sys
+import tempfile
 import termios
 import time
 import tty
@@ -28,9 +29,9 @@ from rpi_hardware_pwm import HardwarePWM
 
 # ------------- 튜닝 값 -------------
 MIN_PULSE, MAX_PULSE = 0.65, 2.35                   # ms (0° ~ 180° 기준 펄스 폭)
-LIMITS = {"pan": (10, 170), "tilt": (20, 200)}        # 축별 (최소각, 최대각) 제한
+LIMITS = {"pan": (5, 65), "tilt": (120, 150)}        # 축별 (최소각, 최대각) 제한
 
-CENTER_ANG = {"pan": 61.5, "tilt": 135.0}           # c 키 / 시작 기준 중앙 각도
+CENTER_ANG = {"pan": 30, "tilt": 135.0}           # c 키 / 시작 기준 중앙 각도
 PAN_INVERT = True                                   # 좌우 키 방향 반전 여부
 TILT_INVERT = True                               # 위아래 키 방향 반전 여부
 TICK = 0.03                                         # 0.03초마다 각도 갱신
@@ -45,7 +46,7 @@ STATE_FILE = Path(__file__).resolve().parent / "camera_motion.json"
 
 
 def publish_motion(state, mount=None):
-    """읽는 프로세스가 쓰다 만 JSON을 보지 않도록 임시 파일을 교체한다."""
+    """고유한 임시 파일에 저장한 뒤 완성된 JSON으로 교체한다."""
     data = {
         "state": state,
         "timestamp": time.time(),
@@ -54,12 +55,23 @@ def publish_motion(state, mount=None):
     if mount is not None:
         data["angles"] = dict(mount.angle)
 
-    temporary = STATE_FILE.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(data),
-        encoding="utf-8",
-    )
-    os.replace(temporary, STATE_FILE)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=STATE_FILE.parent,
+            prefix="camera_motion_",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            temporary = Path(f.name)
+            json.dump(data, f)
+
+        os.replace(temporary, STATE_FILE)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def effective_direction(name, direction):
@@ -166,7 +178,9 @@ class Mount:
                 self.attached[name] = True
                 self.last_move[name] = now
 
-    def center(self, report_motion=True):
+    def center(self, report_motion=True, target_angles=None):
+        if target_angles is None:
+            target_angles = CENTER_ANG
         """가운데로 복귀하면서 모터 상태와 현재 각도를 계속 기록한다."""
         last_report = float("-inf")
 
@@ -191,7 +205,7 @@ class Mount:
 
             for name in ("pan", "tilt"):
                 min_a, max_a = LIMITS[name]
-                target = max(min_a, min(max_a, CENTER_ANG[name]))
+                target = max(min_a, min(max_a, target_angles[name]))
                 diff = target - self.angle[name]
 
                 if abs(diff) < 0.01:
@@ -211,7 +225,7 @@ class Mount:
 
         for name in ("pan", "tilt"):
             min_a, max_a = LIMITS[name]
-            self.angle[name] = max(min_a, min(max_a, CENTER_ANG[name]))
+            self.angle[name] = max(min_a, min(max_a, target_angles[name]))
             self.servo[name].angle = self.angle[name]
             self.last_move[name] = time.time()
 

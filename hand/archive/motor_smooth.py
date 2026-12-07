@@ -3,7 +3,7 @@
 #  GPIO12 (32번 핀) = 좌우,  GPIO13 (33번 핀) = 위아래
 #
 #  ※ 하드웨어 PWM 버전 (config.txt에 pwm-2chan 설정 필요)
-#  사용법: python3 servo_smooth_hw.py   (Enter 필요 없음)
+#  사용법: python3 -m hand.archive.motor_smooth   (Enter 필요 없음)
 #    ← → 또는 a d : 좌우      ↑ ↓ 또는 w s : 위아래
 #    꾹 누르고 있으면 계속 부드럽게 돌고, 떼면 멈춤
 #    + / - : 속도 조절      c : 가운데      q : 저장 후 종료
@@ -52,7 +52,7 @@ TICK = 0.02                     # 0.02초마다 각도 갱신 (초당 50번)
 SAVE_FILE = "servo_pos.txt"
 
 # 카메라 프로그램에 모터 상태 전달
-STATE_FILE = Path(__file__).resolve().parent / "camera_motion.json"
+STATE_FILE = Path(__file__).resolve().parents[1] / "camera_motion.json"
 
 
 def publish_motion(state):
