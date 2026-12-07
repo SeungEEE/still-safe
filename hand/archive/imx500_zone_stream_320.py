@@ -1,5 +1,5 @@
 import time
-from hand.hand_mqtt_runtime import HandMQTT
+from hand.runtime.hand_mqtt_runtime import HandMQTT
 import cv2
 import numpy as np
 from picamera2 import Picamera2

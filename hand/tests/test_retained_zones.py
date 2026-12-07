@@ -8,8 +8,8 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from hand.tape_zones import CONFIRM_COUNT, Motion, TapeZoneTracker, make_zone_masks
-from hand.imx500_tape_integrated_320 import parse_args
+from hand.legacy.tape_zones import CONFIRM_COUNT, Motion, TapeZoneTracker, make_zone_masks
+from hand.legacy.imx500_tape_integrated_320 import parse_args
 
 
 class RetainedZoneTests(unittest.TestCase):

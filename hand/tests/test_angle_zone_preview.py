@@ -10,8 +10,8 @@ from urllib.request import urlopen
 import cv2
 import numpy as np
 
-from hand.angle_zones import AngleZones, DEFAULT_PATH, ZoneResult
-from hand.angle_zone_preview import (Motion, PreviewModel, PreviewServer, clip_polygon,
+from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH, ZoneResult
+from hand.tools.angle_zone_preview import (Motion, PreviewModel, PreviewServer, clip_polygon,
                                      draw_zones, parse_args, read_motion, render, run)
 
 IMAGE_DIR = Path(__file__).resolve().parents[1] / "20261207_095929"
@@ -20,10 +20,10 @@ IMAGE_DIR = Path(__file__).resolve().parents[1] / "20261207_095929"
 class PreviewTests(unittest.TestCase):
     def setUp(self):
         # Existing coordinate/pixel expectations must not depend on user tuning.
-        offset = patch("hand.angle_zones.ZONE_Y_OFFSET", 0)
+        offset = patch("hand.runtime.angle_zones.ZONE_Y_OFFSET", 0)
         offset.start()
         self.addCleanup(offset.stop)
-        tuning = patch.multiple("hand.angle_zones", INNER_BACK_EXTRA=0,
+        tuning = patch.multiple("hand.runtime.angle_zones", INNER_BACK_EXTRA=0,
                                 INNER_LEFT_EXTRA=0, INNER_RIGHT_EXTRA=0,
                                 MIDDLE_FRONT_EXTRA=0, BOUNDARY_LEFT_OFFSET=0,
                                 BOUNDARY_RIGHT_OFFSET=0)
@@ -170,7 +170,7 @@ class PreviewTests(unittest.TestCase):
         fake_module.Picamera2.return_value = camera
         server = Mock()
         with patch.dict(sys.modules, {"picamera2": fake_module}), patch(
-                "hand.angle_zone_preview.PreviewServer", return_value=server):
+                "hand.tools.angle_zone_preview.PreviewServer", return_value=server):
             with self.assertRaisesRegex(RuntimeError, "camera busy"):
                 run(parse_args([]))
         camera.close.assert_called_once()
@@ -179,7 +179,7 @@ class PreviewTests(unittest.TestCase):
 
 class ZoneYOffsetTests(unittest.TestCase):
     def setUp(self):
-        tuning = patch.multiple("hand.angle_zones", INNER_BACK_EXTRA=0,
+        tuning = patch.multiple("hand.runtime.angle_zones", INNER_BACK_EXTRA=0,
                                 INNER_LEFT_EXTRA=0, INNER_RIGHT_EXTRA=0,
                                 MIDDLE_FRONT_EXTRA=0, BOUNDARY_LEFT_OFFSET=0,
                                 BOUNDARY_RIGHT_OFFSET=0)
@@ -197,12 +197,12 @@ class ZoneYOffsetTests(unittest.TestCase):
         for angles in ((30, 135), (40, 140)):
             for motor in ("stationary", "moving"):
                 state = self.model.update(Motion(motor, angles))
-                with patch("hand.angle_zones.ZONE_Y_OFFSET", 0):
+                with patch("hand.runtime.angle_zones.ZONE_Y_OFFSET", 0):
                     baseline = draw_zones(self.blank, state)
                 self.assertTrue(np.any(baseline))
                 for offset in (0, -60, 60):
                     with self.subTest(angles=angles, motor=motor, offset=offset):
-                        with patch("hand.angle_zones.ZONE_Y_OFFSET", offset):
+                        with patch("hand.runtime.angle_zones.ZONE_Y_OFFSET", offset):
                             actual = draw_zones(self.blank, state)
                             repeated = draw_zones(self.blank, state)
                         expected = np.zeros_like(baseline)
@@ -225,8 +225,8 @@ class ZoneYOffsetTests(unittest.TestCase):
             state = self.model.update(Motion("stationary", angles))
             for offset in (0, -60, 60):
                 with self.subTest(angles=angles, offset=offset):
-                    with patch("hand.angle_zones.ZONE_Y_OFFSET", offset), patch(
-                            "hand.angle_zone_preview.clip_polygon", wraps=clip_polygon) as clip:
+                    with patch("hand.runtime.angle_zones.ZONE_Y_OFFSET", offset), patch(
+                            "hand.tools.angle_zone_preview.clip_polygon", wraps=clip_polygon) as clip:
                         draw_zones(self.blank, state)
                     self.assertEqual(clip.call_count, 2)
                     inner, middle = (call.args[0] for call in clip.call_args_list)
@@ -257,7 +257,7 @@ class ZoneYOffsetTests(unittest.TestCase):
             state = self.model.update(Motion(motor, (30, 135)))
             for offset, boundary, interior in ((-250, 0, 25), (250, 479, 470)):
                 with self.subTest(motor=motor, offset=offset):
-                    with patch("hand.angle_zones.ZONE_Y_OFFSET", offset):
+                    with patch("hand.runtime.angle_zones.ZONE_Y_OFFSET", offset):
                         output = draw_zones(self.blank, state)
                     for x, color in ((150, (0, 0, 46)), (225, (0, 46, 46))):
                         expected = color if motor == "stationary" else (0, 0, 0)
@@ -266,7 +266,7 @@ class ZoneYOffsetTests(unittest.TestCase):
                         np.testing.assert_array_equal(output[interior, x], expected)
                     self.assertTrue(np.any(output[:, 100]))
             for offset in (-600, 600):
-                with patch("hand.angle_zones.ZONE_Y_OFFSET", offset):
+                with patch("hand.runtime.angle_zones.ZONE_Y_OFFSET", offset):
                     np.testing.assert_array_equal(draw_zones(self.blank, state), self.blank)
             self.assertEqual(state.zones, self.raw)
 

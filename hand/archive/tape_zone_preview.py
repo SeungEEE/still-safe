@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 from common.mjpeg import start_mjpeg_server
-from hand.red_line_preview import FrameStore, receive_frames
+from hand.archive.red_line_preview import FrameStore, receive_frames
 
 import json
 from pathlib import Path
@@ -241,7 +241,7 @@ def draw_result(frame, red_line, yellow_line,
 
     return vis, status
 
-MOTION_FILE = Path(__file__).resolve().parent / "camera_motion.json"
+MOTION_FILE = Path(__file__).resolve().parents[1] / "camera_motion.json"
 
 MOTION_TIMEOUT = 1.0
 CONFIRM_COUNT = 5

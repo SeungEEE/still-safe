@@ -81,7 +81,7 @@ PWM 모듈을 불러오지 않으며 모터 명령, 롤러 정지 명령, 상태
 
 ```bash
 python3 -m unittest hand.test_angle_zone_preview hand.test_angle_zones -v
-python3 -m py_compile hand/angle_zone_preview.py hand/test_angle_zone_preview.py
+python3 -m py_compile hand/tools/angle_zone_preview.py hand/tests/test_angle_zone_preview.py
 python3 -m hand.angle_zone_preview --image hand/20261207_095929/p030_t135.jpg --pan 30 --tilt 135
 python3 -m hand.angle_zone_preview --image hand/20261207_095929/p030_t135.jpg --pan 40 --tilt 140
 ```

@@ -16,10 +16,10 @@ from common.mjpeg import (
 )
 from pathlib import Path
 
-from hand.angle_zone_runtime import (AngleZoneTracker, AngleDecisionRuntime,
+from hand.runtime.angle_zone_runtime import (AngleZoneTracker, AngleDecisionRuntime,
                                      read_motion, draw_zones)
-from hand.angle_zones import AngleZones, DEFAULT_PATH
-from hand.angle_zone_preview import MOTION_FILE
+from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH
+from hand.tools.angle_zone_preview import MOTION_FILE
 
 SIZE = 320
 CONF = 0.7  # 실기 미탐 검증 전 후보값
@@ -453,7 +453,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
     # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
     from picamera2 import Picamera2
     from picamera2.devices import IMX500
-    from hand.hand_mqtt_runtime import HandMQTT
+    from hand.runtime.hand_mqtt_runtime import HandMQTT
 
     sender = worker = preview = picam2 = None
     servers = []

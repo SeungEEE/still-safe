@@ -6,9 +6,9 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from common.messages import SCHEMA, check
-from hand.angle_zone_preview import Motion
-from hand.angle_zone_runtime import AngleDecisionRuntime, AngleZoneTracker
-from hand import test_runtime as harness
+from hand.tools.angle_zone_preview import Motion
+from hand.runtime.angle_zone_runtime import AngleDecisionRuntime, AngleZoneTracker
+from hand.tests import test_runtime as harness
 
 mqtt_runtime, mqtt_stub = harness.mqtt_runtime, harness.mqtt_stub
 

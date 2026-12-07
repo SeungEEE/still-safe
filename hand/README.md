@@ -2,7 +2,7 @@
 
 Pi A는 IMX500 AI 카메라의 손 세그멘테이션 결과와 카메라 지령각에 대응하는 위험구역을 비교하고 원본·관제 영상을 제공한다. 기존 운영 경로에서는 Pi C에 MQTT로 상태를 전달하며 롤러 제어와 최종 대응은 중앙 장치 담당이다.
 
-제출 대상은 `imx500_angle_integrated_320.py`다. **기본은 실제 MQTT에 연결하지 않는 시험 모드다.** `--operational`로 기존 HandMQTT의 Pi C 연결을 선택할 수 있다. 물리 정합 검증기가 기본 제공되지 않으므로 유효한 후보가 보여도 검증기 없이는 운영 판정이 차단된다. systemd는 기존 테이프 실행 경로를 유지한다. 실행·물리 검증·전환 및 복구 절차는 [ANGLE_OPERATION.md](ANGLE_OPERATION.md)를 따른다.
+제출 대상은 `imx500_angle_integrated_320.py`다. **기본은 실제 MQTT에 연결하지 않는 시험 모드다.** `--operational`로 기존 HandMQTT의 Pi C 연결을 선택할 수 있다. 물리 정합 검증기가 기본 제공되지 않으므로 유효한 후보가 보여도 검증기 없이는 운영 판정이 차단된다. systemd는 기존 테이프 실행 경로를 유지한다. 실행·물리 검증·전환 및 복구 절차는 [ANGLE_OPERATION.md](docs/ANGLE_OPERATION.md)를 따른다.
 
 ## 시스템 구조
 
@@ -23,21 +23,35 @@ IMX500 → CameraWorker → 손 마스크 → AngleZoneTracker → AngleDecision
 | 경로 | 역할 및 유지 이유 |
 | --- | --- |
 | `imx500_angle_integrated_320.py` | 최종 각도 시험 실행, 손 마스크 복원, 관제·JPEG·성능 측정 |
-| `angle_zone_runtime.py` | 구역 마스크 캐싱, 교차 후보, 안정화·물리 정합·위험 확정 게이트 |
-| `angle_zones.py` | JSON 검증, 비균등 격자 보간, 설치 보정 |
-| `angle_zones_calibrated.json` | 기존 9개 보정점과 원본 좌표·확인 메타데이터 |
-| `angle_zone_preview.py` | 독립 미리보기와 런타임 공용 Motion·상태 읽기·클리핑. 런타임 의존성으로 최상위 유지 |
-| `hand_mqtt_runtime.py` | 운영 MQTT 계약 및 네트워크 없는 시험 클라이언트 |
+| `runtime/angle_zone_runtime.py` | 구역 마스크 캐싱, 교차 후보, 안정화·물리 정합·위험 확정 게이트 |
+| `runtime/angle_zones.py` | JSON 검증, 비균등 격자 보간, 설치 보정 |
+| `config/angle_zones_calibrated.json` | 기존 9개 보정점과 원본 좌표·확인 메타데이터 |
+| `tools/angle_zone_preview.py` | 독립 미리보기와 런타임 공용 Motion·상태 읽기·클리핑. 런타임은 이 모듈을 명시적으로 import |
+| `runtime/hand_mqtt_runtime.py` | 운영 MQTT 계약 및 네트워크 없는 시험 클라이언트 |
 | `camera_tilt.py` | GPIO12/13 PWM 마운트, 키보드·웹 방향 제어, 상태 파일 발행 |
-| `imx500_tape_integrated_320.py`, `tape_zones.py` | 현재 systemd 실행 및 복구 경로. 위치·내용 보존 |
+| `legacy/imx500_tape_integrated_320.py`, `legacy/tape_zones.py` | 기존 테이프 구현. 최상위 `imx500_tape_integrated_320.py`는 기존 모듈 명령을 연결하는 호환 실행 파일 |
 | `requirements-pi.txt` | 기존 의존성 목록 보존 |
-| `tools/` | 좌표 수집, HTML 캘리브레이션, 벤치마크 |
-| `tests/` | 기존 단위·통합·픽셀 회귀 테스트 7개 모듈 |
-| `20261207_095929/` | 회귀용 원본 JPEG 9장과 촬영 manifest. 기존 미추적 자료 보존 |
+| `tools/` | 독립 미리보기, 좌표 수집, HTML 캘리브레이션, 벤치마크 |
+| `tests/` | 기존 단위·통합·픽셀 회귀 테스트 |
+| `20261207_095929/` | 사진 회귀 시험에 필요한 원본 JPEG 9장과 촬영 manifest. 현재 작업 공간에는 없음 |
 | `archive/` | 이전 ONNX·IMX500·테이프 실험 21개 파일. 외부 사용이 불확실하여 보존 |
 | `__init__.py` | 이전 hand.test_* 및 도구 모듈 명령 호환 검색 경로 |
 
-저장소 루트의 별도 각도 모듈·JSON·`test_angle_zones.py`는 독립 구현·검증 자료다. 외부 사용을 단정할 수 없어 수정·삭제하지 않는다. 전체 116개 시험에는 루트 테스트도 포함한다.
+저장소 루트의 별도 각도 모듈·JSON·`test_angle_zones.py`는 독립 구현·검증 자료다. 외부 사용을 단정할 수 없어 수정·삭제하지 않는다. 루트 독립 테스트도 별도로 실행한다.
+
+## 경로와 호환 실행
+
+저장소 루트에서 다음 기존 명령을 그대로 사용한다.
+
+```bash
+python3 -m hand.camera_tilt
+python3 -m hand.imx500_angle_integrated_320
+python3 -m hand.imx500_tape_integrated_320
+```
+
+보정 JSON 기본값은 `hand/config/angle_zones_calibrated.json`이다. `camera_tilt`는 기존처럼 `hand/camera_motion.json`을 원자적으로 저장하며, 각도 실행기·독립 미리보기·테이프 실행기가 모두 같은 파일을 읽는다. 기본 경로는 작업 디렉터리와 무관하게 소스 위치에서 계산한다. 각도 실행기와 미리보기의 `--calibration`, `--motion-file`로 별도 파일을 지정할 수 있다.
+
+실제 구현은 `hand/runtime/`, `hand/tools/`, `hand/legacy/`에서 import한다. 미리보기는 `python3 -m hand.tools.angle_zone_preview`를 권장하며 기존 `python3 -m hand.angle_zone_preview`도 유지한다. `common/mjpeg.py`와 `common/messages.py`는 저장소 루트의 공용 패키지로 유지한다.
 
 ## 모델 및 환경
 
@@ -56,7 +70,7 @@ JSON은 원본 640×480 픽셀 좌표의 pan `(5, 30, 65)` × tilt `(120, 135, 1
 
 물리 꼭짓점 번호와 공유 경계를 일관되게 유지해야 한다. 로딩 시 유한 좌표·꼭짓점 순서·볼록성·공유 경계·확인 메타데이터를 검사하고 보간·보정 후에도 도형을 검증한다. 원본 좌표는 보존하고 렌더링에서 화면 경계와 교차 클리핑한다. 공유 경계 픽셀은 inner에 우선 귀속한다.
 
-설치 보정은 `angle_zones.py`에 유지한다: `ZONE_Y_OFFSET=-35`, `INNER_BACK_EXTRA=100`, `INNER_LEFT_EXTRA=30`, `INNER_RIGHT_EXTRA=0`, `MIDDLE_FRONT_EXTRA=10`, `BOUNDARY_LEFT_OFFSET=-25`, `BOUNDARY_RIGHT_OFFSET=0`. 이번 정리에서 JSON 및 보정값을 변경하지 않았다.
+설치 보정은 `runtime/angle_zones.py`에 유지한다: `ZONE_Y_OFFSET=-35`, `INNER_BACK_EXTRA=100`, `INNER_LEFT_EXTRA=30`, `INNER_RIGHT_EXTRA=0`, `MIDDLE_FRONT_EXTRA=10`, `BOUNDARY_LEFT_OFFSET=-25`, `BOUNDARY_RIGHT_OFFSET=0`. 이번 정리에서 JSON 및 보정값을 변경하지 않았다.
 
 ## 위험 판정과 안전 제한
 
@@ -129,13 +143,13 @@ MQTT_HOST=192.168.10.10 python3 -m hand.camera_tilt
 
 ## 테스트와 성능 측정
 
-저장소 루트에서 이동된 테스트 99개와 루트 독립 테스트 17개를 함께 실행한다.
+저장소 루트에서 hand 테스트와 루트 독립 테스트를 실행한다.
 
 ```bash
 python3 -m unittest discover -s hand/tests -t . -v
 python3 -m unittest test_angle_zones -v
-# 전체 116개를 한 번에 실행
-python3 -m unittest hand.tests.test_angle_integrated hand.tests.test_angle_zone_preview hand.tests.test_angle_zones hand.tests.test_angle_decisions hand.tests.test_runtime hand.tests.test_retained_zones test_angle_zones hand.tests.test_angle_performance
+# 주요 회귀 테스트를 한 번에 실행
+python3 -m unittest hand.tests.test_angle_integrated hand.tests.test_angle_zone_preview hand.tests.test_angle_zones hand.tests.test_angle_decisions hand.tests.test_runtime hand.tests.test_retained_zones test_angle_zones hand.tests.test_angle_performance hand.tests.test_angle_operational
 python3 -m compileall -q hand
 python3 -m hand.tools.benchmark_angle_runtime --iterations 300 --opencv-threads 1
 ```
@@ -144,7 +158,7 @@ python3 -m hand.tools.benchmark_angle_runtime --iterations 300 --opencv-threads 
 
 Windows에서 UTF-8 로그와 기본 CP949 디코딩이 충돌하면 PowerShell에서 `$env:PYTHONUTF8='1'`을 지정한 뒤 테스트한다. 부모·자식 Python의 로그 인코딩을 함께 맞추는 설정이다.
 
-회귀 시험에는 325개 각도의 마스크·합성 영상 픽셀 동등성, 손 마스크·전체 관제 영상, 캐시 수명, JPEG 공유·재시도, 무시청 렌더링 생략, 안전 차단, MQTT 계약이 포함된다. 0.5도 간격 7,381개 각도의 기하 시험도 유지한다. `20261207_095929/`는 현재 미추적 자료이므로 다른 PC에 제출할 때 함께 포함해야 한다.
+회귀 시험에는 325개 각도의 마스크·합성 영상 픽셀 동등성, 손 마스크·전체 관제 영상, 캐시 수명, JPEG 공유·재시도, 무시청 렌더링 생략, 안전 차단, MQTT 계약이 포함된다. 0.5도 간격 7,381개 각도의 기하 시험도 유지한다. 원본 사진 회귀 시험에는 `hand/20261207_095929/`의 JPEG 9장이 필요하다. 현재 작업 공간에는 이 자료가 없어 해당 시험 1개(사진별 9개 하위 검사)가 실패한다. 기존 촬영 자료를 확보한 환경에서 다시 실행해야 한다.
 
 성능 로그는 `[CAMERA]`, `[STAGE]`, `[MOTION]`, `[HANDS]`, `[CACHE]`, `[PREVIEW]`, `[JPEG:RAW/VIEW]`, `[WORKERS]`에서 평균·P95·실제 생성/압축 FPS·캐시 적중률을 확인한다. 무시청/8000만/8001만/동시 접속과 고정·이동·정지를 비교한다. 설정 30 FPS와 실제 처리율은 다르며 PC 벤치마크로 Pi FPS를 보장하지 않는다.
 
@@ -201,4 +215,4 @@ python3 -m hand.imx500_tape_integrated_320
 
 기존에 `--retain-locked-zones`를 사용했다면 기록한 인자를 그대로 복원한다. 이 옵션은 정지 후 테이프 재확정을 생략하는 기존 실험 모드이며 각도 시험 설정에 추가하지 않는다. 기본 동작은 해당 인자 없이 새 프로세스로 복구한다.
 
-systemd 전환 및 복구 검증 이후 `imx500_tape_integrated_320.py`, `tape_zones.py`, archive 내 테이프 실험을 재검토한다. `camera_tilt.py`, `hand_mqtt_runtime.py`, `common/mjpeg.py`, `common/messages.py`는 각도 시스템의 공통 의존성이므로 일괄 정리하지 않는다. 테이프 관련 테스트는 복구 검증 자료로 보존한다.
+systemd 전환 및 복구 검증 이후 `legacy/imx500_tape_integrated_320.py`, `legacy/tape_zones.py`, archive 내 테이프 실험을 재검토한다. `camera_tilt.py`, `runtime/hand_mqtt_runtime.py`, 저장소 루트의 `common/mjpeg.py`, `common/messages.py`는 각도 시스템의 공통 의존성이므로 일괄 정리하지 않는다. 테이프 관련 테스트는 복구 검증 자료로 보존한다.

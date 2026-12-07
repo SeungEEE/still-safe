@@ -7,12 +7,12 @@
 | 파일 | 변경 이유 |
 | --- | --- |
 | `imx500_angle_integrated_320.py` | 기본 시험 모드, 명시적 운영 선택, 물리 검증기 CLI 연결, 실제 HandMQTT 선택, 후처리 후 추론 유효기간 확인 |
-| `angle_zone_runtime.py` | 운영 화면과 시험 화면 문구 구분; 보간·마스크·위험 확정 알고리즘 유지 |
+| `runtime/angle_zone_runtime.py` | 운영 화면과 시험 화면 문구 구분; 보간·마스크·위험 확정 알고리즘 유지 |
 | `tests/test_angle_integrated.py` | 강제 시험 모드 검사를 기본 시험/명시적 운영/동시 선택 거부 검사로 대체 |
 | `tests/test_angle_operational.py` | 운영 정상·이상 및 실제 Pi C 코드와 메시지 호환 시험 |
-| `README.md`, 이 문서 | 실행, 물리 검증 및 systemd 전환·복구 안내 |
+| [README.md](../README.md), 이 문서 | 실행, 물리 검증 및 systemd 전환·복구 안내 |
 
-각도 JSON, `angle_zones.py`의 보간·보정값, 손 마스크 판정, 모델, 카메라 ROI, 8000/8001, HandMQTT 및 Pi C 구현은 유지한다. 테이프 실행기와 보조 모듈도 보존한다. Confidence 기본값 0.7은 유지하고, 실기 확인값 0.75는 명령에서 지정한다.
+각도 JSON, `runtime/angle_zones.py`의 보간·보정값, 손 마스크 판정, 모델, 카메라 ROI, 8000/8001, HandMQTT 및 Pi C 구현은 유지한다. 테이프 실행기와 보조 모듈도 보존한다. Confidence 기본값 0.7은 유지하고, 실기 확인값 0.75는 명령에서 지정한다.
 
 ## Raspberry Pi 실행
 

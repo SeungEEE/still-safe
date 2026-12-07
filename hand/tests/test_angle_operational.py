@@ -8,8 +8,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from hand import imx500_angle_integrated_320 as pipeline
-from hand.angle_zone_preview import Motion
-from hand.angle_zones import CalibrationError
+from hand.tools.angle_zone_preview import Motion
+from hand.runtime.angle_zones import CalibrationError
 from hand.tests.test_angle_integrated import outputs
 from hand.tests import test_runtime as harness
 from central.test_core import Sim, HAND
@@ -56,11 +56,11 @@ class OperationalRunnerTests(unittest.TestCase):
         fake_camera.Picamera2 = Mock(return_value=camera)
         fake_device = types.ModuleType('picamera2.devices')
         fake_device.IMX500 = Mock(return_value=device)
-        fake_mqtt = types.ModuleType('hand.hand_mqtt_runtime')
+        fake_mqtt = types.ModuleType('hand.runtime.hand_mqtt_runtime')
         fake_mqtt.HandMQTT = Mock(return_value=sender)
         with patch.dict(sys.modules, {'picamera2': fake_camera,
                                      'picamera2.devices': fake_device,
-                                     'hand.hand_mqtt_runtime': fake_mqtt}), \
+                                     'hand.runtime.hand_mqtt_runtime': fake_mqtt}), \
                 patch.object(pipeline, 'CameraWorker', return_value=worker), \
                 patch.object(pipeline, 'PreviewWorker', return_value=preview), \
                 patch.object(pipeline, 'start_mjpeg_server', return_value=Mock()) as start, \

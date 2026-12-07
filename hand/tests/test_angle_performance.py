@@ -10,8 +10,8 @@ import numpy as np
 
 from common import mjpeg
 from hand import imx500_angle_integrated_320 as pipeline
-from hand.angle_zone_preview import Motion
-from hand.angle_zone_runtime import AngleZoneTracker, draw_zones
+from hand.tools.angle_zone_preview import Motion
+from hand.runtime.angle_zone_runtime import AngleZoneTracker, draw_zones
 from hand.tools.benchmark_angle_runtime import legacy_draw, legacy_masks, synthetic_outputs
 
 

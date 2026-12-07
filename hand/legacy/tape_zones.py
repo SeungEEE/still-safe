@@ -7,7 +7,7 @@ import time
 import cv2
 import numpy as np
 
-MOTION_FILE = Path(__file__).resolve().parent / "camera_motion.json"
+MOTION_FILE = Path(__file__).resolve().parents[1] / "camera_motion.json"
 DETECT_FPS = 5
 CONFIRM_COUNT = 5
 

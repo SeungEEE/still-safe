@@ -22,7 +22,7 @@ import math
 from pathlib import Path
 
 
-DEFAULT_PATH = Path(__file__).resolve().with_name("angle_zones_calibrated.json")
+DEFAULT_PATH = Path(__file__).resolve().parents[1] / "config" / "angle_zones_calibrated.json"
 PANS = (5, 30, 65)
 TILTS = (120, 135, 150)
 REFERENCE_ANGLES = (30, 135)

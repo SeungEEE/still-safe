@@ -264,8 +264,8 @@ export const HARDWARE_NODES = {
     color: '#3182f6',
     files: [
       'hand/imx500_tape_integrated_320.py',
-      'hand/hand_mqtt_runtime.py',
-      'hand/tape_zones.py',
+      'hand/runtime/hand_mqtt_runtime.py',
+      'hand/legacy/tape_zones.py',
       'hand/camera_tilt.py',
       'common/messages.py',
       'common/mjpeg.py',

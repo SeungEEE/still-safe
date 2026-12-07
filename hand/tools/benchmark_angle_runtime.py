@@ -10,9 +10,9 @@ import time
 import cv2
 import numpy as np
 
-from hand.angle_zone_preview import Motion, clip_polygon
-from hand.angle_zone_runtime import AngleZoneTracker, draw_zones
-from hand.angle_zones import AngleZones, corrected_zones, correction_settings
+from hand.tools.angle_zone_preview import Motion, clip_polygon
+from hand.runtime.angle_zone_runtime import AngleZoneTracker, draw_zones
+from hand.runtime.angle_zones import AngleZones, corrected_zones, correction_settings
 from hand.imx500_angle_integrated_320 import (
     draw_preview, make_jpeg_source, report_threads, restore_hand_mask,
 )

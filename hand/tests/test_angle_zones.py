@@ -20,7 +20,7 @@ if not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from hand.angle_zones import (AngleZones, CalibrationError, DEFAULT_PATH, PANS,
+from hand.runtime.angle_zones import (AngleZones, CalibrationError, DEFAULT_PATH, PANS,
                               TILTS, _default_interpolator, get_zones, polygon_error,
                               zones_error)
 

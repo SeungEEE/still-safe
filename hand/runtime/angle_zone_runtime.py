@@ -7,9 +7,9 @@ import cv2
 import numpy as np
 
 import time
-from hand.angle_zones import (AngleZones, ZoneResult, corrected_zones,
+from hand.runtime.angle_zones import (AngleZones, ZoneResult, corrected_zones,
                               correction_settings)
-from hand.angle_zone_preview import FRAME_SIZE, clip_polygon, read_motion
+from hand.tools.angle_zone_preview import FRAME_SIZE, clip_polygon, read_motion
 
 
 class AngleZoneTracker:

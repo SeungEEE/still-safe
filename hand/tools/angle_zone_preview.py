@@ -19,14 +19,13 @@ import cv2
 import numpy as np
 
 # 두 구역 전체의 렌더링 Y축 이동량(px): 음수는 위쪽, 양수는 아래쪽.
-if __package__:
-    from .angle_zones import (AngleZones, DEFAULT_PATH, PANS, TILTS, ZoneResult,
-                              corrected_zones, correction_settings)
-else:
-    from angle_zones import (AngleZones, DEFAULT_PATH, PANS, TILTS, ZoneResult,
-                            corrected_zones, correction_settings)
+if not __package__:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from hand.runtime.angle_zones import (AngleZones, DEFAULT_PATH, PANS, TILTS, ZoneResult,
+                                     corrected_zones, correction_settings)
 
-MOTION_FILE = Path(__file__).with_name("camera_motion.json")
+MOTION_FILE = Path(__file__).resolve().parents[1] / "camera_motion.json"
 FRAME_SIZE = (640, 480)
 FULL_SENSOR = (0, 0, 4056, 3040)
 

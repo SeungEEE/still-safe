@@ -10,9 +10,9 @@ import cv2
 import numpy as np
 
 from hand import imx500_angle_integrated_320 as pipeline
-from hand.angle_zone_runtime import AngleZoneTracker, draw_zones, read_motion
-from hand.angle_zone_preview import Motion
-from hand.angle_zones import (AngleZones, DEFAULT_PATH, ZoneResult,
+from hand.runtime.angle_zone_runtime import AngleZoneTracker, draw_zones, read_motion
+from hand.tools.angle_zone_preview import Motion
+from hand.runtime.angle_zones import (AngleZones, DEFAULT_PATH, ZoneResult,
                              adjust_zone_polygons, correction_settings, zones_error)
 
 
@@ -60,7 +60,7 @@ class AngleIntegrationTests(unittest.TestCase):
         inner = ((10, 100), (30, 100), (30, 120), (10, 120))
         middle = ((30, 100), (40, 100), (40, 120), (30, 120))
         tracker = AngleZoneTracker(Mock(interpolate=Mock(return_value=ZoneResult(True, inner, middle))))
-        with patch('hand.angle_zone_runtime.correction_settings', return_value=(0,)*7):
+        with patch('hand.runtime.angle_zone_runtime.correction_settings', return_value=(0,)*7):
             tracker.update(self.frame, self.motion)
         mask = np.zeros((480, 640), bool)
         mask[110, 30] = True  # shared edge, tuning disabled
@@ -118,7 +118,7 @@ class AngleIntegrationTests(unittest.TestCase):
             self.assertEqual(read_motion(path, now=100), self.motion)
 
     def test_v5_mask_restoration_matches_tape_pipeline(self):
-        from hand.imx500_tape_integrated_320 import restore_hand_mask
+        from hand.legacy.imx500_tape_integrated_320 import restore_hand_mask
         for scores in [.9, .1]:
             data = outputs()
             data[1][0] = scores
@@ -187,12 +187,12 @@ class AngleIntegrationTests(unittest.TestCase):
         fake_picamera.Picamera2 = Mock(return_value=camera)
         fake_device = types.ModuleType('picamera2.devices')
         fake_device.IMX500 = Mock(return_value=device)
-        fake_mqtt = types.ModuleType('hand.hand_mqtt_runtime')
+        fake_mqtt = types.ModuleType('hand.runtime.hand_mqtt_runtime')
         fake_mqtt.HandMQTT = Mock(return_value=sender)
         server = Mock()
         with patch.dict('sys.modules', {'picamera2': fake_picamera,
                                        'picamera2.devices': fake_device,
-                                       'hand.hand_mqtt_runtime': fake_mqtt}), \
+                                       'hand.runtime.hand_mqtt_runtime': fake_mqtt}), \
              patch.object(pipeline, 'CameraWorker', return_value=worker), \
              patch.object(pipeline, 'PreviewWorker', return_value=preview), \
              patch.object(pipeline, 'make_jpeg_source', return_value=Mock()), \
@@ -251,7 +251,7 @@ class AngleIntegrationTests(unittest.TestCase):
         tracker.update(self.frame, Motion('stationary', (31, 135)))
         self.assertIsNot(tracker.danger, before[1])
         mask = tracker.danger
-        with patch('hand.angle_zones.BOUNDARY_LEFT_OFFSET', -24):
+        with patch('hand.runtime.angle_zones.BOUNDARY_LEFT_OFFSET', -24):
             tracker.update(self.frame, Motion('stationary', (31, 135)))
         self.assertIsNot(mask, tracker.danger)
 
@@ -296,7 +296,7 @@ class AngleIntegrationTests(unittest.TestCase):
         self.assertFalse(zones_error(inner, middle))
 
     def test_preview_and_runtime_use_identical_corrected_polygons_and_raster(self):
-        from hand.angle_zone_preview import PreviewModel, clip_polygon
+        from hand.tools.angle_zone_preview import PreviewModel, clip_polygon
         model = PreviewModel(AngleZones())
         for angles in ((5, 120), (30, 135), (65, 150), (17.5, 142.5)):
             motion = Motion('moving', angles)
@@ -313,14 +313,14 @@ class AngleIntegrationTests(unittest.TestCase):
 
     def test_corrected_half_degree_sweep_and_invalid_corrected_geometry(self):
         model = AngleZones()
-        from hand.angle_zones import corrected_zones
+        from hand.runtime.angle_zones import corrected_zones
         for p in range(10, 131):
             for t in range(240, 301):
                 raw = model.interpolate(p / 2, t / 2)
                 self.assertTrue(raw.valid)
                 self.assertTrue(corrected_zones(raw, correction_settings()).valid,
                                 (p / 2, t / 2))
-        with patch('hand.angle_zones.BOUNDARY_LEFT_OFFSET', -10000):
+        with patch('hand.runtime.angle_zones.BOUNDARY_LEFT_OFFSET', -10000):
             self.tracker.update(self.frame, self.motion)
         self.assertFalse(self.tracker.zones.valid)
         self.assertIsNone(self.tracker.danger)
@@ -338,7 +338,7 @@ class AngleIntegrationTests(unittest.TestCase):
 
     def test_cached_motion_still_checks_freshness_and_atomic_replacement(self):
         import os
-        from hand.angle_zone_preview import _motion_cache
+        from hand.tools.angle_zone_preview import _motion_cache
         _motion_cache.clear()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'motion.json'

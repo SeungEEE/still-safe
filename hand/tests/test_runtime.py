@@ -19,8 +19,8 @@ import cv2
 import numpy as np
 
 from common import messages, mjpeg
-from hand import imx500_tape_integrated_320 as pipeline
-from hand import tape_zones as zones
+from hand.legacy import imx500_tape_integrated_320 as pipeline
+from hand.legacy import tape_zones as zones
 
 
 def load_isolated(name, path, replacements):
@@ -48,7 +48,7 @@ mqtt_package.__path__ = []
 mqtt_package.client = mqtt_stub
 paho_stub.mqtt = mqtt_package
 mqtt_runtime = load_isolated(
-    "test_mqtt_runtime", ROOT / "hand/hand_mqtt_runtime.py",
+    "test_mqtt_runtime", ROOT / "hand/runtime/hand_mqtt_runtime.py",
     {"paho": paho_stub, "paho.mqtt": mqtt_package, "paho.mqtt.client": mqtt_stub},
 )
 
@@ -191,7 +191,7 @@ class PipelineTests(unittest.TestCase):
         camera_module.Picamera2 = Mock()
         device_module = types.ModuleType("picamera2.devices")
         device_module.IMX500 = Mock()
-        sender_module = types.ModuleType("hand.hand_mqtt_runtime")
+        sender_module = types.ModuleType("hand.runtime.hand_mqtt_runtime")
         sender_module.HandMQTT = Mock()
         servers = [Mock(), Mock()]
         sources = []
@@ -204,7 +204,7 @@ class PipelineTests(unittest.TestCase):
 
         with patch.dict(sys.modules, {"picamera2": camera_module,
                                      "picamera2.devices": device_module,
-                                     "hand.hand_mqtt_runtime": sender_module}), \
+                                     "hand.runtime.hand_mqtt_runtime": sender_module}), \
                 patch.object(pipeline.threading, "Thread") as thread, \
                 patch.object(pipeline, "PreviewWorker", wraps=pipeline.PreviewWorker) as preview_factory, \
                 patch.object(pipeline.CameraWorker, "next_result", side_effect=KeyboardInterrupt) as next_result, \
@@ -484,8 +484,8 @@ class CommunicationTests(unittest.TestCase):
         self.assertEqual(sleep.call_args_list, [call(1 / 30)] * 4)
 
     def test_target_sources_compile(self):
-        paths = ["hand/imx500_tape_integrated_320.py", "hand/camera_tilt.py",
-                 "hand/tape_zones.py", "hand/hand_mqtt_runtime.py",
+        paths = ["hand/imx500_tape_integrated_320.py", "hand/legacy/imx500_tape_integrated_320.py", "hand/camera_tilt.py",
+                 "hand/legacy/tape_zones.py", "hand/runtime/hand_mqtt_runtime.py",
                  "common/messages.py", "common/mjpeg.py"]
         for relative_path in paths:
             with self.subTest(path=relative_path):
