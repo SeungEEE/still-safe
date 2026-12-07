@@ -2,7 +2,7 @@
 
 Pi A는 IMX500 AI 카메라의 손 세그멘테이션 결과와 카메라 지령각에 대응하는 위험구역을 비교하고 원본·관제 영상을 제공한다. 기존 운영 경로에서는 Pi C에 MQTT로 상태를 전달하며 롤러 제어와 최종 대응은 중앙 장치 담당이다.
 
-제출 대상은 `imx500_angle_integrated_320.py`다. **현재는 롤러 비가동 시험 전용이며 실제 MQTT에 연결하지 않는다.** 물리 정합 검증기가 기본 제공되지 않으므로 유효한 후보가 보여도 운영 판정은 차단된다. systemd는 기존 테이프 실행 경로를 유지한다. 이번 정리는 서비스·기본 설정·모델·좌표·통신 계약을 변경하지 않는다.
+제출 대상은 `imx500_angle_integrated_320.py`다. **기본은 실제 MQTT에 연결하지 않는 시험 모드다.** `--operational`로 기존 HandMQTT의 Pi C 연결을 선택할 수 있다. 물리 정합 검증기가 기본 제공되지 않으므로 유효한 후보가 보여도 검증기 없이는 운영 판정이 차단된다. systemd는 기존 테이프 실행 경로를 유지한다. 실행·물리 검증·전환 및 복구 절차는 [ANGLE_OPERATION.md](ANGLE_OPERATION.md)를 따른다.
 
 ## 시스템 구조
 
@@ -12,8 +12,8 @@ camera_tilt.py → camera_motion.json ──────────────
 IMX500 → CameraWorker → 손 마스크 → AngleZoneTracker → AngleDecisionRuntime
              │                         ↑                     │
              │       보정 JSON + angle_zones.py               v
-             ├─ RAW JPEG → :8000                   HandMQTT(test_mode=True)
-             └─ PreviewWorker → VIEW JPEG → :8001     로컬 기록 / MQTT offline
+             ├─ RAW JPEG → :8000                   HandMQTT(test_mode=선택)
+             └─ PreviewWorker → VIEW JPEG → :8001     시험: 로컬 / 운영: Pi C
 ```
 
 촬영·추론 수신, 후처리·판정, 관제 생성, 포트별 JPEG pump를 분리하고 최신 결과만 사용한다. 동일 각도·영상 크기·보정 설정의 위험구역 마스크를 캐싱한다. 손별 작은 마스크를 합친 후 원본 크기로 한 번만 확대한다. 관제 색상 마스크는 필요한 시점에 생성한다. 8001 시청자가 없으면 관제 제출·렌더링을 생략하며 같은 프레임의 JPEG bytes는 재사용하고 시청자끼리 공유한다.
@@ -71,7 +71,7 @@ JSON은 원본 640×480 픽셀 좌표의 pan `(5, 30, 65)` × tilt `(120, 135, 1
 
 이동·상태 오류·시간 만료·각도 변경·추론 중단·후처리 중 이동 변경에는 판정을 차단하거나 재안정화를 요구한다. 발행 직전에도 상태 유효성을 확인하며 미확정을 SAFE로 처리하지 않는다.
 
-실행기는 `--test-mode`가 항상 적용되고 `test_mode=False`도 거부한다. MQTT 발행은 최근 100건 한도의 로컬 메모리에만 기록된다. Pi C가 이 시험을 online으로 보지 않는 것이 정상이다. 지령각은 실제 위치 피드백이 아니다. 운영 전환에는 별도 물리 정합 검증·실기 안전 시험·systemd 전환 및 복구 검증이 필요하다.
+기본 또는 `--test-mode` 실행은 최근 100건 한도의 로컬 MQTT 기록만 사용하며, 검증기를 주입해도 판정을 활성화하지 않는다. `--operational`은 실제 브로커를 사용하지만 `--alignment-check MODULE:FUNCTION`의 현재 영상 검증이 통과해야 판정한다. 검증기 누락 시 연결 상태는 offline을 유지한다. 지령각은 실제 위치 피드백이 아니다. 운영 전환에는 별도 물리 정합 검증기 구현·실기 안전 시험·systemd 전환 및 복구 검증이 필요하다.
 
 ## MQTT 통신 계약
 

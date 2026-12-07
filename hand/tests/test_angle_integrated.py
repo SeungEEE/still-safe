@@ -359,10 +359,12 @@ class AngleIntegrationTests(unittest.TestCase):
                 path.unlink()
                 self.assertIsNone(read_motion(path, now=100.5).angles)
 
-    def test_test_mode_cannot_be_disabled(self):
+    def test_mode_is_explicit_and_defaults_to_trial(self):
         self.assertTrue(pipeline.parse_args([]).test_mode)
-        with self.assertRaises(ValueError):
-            pipeline.main(test_mode=False)
+        self.assertTrue(pipeline.parse_args(['--test-mode']).test_mode)
+        self.assertFalse(pipeline.parse_args(['--operational']).test_mode)
+        with self.assertRaises(SystemExit), patch('sys.stderr'):
+            pipeline.parse_args(['--test-mode', '--operational'])
         with self.assertRaises(SystemExit), patch('sys.stderr'):
             pipeline.parse_args(['--enable-decisions'])
 

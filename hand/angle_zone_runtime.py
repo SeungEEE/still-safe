@@ -44,6 +44,7 @@ class AngleZoneTracker:
             return self
         key = (motion.angles, frame.shape, correction_settings())
         mode = ("MOVING / EXPECTED ONLY - COMMAND ANGLES" if motion.state == "moving"
+                else "STATIONARY / COMMAND ANGLES" if getattr(self, "operational", False)
                 else "TEST ONLY - PHYSICAL ALIGNMENT UNVERIFIED")
         if self._cache_key == key:
             self.cache_hits += 1
@@ -122,7 +123,8 @@ def draw_zones(frame, tracker):
     if tracker.danger is not None:
         blended = cv2.addWeighted(frame, .8, tracker.overlay, .2, 0)
         cv2.copyTo(blended, tracker.overlay_mask, vis)
-    text = f"TEST / MQTT OFFLINE | command={tracker.angles} | Y={correction_settings()[0]}"
+    transport = "OPERATIONAL / GATED" if getattr(tracker, "operational", False) else "TEST / MQTT OFFLINE"
+    text = f"{transport} | command={tracker.angles} | Y={correction_settings()[0]}"
     cv2.putText(vis, text, (8, 438), cv2.FONT_HERSHEY_SIMPLEX,
                 .43, (255, 255, 255), 1, cv2.LINE_AA)
     candidate = tracker.candidate

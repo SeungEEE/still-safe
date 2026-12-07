@@ -1,6 +1,7 @@
-"""IMX500 V5 각도 판정 시험 + 네트워크 없는 MQTT 시험 + 원본/관제 스트림."""
+"""IMX500 V5 angle decisions: offline trial by default, explicit operation."""
 import argparse
 import copy
+import importlib
 import os
 import threading
 import time
@@ -191,10 +192,11 @@ def draw_preview(frame, mask, boxes, keep, tracker, result):
         p2 = (int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
               int(np.clip(round(y2 * height / SIZE), 0, height - 1)))
         cv2.rectangle(vis, p1, p2, color, 1)
-    return _draw_status_banner(vis, zone, len(keep))
+    return _draw_status_banner(vis, zone, len(keep),
+                               getattr(tracker, "operational", False))
 
 
-def _draw_status_banner(vis, zone, hand_count):
+def _draw_status_banner(vis, zone, hand_count, operational=False):
     """경계 미확정과 SAFE를 구분하고, 긴 문구도 영상 너비 안에 맞춘다."""
     width = vis.shape[1]
     banner_color = (
@@ -204,7 +206,7 @@ def _draw_status_banner(vis, zone, hand_count):
         (100, 100, 100)
     )
     status = (
-        "TEST ONLY / MQTT OFFLINE" if zone is None else
+        ("UNAVAILABLE / OFFLINE" if operational else "TEST ONLY / MQTT OFFLINE") if zone is None else
         "DANGER" if zone == "inner" else
         "WARNING" if zone == "middle" else
         "SAFE"
@@ -405,8 +407,14 @@ def parse_args(argv=None):
     parser.add_argument("--motion-file", type=Path, default=MOTION_FILE)
     parser.add_argument("--conf", type=confidence, default=CONF,
                         help="손 탐지 신뢰도 (0~1, 기본값: %(default)s; 실기 검증 후보값)")
-    parser.add_argument("--test-mode", action="store_true", default=True,
-                        help="롤러 비가동 시험 전용 (항상 적용); 실제 MQTT 연결 없음")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--test-mode", dest="test_mode", action="store_true",
+                      help="offline trial (default); no real MQTT connection")
+    mode.add_argument("--operational", dest="test_mode", action="store_false",
+                      help="connect to Pi C; physical alignment still required")
+    parser.set_defaults(test_mode=True)
+    parser.add_argument("--alignment-check", metavar="MODULE:FUNCTION",
+                        help="trusted installed physical verifier; absent = offline")
     parser.add_argument("--opencv-threads", type=int, default=None,
                         help="explicit comparison only; default keeps OpenCV settings")
     parser.add_argument("--thread-info", action="store_true",
@@ -414,14 +422,34 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def load_alignment_check(spec):
+    """Load trusted installation code, never a command-angle approval switch.
+
+    The callable receives the current original frame, motion and corrected zones.
+    Its physical evidence and thresholds must be validated on the installed rig.
+    Missing evidence has no permissive fallback.
+    """
+    if spec is None or callable(spec):
+        return spec
+    module, separator, name = spec.partition(":")
+    if not separator or not module or not name or ":" in name:
+        raise ValueError("alignment-check must be MODULE:FUNCTION")
+    verifier = getattr(importlib.import_module(module), name)
+    if not callable(verifier):
+        raise ValueError("alignment-check must resolve to a callable")
+    return verifier
+
+
 def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
          conf=CONF, alignment_check=None, opencv_threads=None, thread_info=False):
-    if test_mode is not True:
-        raise ValueError("Only roller-stopped test mode is supported")
+    if type(test_mode) is not bool:
+        raise ValueError("test_mode must be a bool")
     conf = confidence(conf)
     report_threads(opencv_threads)
     if thread_info:
         return
+    # Trial cannot authorize decisions, even if a verifier was passed in Python.
+    verifier = None if test_mode else load_alignment_check(alignment_check)
     # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
     from picamera2 import Picamera2
     from picamera2.devices import IMX500
@@ -430,8 +458,12 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
     sender = worker = preview = picam2 = None
     servers = []
     tracker = AngleZoneTracker(AngleZones(calibration))
-    decisions = AngleDecisionRuntime(alignment_check)
-    print("[TEST] 롤러 비가동 시험 전용 | 지령각 사용, 실기 정합성 미검증 | MQTT offline 유지", flush=True)
+    decisions = AngleDecisionRuntime(verifier)
+    tracker.operational = not test_mode
+    print("[TEST] MQTT local only; decisions disabled" if test_mode else
+          "[OPERATIONAL] Pi C MQTT enabled; physical alignment required", flush=True)
+    if not test_mode and verifier is None:
+        print("[BLOCKED] No physical alignment verifier; status stays offline", flush=True)
     try:
         imx500 = IMX500(MODEL)
         picam2 = Picamera2(imx500.camera_num)
@@ -448,7 +480,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
         print("준비 중 — 3초 후 시작합니다.", flush=True)
         time.sleep(3)
         # Test mode never connects to the operational broker, including status.
-        sender = HandMQTT(test_mode=True)
+        sender = HandMQTT(test_mode=test_mode)
         worker = CameraWorker(picam2, imx500)
         worker.start()
         preview = PreviewWorker(worker, fps=30)
@@ -531,7 +563,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 tracker.mode += " / MOTION CHANGED DURING POSTPROCESS"
             motion_changed = current_motion != motion
             recheck_zone_end = time.perf_counter()
-            if time.monotonic() - received_at > 2.0:
+            now = time.monotonic()
+            if now - received_at >= decisions.SOURCE_TIMEOUT:
                 tracker.invalidate("INFERENCE OUTPUT STALE")
             classify_started = time.perf_counter()
             tracker.classify(mask)
