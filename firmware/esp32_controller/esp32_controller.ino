@@ -28,6 +28,7 @@ const unsigned long REPORT_MS   = 500;    // motor,latch 0.5 s 상태보고
 const unsigned long BRAKE_MS    = 300;    // 브레이크 0.3s
 const unsigned int  MAX_LINE    = 32;     // 한 줄 최대 32자
 const bool COMMON_ANODE = false;          // 긴 다리를 3.3V에 꽂았는가? (RGB LED 공통극)
+const int YELLOW_G = 30;
 
 // ---- 상태 ----
 int level = 0;                    // Pi C 가 보낸 단계
@@ -198,6 +199,10 @@ void writeColor(int rv, int gv, int bv) {
   digitalWrite(LED_B, bv);
 }
 
+bool softPwm(int percent){
+  return (micros() % 1000) <(unsigned long)(percent*10);
+}
+
 void updateOutputs() {
   unsigned long now = millis();
   bool g = false, y = false, r = false, b = false, bz = false;
@@ -231,7 +236,7 @@ void updateOutputs() {
   if (!latched && !motorOn) bz = false;  // 모터가 서 있으면 단계 1·2 경보음 없음
 
   if (r)      writeColor(true,  false, false);   // 빨강
-  else if (y) writeColor(true,  true,  false);   // 노랑 = 빨강 + 초록
+  else if (y) writeColor(true,  softPwm(YELLOW_G),  false);   // 노랑 = 빨강 + 초록
   else if (g) writeColor(false, true,  false);   // 초록
   else if (b) writeColor(false, false, true);    // 파랑
   else        writeColor(false, false, false);   // 꺼짐
