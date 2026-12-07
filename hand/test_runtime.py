@@ -220,7 +220,7 @@ class PipelineTests(unittest.TestCase):
         camera = camera_module.Picamera2.return_value
         camera.create_preview_configuration.assert_called_once_with(
             main={"size": (640, 480), "format": "RGB888"},
-            controls={"FrameRate": 30}, buffer_count=2,
+            controls={"FrameRate": 30}, buffer_count=4,
         )
         self.assertEqual(thread.call_count, 2)  # 촬영·관제: 실제 스레드는 시작하지 않는다.
         self.assertTrue(all(item.kwargs["daemon"] for item in thread.call_args_list))
@@ -288,7 +288,7 @@ class PipelineTests(unittest.TestCase):
     def test_mask_filter_threshold_and_coordinates(self):
         boxes = np.array([[0., 0., 160., 160.]] * 4)
         boxes[3, 0] = np.nan
-        outputs = (boxes, np.array([.5, .49, .9, .9]), np.array([0, 0, 1, 0]),
+        outputs = (boxes, np.array([.7, .69, .9, .9]), np.array([0, 0, 1, 0]),
                    np.ones((4, 1)), np.ones((1, 8, 8)))
         mask, _, keep = pipeline.restore_hand_mask(outputs, (480, 640))
         np.testing.assert_array_equal(keep, [0])

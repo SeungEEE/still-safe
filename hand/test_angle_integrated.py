@@ -12,7 +12,8 @@ import numpy as np
 from hand import imx500_angle_integrated_320 as pipeline
 from hand.angle_zone_runtime import AngleZoneTracker, draw_zones, read_motion
 from hand.angle_zone_preview import Motion
-from hand.angle_zones import AngleZones, DEFAULT_PATH, ZoneResult
+from hand.angle_zones import (AngleZones, DEFAULT_PATH, ZoneResult,
+                             adjust_zone_polygons, correction_settings, zones_error)
 
 
 def outputs():
@@ -35,7 +36,8 @@ class AngleIntegrationTests(unittest.TestCase):
             with self.subTest(angles=pair):
                 self.tracker.update(self.frame, Motion('stationary', pair))
                 self.assertTrue(self.tracker.zones.valid)
-                expected = tuple((x, y-80) for x, y in model.interpolate(*pair).inner)
+                raw = model.interpolate(*pair)
+                expected = adjust_zone_polygons(raw.inner, raw.middle)[0]
                 self.assertEqual(self.tracker.zones.inner, expected)
                 self.assertFalse((self.tracker.danger & self.tracker.warning).any())
 
@@ -58,9 +60,10 @@ class AngleIntegrationTests(unittest.TestCase):
         inner = ((10, 100), (30, 100), (30, 120), (10, 120))
         middle = ((30, 100), (40, 100), (40, 120), (30, 120))
         tracker = AngleZoneTracker(Mock(interpolate=Mock(return_value=ZoneResult(True, inner, middle))))
-        tracker.update(self.frame, self.motion)
+        with patch('hand.angle_zone_runtime.correction_settings', return_value=(0,)*7):
+            tracker.update(self.frame, self.motion)
         mask = np.zeros((480, 640), bool)
-        mask[30, 30] = True  # y=110-80, shared edge
+        mask[110, 30] = True  # shared edge, tuning disabled
         tracker.classify(mask)
         self.assertEqual(tracker.candidate, ('inner', 1, 0))
 
@@ -74,7 +77,7 @@ class AngleIntegrationTests(unittest.TestCase):
         self.assertFalse(self.frame.any())
 
     def test_motion_and_range_failures_clear_previous_candidate(self):
-        cases = [Motion('moving', (30, 135)), Motion(),
+        cases = [Motion(),
                  Motion('stationary', (66, 135)), Motion('stationary', (30, 119)),
                  Motion('stationary', (float('nan'), 135)),
                  Motion('stationary', (30, 135), 'stale/future motion timestamp')]
@@ -170,7 +173,136 @@ class AngleIntegrationTests(unittest.TestCase):
 
     def test_main_rechecks_motion_after_mask_reconstruction(self):
         snapshots = self._exercise_main(post_motion=Motion('moving', (31, 135)))
-        self.assertEqual(snapshots[0], ('MOTION CHANGED DURING POSTPROCESS', None))
+        self.assertIn('MOTION CHANGED DURING POSTPROCESS', snapshots[0][0])
+        self.assertIsNone(snapshots[0][1])
+
+    def test_cache_reuses_geometry_masks_and_overlay_but_never_candidate(self):
+        model = Mock(wraps=AngleZones())
+        tracker = AngleZoneTracker(model)
+        tracker.update(self.frame, self.motion)
+        before = (tracker.zones, tracker.danger, tracker.warning, tracker.overlay)
+        tracker.classify(np.ones((480, 640), bool))
+        tracker.update(self.frame, Motion('moving', (30., 135.)))
+        for old, new in zip(before, (tracker.zones, tracker.danger, tracker.warning, tracker.overlay)):
+            self.assertIs(old, new)
+        self.assertIsNone(tracker.candidate)
+        self.assertIn('EXPECTED ONLY', tracker.mode)
+        tracker.classify(np.ones((480, 640), bool))
+        self.assertEqual(tracker.candidate[0], 'inner')
+        tracker.update(self.frame, self.motion)
+        self.assertIs(tracker.danger, before[1])
+        self.assertEqual(model.interpolate.call_count, 1)
+        self.assertEqual((tracker.cache_hits, tracker.cache_misses), (2, 1))
+        tracker.update(self.frame, Motion('stationary', (31, 135)))
+        self.assertIsNot(tracker.danger, before[1])
+        mask = tracker.danger
+        with patch('hand.angle_zones.BOUNDARY_LEFT_OFFSET', -24):
+            tracker.update(self.frame, Motion('stationary', (31, 135)))
+        self.assertIsNot(mask, tracker.danger)
+
+    def test_cache_invalidated_by_expiry_bad_input_size_and_bad_hand(self):
+        for action in (
+            lambda t: t.update(self.frame, Motion(reason='stale/future motion timestamp')),
+            lambda t: t.update(self.frame, Motion('stationary', (float('nan'), 135))),
+            lambda t: t.update(self.frame[:240], self.motion),
+            lambda t: t.classify(np.zeros((240, 320), bool)),
+        ):
+            self.tracker.update(self.frame, self.motion)
+            old = self.tracker.danger
+            self.tracker.classify(old)
+            action(self.tracker)
+            self.assertIsNone(self.tracker.danger)
+            self.assertIsNone(self.tracker.candidate)
+            self.tracker.update(self.frame, self.motion)
+            self.assertIsNot(old, self.tracker.danger)
+
+    def test_local_tuning_and_boundary_y_preserved_independently(self):
+        self.assertEqual(correction_settings(), (-30, 100, 30, 0, 50, -25, 0))
+        model = AngleZones()
+        for p in (5, 17.5, 30, 47.5, 65):
+            for t in (120, 127.5, 135, 142.5, 150):
+                raw = model.interpolate(p, t)
+                baseline = adjust_zone_polygons(raw.inner, raw.middle, (-30, 100, 30, 0, 50, 0, 0))
+                inner, middle = adjust_zone_polygons(raw.inner, raw.middle)
+                self.assertEqual(inner[2], (raw.inner[2][0]-30, raw.inner[2][1]-30-25))
+                self.assertEqual(inner[1], (raw.inner[1][0], raw.inner[1][1]-30))
+                self.assertEqual(inner[1], middle[0])
+                self.assertEqual(inner[2], middle[3])
+                self.assertEqual(inner[0], baseline[0][0])
+                self.assertEqual(inner[3], baseline[0][3])
+                self.assertEqual(middle[1:3], baseline[1][1:3])
+                self.assertFalse(zones_error(raw.inner, raw.middle))
+                self.assertFalse(zones_error(inner, middle))
+        # Nonzero right expansion remains available and keeps both endpoints shared.
+        raw = model.interpolate(30, 135)
+        inner, middle = adjust_zone_polygons(raw.inner, raw.middle, (-30, 100, 30, 20, 50, -25, 0))
+        self.assertEqual(inner[1][0], raw.inner[1][0]+20)
+        self.assertEqual(inner[1], middle[0])
+        self.assertFalse(zones_error(inner, middle))
+
+    def test_preview_and_runtime_use_identical_corrected_polygons_and_raster(self):
+        from hand.angle_zone_preview import PreviewModel, clip_polygon
+        model = PreviewModel(AngleZones())
+        for angles in ((5, 120), (30, 135), (65, 150), (17.5, 142.5)):
+            motion = Motion('moving', angles)
+            state = model.update(motion)
+            self.tracker.update(self.frame, motion)
+            self.assertEqual(state.adjusted, self.tracker.zones)
+            masks = []
+            for polygon in (state.adjusted.inner, state.adjusted.middle):
+                mask = np.zeros((480, 640), np.uint8)
+                cv2.fillPoly(mask, [np.rint(clip_polygon(polygon)).astype(np.int32)], 1)
+                masks.append(mask.astype(bool))
+            np.testing.assert_array_equal(masks[0], self.tracker.danger)
+            np.testing.assert_array_equal(masks[1] & ~masks[0], self.tracker.warning)
+
+    def test_corrected_half_degree_sweep_and_invalid_corrected_geometry(self):
+        model = AngleZones()
+        from hand.angle_zones import corrected_zones
+        for p in range(10, 131):
+            for t in range(240, 301):
+                raw = model.interpolate(p / 2, t / 2)
+                self.assertTrue(raw.valid)
+                self.assertTrue(corrected_zones(raw, correction_settings()).valid,
+                                (p / 2, t / 2))
+        with patch('hand.angle_zones.BOUNDARY_LEFT_OFFSET', -10000):
+            self.tracker.update(self.frame, self.motion)
+        self.assertFalse(self.tracker.zones.valid)
+        self.assertIsNone(self.tracker.danger)
+
+    def test_cached_overlay_matches_old_blending_pixel_for_pixel(self):
+        frame = np.random.default_rng(42).integers(0, 256, self.frame.shape, dtype=np.uint8)
+        self.tracker.update(frame, self.motion)
+        expected = frame.copy()
+        for mask, color in ((self.tracker.danger, (0, 0, 255)),
+                            (self.tracker.warning, (0, 255, 255))):
+            blended = cv2.addWeighted(expected, .8, np.full_like(frame, color), .2, 0)
+            expected[mask] = blended[mask]
+        actual = draw_zones(frame, self.tracker)
+        np.testing.assert_array_equal(actual[:420], expected[:420])
+
+    def test_cached_motion_still_checks_freshness_and_atomic_replacement(self):
+        import os
+        from hand.angle_zone_preview import _motion_cache
+        _motion_cache.clear()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'motion.json'
+            def write(target, pan=30):
+                target.write_text(json.dumps(dict(state='moving', timestamp=100,
+                                                 angles=dict(pan=pan, tilt=135))))
+            write(path)
+            with patch('json.load', wraps=json.load) as load:
+                self.assertEqual(read_motion(path, now=100).angles, (30, 135))
+                self.assertEqual(read_motion(path, now=100.5).angles, (30, 135))
+                self.assertIsNone(read_motion(path, now=101.1).angles)
+                self.assertEqual(load.call_count, 1)
+                replacement = path.with_suffix('.tmp')
+                write(replacement, 31)
+                os.replace(replacement, path)
+                self.assertEqual(read_motion(path, now=100.5).angles, (31, 135))
+                self.assertEqual(load.call_count, 2)
+                path.unlink()
+                self.assertIsNone(read_motion(path, now=100.5).angles)
 
     def test_test_mode_cannot_be_disabled(self):
         self.assertTrue(pipeline.parse_args([]).test_mode)

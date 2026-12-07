@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
+import os
 from pathlib import Path
 import signal
 import threading
@@ -52,13 +53,12 @@ def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
     try:
         path = Path(path)
         stat = path.stat()
-        key = (str(path.resolve()), stat.st_dev, stat.st_ino,
+        key = (str(path.absolute()), stat.st_dev, stat.st_ino,
                stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
         if key in _motion_cache:
             data = _motion_cache[key]
         else:
             with path.open(encoding="utf-8") as source:
-                import os
                 opened = os.fstat(source.fileno())
                 data = json.load(source)
                 finished = os.fstat(source.fileno())
@@ -66,8 +66,12 @@ def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
                     (finished.st_mtime_ns, finished.st_ctime_ns, finished.st_size)):
                 raise ValueError("motion changed while reading")
             # A concurrent atomic replacement must be observed by the next call.
-            if (opened.st_ino, opened.st_mtime_ns, opened.st_ctime_ns, opened.st_size) == (
-                    stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size):
+            after = path.stat()
+            # Windows stat/fstat report ctime differently; compare like with like.
+            if ((opened.st_ino, opened.st_mtime_ns, opened.st_size) ==
+                    (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+                    and (after.st_ino, after.st_mtime_ns, after.st_ctime_ns, after.st_size) ==
+                    (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)):
                 _motion_cache.clear()
                 _motion_cache[key] = data
         if not isinstance(data, dict):
@@ -100,6 +104,8 @@ class PreviewState:
     motion: Motion
     zones: ZoneResult
     source: str
+    adjusted: ZoneResult | None = None
+    settings: tuple | None = None
 
     @property
     def stationary_candidate(self):
@@ -116,23 +122,26 @@ class PreviewModel:
     def __init__(self, interpolator):
         self.interpolator = interpolator
         self.last_angles = None
+        self.settings = None
+        self.adjusted = None
         self.cached = ZoneResult(False, reason="angles unavailable")
 
     def update(self, motion):
         if motion.angles is None or motion.reason or motion.state not in ("moving", "stationary"):
             self.last_angles = None
             self.cached = ZoneResult(False, reason=motion.reason or "angles unavailable")
-            return PreviewState(motion, ZoneResult(False, reason=motion.reason), "NONE")
-        if motion.angles != self.last_angles:
+            return PreviewState(motion, self.cached, "NONE")
+        settings = correction_settings()
+        if motion.angles != self.last_angles or settings != self.settings:
             result = self.interpolator.interpolate(*motion.angles)
-            if result.valid:
-                issue = corrected_zones(result, correction_settings()).reason
-                if issue:
-                    result = ZoneResult(False, reason=issue)
+            self.adjusted = corrected_zones(result, settings)
+            if not self.adjusted.valid:
+                result = self.adjusted
             self.cached, self.last_angles = result, motion.angles
+            self.settings = settings
         pan, tilt = motion.angles
         source = "CALIBRATED" if pan in PANS and tilt in TILTS else "INTERPOLATED"
-        return PreviewState(motion, self.cached, source)
+        return PreviewState(motion, self.cached, source, self.adjusted, self.settings)
 
 
 def clip_polygon(points, width=640, height=480):
@@ -168,7 +177,9 @@ def draw_zones(frame, state):
     
     moving = state.motion.state == "moving"
 
-    adjusted = corrected_zones(state.zones, correction_settings())
+    settings = correction_settings()
+    adjusted = (state.adjusted if state.adjusted is not None and state.settings == settings
+                else corrected_zones(state.zones, settings))
     if not adjusted.valid:
         return vis
     for name, original, color in (

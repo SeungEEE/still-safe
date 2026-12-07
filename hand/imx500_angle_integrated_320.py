@@ -283,13 +283,14 @@ class PreviewWorker:
                     if self.stop_event.is_set():
                         break
                     packet, self.pending = self.pending, None
+                draw_start = time.monotonic()
                 started = time.perf_counter()
                 self.camera_worker.set_view(draw_preview(*packet))
                 duration = (time.perf_counter() - started) * 1000
                 with self.condition:
                     self.timings.append(duration)
                     self.timings = self.timings[-300:]
-                next_draw = time.monotonic() + self.interval
+                next_draw = draw_start + self.interval
         except Exception as error:
             self.error = error
 
@@ -415,6 +416,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True):
             "위험 판정": [],
             "MQTT 갱신 요청": [],
         }
+        stage_times.update({"motion read": [], "geometry (cache miss)": [],
+                            "mask/overlay (cache miss)": [], "overlap only": []})
         while True:
             packet = worker.next_result()
             now = time.monotonic()
@@ -434,7 +437,9 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True):
             started = time.perf_counter()
 
             motion = read_motion(motion_file)
+            motion_end = time.perf_counter()
             tracker.update(frame, motion, now)
+            zone_timings = [(tracker.geometry_ms, tracker.mask_ms)]
             zone_end = time.perf_counter()
 
             mask, boxes, keep = restore_hand_mask(
@@ -443,11 +448,18 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True):
             mask_end = time.perf_counter()
 
             current_motion = read_motion(motion_file)
+            motion_recheck_end = time.perf_counter()
             if current_motion != motion:
-                tracker.invalidate("MOTION CHANGED DURING POSTPROCESS")
+                # Display newest expected geometry instead of flashing blank.
+                # This frame's hand mask cannot certify a changed camera pose.
+                tracker.update(frame, current_motion, now)
+                zone_timings.append((tracker.geometry_ms, tracker.mask_ms))
+                tracker.mode += " / MOTION CHANGED DURING POSTPROCESS"
+            motion_changed = current_motion != motion
             if time.monotonic() - received_at > 2.0:
                 tracker.invalidate("INFERENCE OUTPUT STALE")
-            result = tracker.classify(mask)
+            classify_started = time.perf_counter()
+            result = None if motion_changed else tracker.classify(mask)
             classify_end = time.perf_counter()
 
             if result is None:
@@ -459,6 +471,14 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True):
                 )
             post_end = time.perf_counter()
 
+            stage_times["overlap only"].append((classify_end - classify_started) * 1000)
+            stage_times["motion read"].append(
+                (motion_end - started + motion_recheck_end - mask_end) * 1000)
+            for geometry_ms, mask_ms in zone_timings:
+                for name, value in (("geometry (cache miss)", geometry_ms),
+                                    ("mask/overlay (cache miss)", mask_ms)):
+                    if value is not None:
+                        stage_times[name].append(value)
             stage_times["각도 기반 구역 생성"].append(
                 (zone_end - started) * 1000
             )
@@ -492,6 +512,12 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True):
                     f"수신→판정제출 P95={np.percentile(perf_age, 95):.2f}ms",
                     flush=True,
                 )
+                total = tracker.cache_hits + tracker.cache_misses
+                print(f"[CACHE] hits={tracker.cache_hits} misses={tracker.cache_misses} "
+                      f"rate={tracker.cache_hits / max(1, total):.1%}", flush=True)
+                if draw_times:
+                    print(f"[STAGE] preview | mean={np.mean(draw_times):.2f}ms "
+                          f"P95={np.percentile(draw_times, 95):.2f}ms", flush=True)
                 for name, samples in stage_times.items():
                     if samples:
                         print(

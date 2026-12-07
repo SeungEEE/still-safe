@@ -50,7 +50,7 @@ ZONE_Y_OFFSET = -30
 INNER_BACK_EXTRA = 100
 INNER_LEFT_EXTRA = 30
 INNER_RIGHT_EXTRA = 0
-MIDDLE_FRONT_EXTRA = 50
+MIDDLE_FRONT_EXTRA = 25
 BOUNDARY_LEFT_OFFSET = -25
 BOUNDARY_RIGHT_OFFSET = 0
 
@@ -103,7 +103,6 @@ def adjust_zone_polygons(inner, middle, settings=None):
     return tuple(inner), tuple(middle)
 
 
-@lru_cache(maxsize=1)
 def corrected_zones(result, settings):
     """Validate both sides of the transform; callers pass RAW ZoneResult only."""
     if not result.valid:
