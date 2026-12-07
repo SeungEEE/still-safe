@@ -3,9 +3,27 @@
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import paho.mqtt.client as mqtt
 from common.messages import SCHEMA, check
+
+
+class TrialMQTTClient:
+    """Bounded local recording only: no broker connection or network loop."""
+    def __init__(self):
+        self.messages = []
+
+    def publish(self, topic, payload, qos=0, retain=False):
+        self.messages.append((topic, payload, qos, retain))
+        self.messages[:] = self.messages[-100:]
+        return SimpleNamespace(rc=0, wait_for_publish=lambda **kwargs: None)
+
+    def disconnect(self):
+        pass
+
+    def loop_stop(self):
+        pass
 
 
 class HandMQTT:
@@ -16,7 +34,7 @@ class HandMQTT:
     HEARTBEAT_SEC = 1.0
     STALE_SEC = 2.0
 
-    def __init__(self):
+    def __init__(self, *, test_mode=False):
         self.lock = threading.Lock()
         self.connected = threading.Event()
         self.stop_event = threading.Event()
@@ -26,6 +44,16 @@ class HandMQTT:
         self.last_zone = None
         self.last_sent = 0.0
         self.online = False
+        self.validity_check = None
+        self.last_signal = None
+
+        if test_mode:
+            self.client = TrialMQTTClient()
+            self.connected.set()
+            self._publish_status("offline")
+            self.worker = threading.Thread(target=self._run, daemon=True)
+            self.worker.start()
+            return
 
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
@@ -48,8 +76,12 @@ class HandMQTT:
         if reason_code != 0:
             return
         with self.lock:
+            # Require new inference after reconnect, even if old data is young.
+            self.latest = None
+            self.validity_check = None
             self.online = False
             self.last_zone = None
+            self.last_signal = None
             self.last_sent = 0.0
             self._publish_status("offline", client)
             self.connected.set()
@@ -61,7 +93,8 @@ class HandMQTT:
         self.connected.clear()
         print("[MQTT] 연결 종료 — 자동 재연결 대기", flush=True)
 
-    def update(self, zone, hands, danger_pixels, warning_pixels):
+    def update(self, zone, hands, danger_pixels, warning_pixels, *, signal=None,
+               validity_check=None, observed_at=None):
         """벽시계는 메시지 시각에, 단조 시계는 내부 유효기간 판정에 쓴다."""
         if zone == "outer":
             zone = "visible"
@@ -69,7 +102,7 @@ class HandMQTT:
             "v": 1,
             "ts": time.time(),
             "zone": zone,
-            "signal": {
+            "signal": dict(signal) if signal is not None else {
                 "inner": bool(danger_pixels > 0),
                 "middle": bool(warning_pixels > 0),
             },
@@ -78,13 +111,19 @@ class HandMQTT:
             "warning_pixels": int(warning_pixels),
         }
         with self.lock:
-            self.latest = (time.monotonic(), data)
+            self.latest = (time.monotonic() if observed_at is None else observed_at, data)
+            self.validity_check = validity_check
         self.wake.set()
 
     def invalidate(self):
         """구역 미확정·추론 중단 시 과거의 SAFE를 다시 전송하지 않게 한다."""
         with self.lock:
             self.latest = None
+            self.validity_check = None
+            if self.online and self.connected.is_set():
+                self._publish_status("offline")
+            self.online = False
+            self.last_zone = self.last_signal = None
         self.wake.set()
 
     def _publish_status(self, status, client=None):
@@ -105,10 +144,17 @@ class HandMQTT:
                 now = time.monotonic()
                 fresh = (
                     self.latest is not None
-                    and now - self.latest[0] < self.STALE_SEC
+                    and 0 <= now - self.latest[0] < self.STALE_SEC
                 )
+                if fresh and self.validity_check is not None:
+                    try:
+                        fresh = self.validity_check() is True
+                    except Exception:
+                        fresh = False
 
                 if not fresh:
+                    self.latest = None
+                    self.validity_check = None
                     if self.online:
                         self._publish_status("offline")
                         self.online = False
@@ -120,7 +166,8 @@ class HandMQTT:
                     continue
 
                 _, data = self.latest
-                changed = data["zone"] != self.last_zone
+                changed = (data["zone"] != self.last_zone
+                           or data["signal"] != self.last_signal)
                 if not changed and now - self.last_sent < self.HEARTBEAT_SEC:
                     continue
 
@@ -146,6 +193,7 @@ class HandMQTT:
 
                 self.seq += 1
                 self.last_zone = data["zone"]
+                self.last_signal = dict(data["signal"])
                 self.last_sent = now
 
                 if not self.online:

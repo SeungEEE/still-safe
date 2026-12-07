@@ -1,5 +1,73 @@
 # 각도 기반 위험구역 독립 미리보기
 
+## 2단계 현재 실행 정책 (아래 1단계 통합 시험 설명보다 우선)
+
+`imx500_angle_integrated_320`은 기본 시험 모드만 지원한다. MQTT 상태를 포함한
+모든 발행은 `TrialMQTTClient`의 로컬 메모리(최근 100건)에만 기록한다.
+브로커 접속, 실제 MQTT 운영 메시지, 롤러 명령은 발생하지 않는다.
+Pi C에서 이 시험을 online으로 보지 않는 것이 의도한 동작이다.
+
+수정 파일: `angle_zone_runtime.py`, `hand_mqtt_runtime.py`,
+`imx500_angle_integrated_320.py`, `test_angle_integrated.py`,
+신규 `test_angle_decisions.py`, 이 문서. 모델, Confidence, 보정값,
+마스크 복원·캐싱, 포트 8000/8001은 유지한다.
+
+### 판정과 전환 차단
+
+- 모든 손의 합집합 마스크로 `inner > middle > visible > none`을 결정한다.
+  `zone`은 현재 프레임, `signal.inner`는 유효한 위험 2프레임 연속 확정이다.
+  `signal.middle`은 현재 경고구역 겹침이며 여러 손이 있으면 두 signal이 모두 참일 수 있다.
+- 이전 `archive/hand_video_mqtt.py`의 위험 2프레임 조건을 복원했다.
+  현 테이프 통합 경로는 겹침 즉시 signal을 보냈으므로 이 차이를 명시하며,
+  테이프 경로의 기본 동작은 유지한다.
+- `AngleDecisionRuntime`은 동일 각도·보정 설정에서 정지 관측 5프레임과
+  1초 경과를 모두 요구한다. 정지 관측보다 오래된 추론으로 안정화를 통과할 수 없다.
+- 위 조건은 지령 안정화일 뿐이다. 매 판정에 `alignment_check(frame, motion, zones)`의
+  독립적인 현재 물리 정합 증거가 필요하다. 기본 검증기는 없으며 CLI에서 우회할 수 없다.
+  따라서 현재 Pi 실행은 Candidate를 보여주고 실제 판정은 차단한다.
+  검증기를 주입하는 인터페이스는 장비 없는 합성 시험에서만 검증했다.
+- 이동, 각도 오류·1초 만료, 구역 오류, 추론 오류·중단·2초 만료,
+  중복/역순 프레임은 판정과 위험 연속 횟수를 폐기한다. 이동 중 예상 구역과
+  Candidate는 표시하며, 후처리 중 각도가 바뀐 프레임의 Candidate는 비운다.
+- 송신 직전과 heartbeat 때에도 각도 파일 유효성을 검사한다. 무효화 시
+  대기 데이터를 폐기하고 online이었다면 즉시 offline 처리한다.
+  재연결에는 이전 판정을 재사용하지 않고 새 추론을 요구한다.
+
+### 통신 계약 및 Pi C 확인
+
+데이터 `stillsafe/hand`: QoS 0, retain false, 변경 즉시/동일 상태 1초 heartbeat.
+같은 zone에서 signal만 확정되어도 즉시 발행한다. seq는 발행 성공마다 증가하고
+ts는 판정 갱신 시 Unix 시각을 쓴다. heartbeat가 측정 ts를 새로 만들지 않는다.
+상태/LWT `stillsafe/status/hand`: online/offline 문자열, QoS 1, retain true.
+기존 `common/messages.py` 스키마는 변경하지 않았다. 아래는 Mock 송신 예시다.
+
+```json
+{"v":1,"seq":1,"ts":1796600000.1,"zone":"inner","signal":{"inner":true,"middle":true},"hands":2,"danger_pixels":4,"warning_pixels":3}
+```
+
+`central/core.py`는 offline 즉시 또는 정상 수신 간격 3초 초과 시
+`device_error`로 판단하고, `central/rules.py`는 이를 3단계 정지로 처리한다.
+기존 중앙 테스트 30개와 규칙 테스트 65개로 확인했다. 단, Pi C는 ts의
+실제 나이와 seq의 순서를 검사하지 않고 수신 시각으로만 freshness를 판단한다.
+실제 브로커·장치에서 지연/재접속과 물리 정합 검증을 완료하지 않았으므로
+운영 전환은 차단한다. Pi C/B/ESP32 코드는 수정하지 않았다.
+
+### Pi 시험 명령과 검증
+
+저장소 루트에서 실행한다. 첫 명령은 카메라 없이 Mock MQTT만 사용한다.
+
+```bash
+python3 -m unittest hand.test_angle_decisions hand.test_angle_integrated hand.test_angle_zone_preview hand.test_angle_zones hand.test_runtime hand.test_retained_zones test_angle_zones
+python3 -m central.test_core
+python3 -m central.rules
+python3 -u -m hand.imx500_angle_integrated_320 --test-mode --conf 0.7
+```
+
+기존 96개 테스트 중 보정값 기대치가 이전 값인 테스트 1개의 기대치만
+현재 보정 `(-35,100,30,0,10,-25,0)`에 맞췄다. 실제 보정값은 수정하지 않았다.
+검증 결과: 기존 96개 + 신규 11개 = 107개 통과, 중앙 30개와 규칙 65개 통과.
+하단의 1단계 수치·설명은 당시 기록이다. systemd, 서비스, Commit/Push 변경은 없다.
+
 저장소 루트에서 `python3 -m hand.angle_zone_preview`로 실행한다. MQTT, 테이프·손 탐지,
 PWM 모듈을 불러오지 않으며 모터 명령, 롤러 정지 명령, 상태 파일 쓰기를 하지 않는다.
 

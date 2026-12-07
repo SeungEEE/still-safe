@@ -1,7 +1,7 @@
-"""Angle-zone dry-run logic. Command positions are never physical feedback.
+"""Angle geometry and gated decisions. Commands are never physical feedback.
 
-Only candidate decisions are available until physical alignment is validated on
-the installed camera. There is deliberately no switch to publish SAFE.
+Geometry remains available during movement; decisions additionally require fresh
+inference, stationary settling and an independent physical alignment verifier.
 """
 import cv2
 import numpy as np
@@ -116,3 +116,66 @@ def draw_zones(frame, tracker):
                 (8, 463), cv2.FONT_HERSHEY_SIMPLEX, .36,
                 (255, 255, 255), 1, cv2.LINE_AA)
     return vis
+
+
+class AngleDecisionRuntime:
+    """Decision gate independent of geometry caching and transport.
+
+    alignment_check(frame, motion, zones) must provide current physical evidence;
+    command-angle stability alone never authorizes a decision. No default verifier
+    is supplied. Installed-camera validation is required before operational use.
+    """
+    SETTLE_SEC = 1.0
+    STABLE_FRAMES = 5
+    INNER_CONFIRM_FRAMES = 2  # archive/hand_video_mqtt.py contract
+    SOURCE_TIMEOUT = 2.0
+
+    def __init__(self, alignment_check=None):
+        self.alignment_check = alignment_check
+        self.invalidate()
+
+    def invalidate(self, reason="DECISION UNAVAILABLE"):
+        self.reason = reason
+        self.pose = None
+        self.since = self.last_frame = None
+        self.frames = self.inner_streak = 0
+        self.signal = None
+
+    def evaluate(self, tracker, frame, motion, received_at, now):
+        self.signal = None
+        if (motion.state != "stationary" or motion.reason
+                or not tracker.zones.valid or tracker.candidate is None
+                or not 0 <= now - received_at < self.SOURCE_TIMEOUT):
+            self.invalidate("MOVING / INVALID ZONES, ANGLES OR INFERENCE")
+            return None
+        pose = (motion.angles, correction_settings())
+        if (pose != self.pose or self.last_frame is None
+                or now - self.last_frame >= self.SOURCE_TIMEOUT):
+            self.invalidate("SETTLING")
+            self.pose, self.since = pose, now
+        # Reusing a captured frame must never advance confirmation.
+        if self.last_frame is not None and received_at <= self.last_frame:
+            self.invalidate("DUPLICATE / OUT OF ORDER INFERENCE")
+            return None
+        self.last_frame = received_at
+        self.frames += 1
+        if (self.frames < self.STABLE_FRAMES
+                or received_at < self.since + self.SETTLE_SEC):
+            self.reason = "SETTLING"
+            self.inner_streak = 0
+            return None
+        try:
+            aligned = (self.alignment_check is not None
+                       and self.alignment_check(frame, motion, tracker.zones) is True)
+        except Exception:
+            aligned = False
+        if not aligned:
+            self.inner_streak = 0
+            self.reason = "PHYSICAL ALIGNMENT UNVERIFIED"
+            return None
+        zone, danger, warning = tracker.candidate
+        self.inner_streak = self.inner_streak + 1 if danger else 0
+        self.signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
+                       "middle": warning > 0}
+        self.reason = "VALIDATED"
+        return zone, danger, warning

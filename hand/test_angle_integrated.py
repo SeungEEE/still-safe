@@ -203,6 +203,7 @@ class AngleIntegrationTests(unittest.TestCase):
              patch.object(pipeline.time, 'monotonic', side_effect=[0., 0., 0., 0., 3.]), \
              patch('builtins.print'):
             pipeline.main(conf=conf)
+        fake_mqtt.HandMQTT.assert_called_once_with(test_mode=True)
         self.assertEqual(restore.call_args.kwargs['conf'], conf)
         self.assertEqual([c.kwargs['port'] for c in start.call_args_list], [8000, 8001])
         sender.update.assert_not_called()
@@ -271,15 +272,15 @@ class AngleIntegrationTests(unittest.TestCase):
             self.assertIsNot(old, self.tracker.danger)
 
     def test_local_tuning_and_boundary_y_preserved_independently(self):
-        self.assertEqual(correction_settings(), (-30, 100, 30, 0, 25, -25, 0))
+        self.assertEqual(correction_settings(), (-35, 100, 30, 0, 10, -25, 0))
         model = AngleZones()
         for p in (5, 17.5, 30, 47.5, 65):
             for t in (120, 127.5, 135, 142.5, 150):
                 raw = model.interpolate(p, t)
-                baseline = adjust_zone_polygons(raw.inner, raw.middle, (-30, 100, 30, 0, 25, 0, 0))
+                baseline = adjust_zone_polygons(raw.inner, raw.middle, (-35, 100, 30, 0, 10, 0, 0))
                 inner, middle = adjust_zone_polygons(raw.inner, raw.middle)
-                self.assertEqual(inner[2], (raw.inner[2][0]-30, raw.inner[2][1]-30-25))
-                self.assertEqual(inner[1], (raw.inner[1][0], raw.inner[1][1]-30))
+                self.assertEqual(inner[2], (raw.inner[2][0]-30, raw.inner[2][1]-35-25))
+                self.assertEqual(inner[1], (raw.inner[1][0], raw.inner[1][1]-35))
                 self.assertEqual(inner[1], middle[0])
                 self.assertEqual(inner[2], middle[3])
                 self.assertEqual(inner[0], baseline[0][0])

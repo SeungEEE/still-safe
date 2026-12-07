@@ -1,4 +1,4 @@
-"""IMX500 V5 손 마스크 + 각도 보간 시험 + MQTT offline + 원본/관제 스트림."""
+"""IMX500 V5 각도 판정 시험 + 네트워크 없는 MQTT 시험 + 원본/관제 스트림."""
 import argparse
 import copy
 import threading
@@ -14,7 +14,8 @@ from common.mjpeg import (
 )
 from pathlib import Path
 
-from hand.angle_zone_runtime import AngleZoneTracker, read_motion, draw_zones
+from hand.angle_zone_runtime import (AngleZoneTracker, AngleDecisionRuntime,
+                                     read_motion, draw_zones)
 from hand.angle_zones import AngleZones, DEFAULT_PATH
 from hand.angle_zone_preview import MOTION_FILE
 
@@ -367,12 +368,12 @@ def parse_args(argv=None):
     parser.add_argument("--conf", type=confidence, default=CONF,
                         help="손 탐지 신뢰도 (0~1, 기본값: %(default)s; 실기 검증 후보값)")
     parser.add_argument("--test-mode", action="store_true", default=True,
-                        help="롤러 비가동 시험 전용 (항상 적용); MQTT 판정은 offline")
+                        help="롤러 비가동 시험 전용 (항상 적용); 실제 MQTT 연결 없음")
     return parser.parse_args(argv)
 
 
 def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
-         conf=CONF):
+         conf=CONF, alignment_check=None):
     if test_mode is not True:
         raise ValueError("Only roller-stopped test mode is supported")
     conf = confidence(conf)
@@ -384,6 +385,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
     sender = worker = preview = picam2 = None
     servers = []
     tracker = AngleZoneTracker(AngleZones(calibration))
+    decisions = AngleDecisionRuntime(alignment_check)
     print("[TEST] 롤러 비가동 시험 전용 | 지령각 사용, 실기 정합성 미검증 | MQTT offline 유지", flush=True)
     try:
         imx500 = IMX500(MODEL)
@@ -400,7 +402,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
         picam2.start()
         print("준비 중 — 3초 후 시작합니다.", flush=True)
         time.sleep(3)
-        sender = HandMQTT()
+        # Test mode never connects to the operational broker, including status.
+        sender = HandMQTT(test_mode=True)
         worker = CameraWorker(picam2, imx500)
         worker.start()
         preview = PreviewWorker(worker, fps=30)
@@ -434,6 +437,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             packet = worker.next_result()
             now = time.monotonic()
             if packet is None:
+                decisions.invalidate("INFERENCE INTERRUPTED")
+                sender.invalidate()
                 if now - last_output > 2:
                     tracker.invalidate()
                     sender.invalidate()
@@ -449,6 +454,9 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             started = time.perf_counter()
 
             motion = read_motion(motion_file)
+            if motion.state != "stationary" or motion.reason:
+                decisions.invalidate("MOTION UNAVAILABLE OR MOVING")
+                sender.invalidate()
             motion_end = time.perf_counter()
             tracker.update(frame, motion, now)
             zone_timings = [(tracker.geometry_ms, tracker.mask_ms)]
@@ -471,7 +479,17 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             if time.monotonic() - received_at > 2.0:
                 tracker.invalidate("INFERENCE OUTPUT STALE")
             classify_started = time.perf_counter()
-            result = None if motion_changed else tracker.classify(mask)
+            tracker.classify(mask)
+            if motion_changed:
+                decisions.invalidate("MOTION CHANGED DURING POSTPROCESS")
+                # Candidate from a previous camera pose is not evidence.
+                tracker.candidate = None
+                result = None
+            else:
+                result = decisions.evaluate(tracker, frame, current_motion,
+                                            received_at, now)
+                if tracker.zones.valid and current_motion.state == "stationary":
+                    tracker.mode += " / " + decisions.reason
             classify_end = time.perf_counter()
 
             if result is None:
@@ -479,7 +497,12 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             else:
                 zone, danger_pixels, warning_pixels = result
                 sender.update(
-                    zone, len(keep), danger_pixels, warning_pixels
+                    zone, len(keep), danger_pixels, warning_pixels,
+                    signal=decisions.signal, observed_at=received_at,
+                    validity_check=lambda expected=current_motion: (
+                        read_motion(motion_file) == expected
+                        and expected.state == "stationary"
+                    ),
                 )
             post_end = time.perf_counter()
 
@@ -509,7 +532,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             perf_age.append((time.monotonic() - received_at) * 1000)
             state = (tracker.mode, None if result is None else result[0])
             if state != previous or now - last_log >= 1:
-                print(f"[HAND] {tracker.mode} | result={result} | candidate={tracker.candidate} | hands={len(keep)}",
+                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)}",
                       flush=True)
                 previous, last_log = state, now
             elapsed = ended - perf_start
