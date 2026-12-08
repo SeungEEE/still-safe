@@ -92,6 +92,11 @@ class HandMQTT:
         self, client, userdata, disconnect_flags, reason_code, properties
     ):
         self.connected.clear()
+        with self.lock:
+            self.latest = None
+            self.validity_check = None
+            self.online = False
+            self.last_zone = self.last_signal = None
         print("[MQTT] 연결 종료 — 자동 재연결 대기", flush=True)
 
     def update(self, zone, hands, danger_pixels, warning_pixels, *, signal=None,
@@ -122,8 +127,10 @@ class HandMQTT:
             self.latest = None
             self.validity_check = None
             if self.online and self.connected.is_set():
-                self._publish_status("offline")
-            self.online = False
+                info = self._publish_status("offline")
+                # Keep retrying offline in the worker if enqueue failed.
+                if info.rc == mqtt.MQTT_ERR_SUCCESS:
+                    self.online = False
             self.last_zone = self.last_signal = None
         self.wake.set()
 
@@ -157,9 +164,10 @@ class HandMQTT:
                     self.latest = None
                     self.validity_check = None
                     if self.online:
-                        self._publish_status("offline")
-                        self.online = False
-                        self.last_zone = None
+                        info = self._publish_status("offline")
+                        if info.rc == mqtt.MQTT_ERR_SUCCESS:
+                            self.online = False
+                        self.last_zone = self.last_signal = None
                         print(
                             "[MQTT] 추론 출력 2초 중단 — offline",
                             flush=True,
@@ -198,8 +206,8 @@ class HandMQTT:
                 self.last_sent = now
 
                 if not self.online:
-                    self._publish_status("online")
-                    self.online = True
+                    info = self._publish_status("online")
+                    self.online = info.rc == mqtt.MQTT_ERR_SUCCESS
 
                 print(
                     f"[MQTT] 전송 요청 seq={payload['seq']} "

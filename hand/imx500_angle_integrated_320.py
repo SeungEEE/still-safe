@@ -1,7 +1,6 @@
 """IMX500 V5 angle decisions: offline trial by default, explicit operation."""
 import argparse
 import copy
-import importlib
 import os
 import threading
 import time
@@ -22,7 +21,7 @@ from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH
 from hand.tools.angle_zone_preview import MOTION_FILE
 
 SIZE = 320
-CONF = 0.7  # 실기 미탐 검증 전 후보값
+CONF = 0.75
 MODEL = "/home/linux/models/imx500/v5_320/packaged/network.rpk"
 
 
@@ -174,7 +173,7 @@ def restore_hand_mask(outputs, shape, conf=CONF):
 
 
 def preview_zone(tracker, motion, received_at, now):
-    """Image-only overlap status; SAFE does not authorize operation or MQTT."""
+    """Image-only overlap status, independent of motor restart control."""
     if (motion.state != "stationary" or motion.reason
             or not tracker.zones.valid or tracker.candidate is None
             or not 0 <= now - received_at < AngleDecisionRuntime.SOURCE_TIMEOUT):
@@ -205,7 +204,7 @@ def draw_preview(frame, mask, boxes, keep, tracker, display_zone):
 
 
 def _draw_status_banner(vis, zone, hand_count):
-    """경계 미확정과 SAFE를 구분하고, 긴 문구도 영상 너비 안에 맞춘다."""
+    """관측 불가와 현재 교차 상태를 구분하고 문구를 영상 너비에 맞춘다."""
     width = vis.shape[1]
     banner_color = (
         (0, 0, 230) if zone == "inner" else
@@ -217,10 +216,10 @@ def _draw_status_banner(vis, zone, hand_count):
         "UNAVAILABLE" if zone is None else
         "DANGER" if zone == "inner" else
         "WARNING" if zone == "middle" else
-        "SAFE"
+        "NO HAZARD DETECTED"
     )
 
-    text = f"CANDIDATE {status} | Hands: {hand_count}"
+    text = f"{status} | Hands: {hand_count}"
     font = cv2.FONT_HERSHEY_SIMPLEX
     font_scale = 0.65
     thickness = 2
@@ -414,51 +413,30 @@ def parse_args(argv=None):
     parser.add_argument("--calibration", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--motion-file", type=Path, default=MOTION_FILE)
     parser.add_argument("--conf", type=confidence, default=CONF,
-                        help="손 탐지 신뢰도 (0~1, 기본값: %(default)s; 실기 검증 후보값)")
+                        help="손 탐지 신뢰도 (0~1, 기본값: %(default)s)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--test-mode", dest="test_mode", action="store_true",
                       help="offline trial (default); no real MQTT connection")
     mode.add_argument("--operational", dest="test_mode", action="store_false",
-                      help="connect to Pi C; unverified alignment allows hazards only")
+                      help="send current observations to Pi C; restart control belongs to Pi C/MCU")
     parser.set_defaults(test_mode=True)
-    parser.add_argument("--alignment-check", metavar="MODULE:FUNCTION",
-                        help="trusted installed physical verifier; absent = no safe clearance")
-    parser.add_argument("--opencv-threads", type=int, default=None,
-                        help="explicit comparison only; default keeps OpenCV settings")
+    parser.add_argument("--opencv-threads", type=int, default=1,
+                        help="OpenCV thread limit (default: 1)")
     parser.add_argument("--thread-info", action="store_true",
                         help="print thread configuration and exit without hardware")
     args = parser.parse_args(argv)
     return args
 
 
-def load_alignment_check(spec):
-    """Load trusted installation code, never a command-angle approval switch.
-
-    The callable receives the current original frame, motion and corrected zones.
-    Its physical evidence and thresholds must be validated on the installed rig.
-    Missing evidence has no permissive fallback.
-    """
-    if spec is None or callable(spec):
-        return spec
-    module, separator, name = spec.partition(":")
-    if not separator or not module or not name or ":" in name:
-        raise ValueError("alignment-check must be MODULE:FUNCTION")
-    verifier = getattr(importlib.import_module(module), name)
-    if not callable(verifier):
-        raise ValueError("alignment-check must resolve to a callable")
-    return verifier
-
-
 def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
-         conf=CONF, alignment_check=None, opencv_threads=None, thread_info=False):
+         conf=CONF, opencv_threads=1,
+         thread_info=False):
     if type(test_mode) is not bool:
         raise ValueError("test_mode must be a bool")
     conf = confidence(conf)
     report_threads(opencv_threads)
     if thread_info:
         return
-    # Trial cannot authorize decisions, even if a verifier was passed in Python.
-    verifier = None if test_mode else load_alignment_check(alignment_check)
     # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
     from picamera2 import Picamera2
     from picamera2.devices import IMX500
@@ -467,12 +445,11 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
     sender = worker = preview = picam2 = None
     servers = []
     tracker = AngleZoneTracker(AngleZones(calibration))
-    decisions = AngleDecisionRuntime(verifier)
+    decisions = AngleDecisionRuntime()
     tracker.operational = not test_mode
     print("[TEST] MQTT local only; decisions disabled" if test_mode else
-          "[OPERATIONAL] Pi C MQTT enabled; unverified alignment: hazards only, no safe clearance", flush=True)
-    if not test_mode and verifier is None:
-        print("[RESTRICTED] No physical alignment verifier; hazard signals allowed; clearance blocked", flush=True)
+          "[OPERATIONAL] Current hand observations to Pi C; restart authorization: Pi C/MCU",
+          flush=True)
     try:
         imx500 = IMX500(MODEL)
         picam2 = Picamera2(imx500.camera_num)
@@ -639,7 +616,9 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             stage_times["MQTT 갱신 요청"].append(
                 (post_end - classify_end) * 1000
             )
-            display_zone = None if result is None else result[0]
+            # Preview and MQTT use the same valid observation generation.
+            display_zone = (decisions.observation[0]
+                            if decisions.observation_valid else None)
             preview.submit(frame, mask, boxes, keep, tracker, display_zone)
             ended = time.perf_counter()
             perf_post.append((post_end - started) * 1000)
@@ -650,7 +629,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 (mask_end - zone_end) * 1000)
             state = (tracker.mode, None if result is None else result[0])
             if state != previous or now - last_log >= 1:
-                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)}",
+                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()}",
                       flush=True)
                 previous, last_log = state, now
             elapsed = ended - perf_start

@@ -127,7 +127,7 @@ class AngleIntegrationTests(unittest.TestCase):
                 np.testing.assert_array_equal(a, b)
 
     def test_confidence_default_override_and_invalid_values(self):
-        self.assertEqual(pipeline.CONF, .7)
+        self.assertEqual(pipeline.CONF, .75)
         self.assertEqual(pipeline.parse_args([]).conf, pipeline.CONF)
         self.assertEqual(pipeline.parse_args(['--conf', '.6']).conf, .6)
         data = outputs()
@@ -135,6 +135,8 @@ class AngleIntegrationTests(unittest.TestCase):
         self.assertFalse(pipeline.restore_hand_mask(data, (480, 640))[0].any())
         self.assertTrue(pipeline.restore_hand_mask(data, (480, 640), conf=.6)[0].all())
         data[1][0] = .7
+        self.assertFalse(pipeline.restore_hand_mask(data, (480, 640))[0].any())
+        data[1][0] = .75
         self.assertTrue(pipeline.restore_hand_mask(data, (480, 640))[0].all())
         for value in ('-.1', '1.1', 'nan', 'inf', 'bad'):
             with self.subTest(value=value):
@@ -147,7 +149,7 @@ class AngleIntegrationTests(unittest.TestCase):
         boxes = np.array([[0, 0, 160, 160], [80, 80, 240, 240],
                           [-10, 240, 330, 330], [0, 0, 320, 320],
                           [0, 0, 320, 320], [0, 0, float('nan'), 320]], float)
-        data = [boxes, np.array([.7, .8, .9, .69, .99, .99]),
+        data = [boxes, np.array([.75, .8, .9, .749, .99, .99]),
                 np.array([0, 0, 0, 0, 1, 0]), np.ones((6, 1)),
                 np.ones((1, 80, 80))]
         expected_small = np.zeros((320, 320), np.uint8)
@@ -237,13 +239,13 @@ class AngleIntegrationTests(unittest.TestCase):
         self.tracker.update(self.frame, self.motion)
         outside = ~(self.tracker.danger | self.tracker.warning)
         for mask, count, zone, label, color, banner_color in (
-            (np.zeros((480, 640), bool), 0, 'none', 'SAFE', (40, 150, 40), (0, 160, 0)),
-            (outside, 1, 'visible', 'SAFE', (40, 150, 40), (0, 160, 0)),
+            (np.zeros((480, 640), bool), 0, 'none', 'NO HAZARD DETECTED', (40, 150, 40), (0, 160, 0)),
+            (outside, 1, 'visible', 'NO HAZARD DETECTED', (40, 150, 40), (0, 160, 0)),
             (self.tracker.warning, 1, 'middle', 'WARNING', (0, 165, 255), (0, 145, 255)),
             (self.tracker.danger, 1, 'inner', 'DANGER', (30, 30, 220), (0, 0, 230)),
             (self.tracker.danger, 2, 'inner', 'DANGER', (30, 30, 220), (0, 0, 230)),
             # A detected hand can have an empty reconstructed mask.
-            (np.zeros((480, 640), bool), 1, 'none', 'SAFE', (40, 150, 40), (0, 160, 0)),
+            (np.zeros((480, 640), bool), 1, 'none', 'NO HAZARD DETECTED', (40, 150, 40), (0, 160, 0)),
         ):
             with self.subTest(zone=zone, hands=count):
                 self.tracker.classify(mask)
@@ -262,7 +264,7 @@ class AngleIntegrationTests(unittest.TestCase):
              patch.object(pipeline.cv2, 'drawContours', wraps=cv2.drawContours) as contours:
             pipeline.draw_preview(self.frame, mask, boxes, list(range(count)), self.tracker,
                                   pipeline.preview_zone(self.tracker, motion, 10., 10.))
-        self.assertEqual(text.call_args.args[1], f'CANDIDATE {label} | Hands: {count}')
+        self.assertEqual(text.call_args.args[1], f'{label} | Hands: {count}')
         self.assertEqual(text.call_args.args[3:5], (cv2.FONT_HERSHEY_SIMPLEX, .65))
         self.assertEqual(rectangle.call_args.args[1], (10, 10))
         self.assertEqual(rectangle.call_args.args[3], banner_color)

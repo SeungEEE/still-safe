@@ -137,10 +137,10 @@ class PerformanceTests(unittest.TestCase):
         hub.viewers = 0
         self.assertFalse(result.has_viewers())
 
-    def test_thread_defaults_unchanged_and_diagnostics_need_no_hardware(self):
+    def test_operational_thread_default_and_diagnostics_need_no_hardware(self):
         with patch.object(pipeline, 'report_threads') as report:
             pipeline.main(thread_info=True)
-        report.assert_called_once_with(None)
+        report.assert_called_once_with(1)
         with patch.object(cv2, 'setNumThreads') as set_threads, patch('builtins.print'):
             pipeline.report_threads()
         set_threads.assert_not_called()

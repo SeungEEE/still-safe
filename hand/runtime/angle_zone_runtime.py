@@ -1,7 +1,6 @@
-"""Angle geometry and gated decisions. Commands are never physical feedback.
+"""Angle geometry and current hand observations, gated by fresh stationary input.
 
-Geometry remains available during movement. Decisions require fresh inference
-and stationary settling. Safe clearance additionally requires physical evidence.
+Pi A reports observations. Motor latching and restart authorization belong to Pi C/MCU.
 """
 import cv2
 import numpy as np
@@ -127,24 +126,14 @@ def draw_zones(frame, tracker):
 
 
 class AngleDecisionRuntime:
-    """Decision gate independent of geometry caching and transport.
-
-    alignment_check(frame, motion, zones) must provide current physical evidence;
-    command-angle stability alone never authorizes safe clearance. Without physical
-    evidence confirmed hazard signals remain held on fresh valid frames.
-    clearance_check(frame, motion, zones) additionally requires installation-
-    validated independent interlock/reset approval; alignment alone cannot clear.
-    Neither callback has a permissive default. zone always describes this frame.
-    """
+    """Observation validity and consecutive detection confirmation, never restart approval."""
     SETTLE_SEC = 1.0
     STABLE_FRAMES = 5
     INNER_CONFIRM_FRAMES = 2  # archive/hand_video_mqtt.py contract
     SOURCE_TIMEOUT = 2.0
-    READY_REASON = "VALIDATED"
+    READY_REASON = "OBSERVATION VALID"
 
-    def __init__(self, alignment_check=None, *, clearance_check=None):
-        self.alignment_check = alignment_check
-        self.clearance_check = clearance_check
+    def __init__(self):
         self.invalidate()
 
     def invalidate(self, reason="DECISION UNAVAILABLE"):
@@ -153,10 +142,13 @@ class AngleDecisionRuntime:
         self.since = self.last_frame = None
         self.frames = self.inner_streak = 0
         self.signal = None
-        self.held_signal = {"inner": False, "middle": False}
+        self.observation = None
+        self.observation_valid = False
 
     def evaluate(self, tracker, frame, motion, received_at, now):
         self.signal = None
+        self.observation = None
+        self.observation_valid = False
         if (motion.state != "stationary" or motion.reason
                 or not tracker.zones.valid or tracker.candidate is None
                 or not 0 <= now - received_at < self.SOURCE_TIMEOUT):
@@ -178,45 +170,11 @@ class AngleDecisionRuntime:
             self.reason = "SETTLING"
             self.inner_streak = 0
             return None
-        aligned = self._pose_evidence(frame, motion, tracker.zones)
-        clearance = aligned and self._clearance_evidence(frame, motion, tracker.zones)
-        zone, danger, warning = tracker.candidate
+        self.observation = tracker.candidate
+        self.observation_valid = True
+        _, danger, warning = self.observation
         self.inner_streak = self.inner_streak + 1 if danger else 0
-        signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
-                  "middle": warning > 0}
-        if not clearance:
-            # Pi C uses signal, not zone, for restart permission. With no
-            # physical clearance, retain confirmed hazards on fresh frames.
-            # A first inner hit must not become a new warning-only decision.
-            if not (danger and not signal["inner"]):
-                self.held_signal = {key: self.held_signal[key] or signal[key]
-                                    for key in signal}
-            if not any(self.held_signal.values()):
-                self.reason = ("PHYSICAL ALIGNMENT UNVERIFIED / CLEARANCE BLOCKED" if not aligned
-                               else "INTERLOCK APPROVAL UNVERIFIED / CLEARANCE BLOCKED")
-                return None
-            signal = dict(self.held_signal)
-            self.reason = ("PHYSICAL ALIGNMENT UNVERIFIED / HAZARD ONLY" if not aligned
-                           else "INTERLOCK APPROVAL UNVERIFIED / HAZARD ONLY")
-        else:
-            # Confirmation gates new hazards, never removal of an existing one
-            # while its overlap remains (including after a missed detection).
-            signal["inner"] |= self.held_signal["inner"] and danger > 0
-            self.held_signal = dict(signal)
-            self.reason = self.READY_REASON
-        self.signal = signal
-        return zone, danger, warning
-
-    def _pose_evidence(self, frame, motion, zones):
-        try:
-            return (self.alignment_check is not None
-                    and self.alignment_check(frame, motion, zones) is True)
-        except Exception:
-            return False
-
-    def _clearance_evidence(self, frame, motion, zones):
-        try:
-            return (self.clearance_check is not None
-                    and self.clearance_check(frame, motion, zones) is True)
-        except Exception:
-            return False
+        self.signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
+                       "middle": warning > 0}
+        self.reason = self.READY_REASON
+        return self.observation
