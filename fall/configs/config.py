@@ -41,7 +41,7 @@ POSE_PT_PATH = os.path.join(TRAIN_MODEL_DIR, "yolo11n-pose_int8.pt")
 FALL_PTH_PATH = os.path.join(TRAIN_MODEL_DIR, "fall_arfdnet.pth")
 
 DEPLOY_MODEL_DIR = os.path.join(BASE_DIR, "deploy", "models")
-POSE_ONNX_PATH = os.path.join(DEPLOY_MODEL_DIR, "yolo26n-pose_int8.onnx")
+POSE_ONNX_PATH = os.path.join(DEPLOY_MODEL_DIR, "yolo26n-pose_cctv_ft_int8.onnx")
 FALL_ONNX_PATH = os.path.join(DEPLOY_MODEL_DIR, "fall_stgcn_le.onnx")
 
 # ===========================================================================

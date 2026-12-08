@@ -11,11 +11,17 @@ DEFAULT_RAW_DIR = os.path.join(BASE_DIR, "data", "raw_custom")
 LABELS_JSON_PATH = os.path.join(PROCESSED_DIR, "custom_labels.json")
 
 COLORS = {
-    0: (0, 210, 0),      # Normal  - 초록
-    1: (0, 145, 255),    # Falling - 주황
-    2: (0, 0, 230),      # Fallen  - 빨강
+    -1: (130, 130, 130),  # Ignore  - 회색 (잘림·전환 구간 제외)
+    0: (0, 210, 0),       # Normal  - 초록
+    1: (0, 145, 255),     # Falling - 주황
+    2: (0, 0, 230),       # Fallen  - 빨강
 }
-NAMES = {0: "0:NORMAL", 1: "1:FALLING", 2: "2:FALLEN"}
+NAMES = {
+    -1: "3:IGNORE(-1)",
+    0: "0:NORMAL",
+    1: "1:FALLING",
+    2: "2:FALLEN",
+}
 
 
 def load_frames_10fps(vid_path: str, target_fps: float = float(TARGET_FPS)) -> tuple[list[np.ndarray], float]:
@@ -66,7 +72,7 @@ def draw_ui(
     cv2.addWeighted(overlay, 0.78, canvas, 0.22, 0, canvas)
 
     lbl = labels[idx]
-    col = COLORS[lbl]
+    col = COLORS.get(lbl, (200, 200, 200))
     mode_txt = "PAUSED" if paused else "PLAY(PAINT)"
     sec = idx / float(TARGET_FPS)
     tot_sec = total / float(TARGET_FPS)
@@ -78,7 +84,7 @@ def draw_ui(
     )
     cv2.putText(
         canvas,
-        f"Frame: {NAMES[lbl]} | Brush: {NAMES[cur_label]}",
+        f"Frame: {NAMES.get(lbl, str(lbl))} | Brush: {NAMES.get(cur_label, str(cur_label))}",
         (10, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.56, col, 2, cv2.LINE_AA,
     )
 
@@ -96,7 +102,7 @@ def draw_ui(
     for f_i, f_lbl in enumerate(labels):
         x1 = 10 + int(bar_w * f_i / total)
         x2 = 10 + int(bar_w * (f_i + 1) / total)
-        cv2.rectangle(canvas, (x1, bar_y1), (max(x1 + 1, x2), bar_y2), COLORS[f_lbl], -1)
+        cv2.rectangle(canvas, (x1, bar_y1), (max(x1 + 1, x2), bar_y2), COLORS.get(f_lbl, (130, 130, 130)), -1)
 
     # 현재 위치 커서
     cx = 10 + int(bar_w * (idx + 0.5) / total)
@@ -105,8 +111,8 @@ def draw_ui(
     # 단축키 안내
     cv2.putText(
         canvas,
-        "[0/1/2] Set Label  [Space] Play/Pause  [A/D] -/+1F  [R] Reset  [Enter] Save  [S] Skip  [Q] Quit",
-        (10, h - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (220, 220, 220), 1, cv2.LINE_AA,
+        "[0/1/2/3:Ignore] Label  [Space] Play/Pause  [A/D] -/+1F  [R] Reset  [Enter] Save  [S] Skip  [Q] Quit",
+        (10, h - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (220, 220, 220), 1, cv2.LINE_AA,
     )
     return canvas
 
@@ -118,7 +124,7 @@ def save_json(path: str, data: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="커스텀 영상 10FPS 초고속 3클래스 키보드 라벨러")
+    parser = argparse.ArgumentParser(description="커스텀 영상 10FPS 초고속 3클래스(+Ignore) 키보드 라벨러")
     parser.add_argument("--dir", type=str, default=DEFAULT_RAW_DIR, help="원본 영상 폴더 경로")
     parser.add_argument("--auto-normal", type=str, default="4-", help="전체 0(Normal) 자동 처리할 파일명 접두사 (비우면 비활성)")
     parser.add_argument("--delay", type=int, default=120, help="재생 시 1프레임 대기 ms (100=1.0배속, 120=0.83배속)")
@@ -180,7 +186,7 @@ def main():
         labels = [0] * total
         idx = 0
         cur_label = 0
-        paused = True  # 시작 시 정지 상태 (Space로 재생 시작, 초기 누움이면 2 누르고 Space)
+        paused = True
         progress_txt = f"[{v_i + 1}/{len(todo)}]"
 
         while True:
@@ -189,35 +195,36 @@ def main():
 
             key = cv2.waitKey(30 if paused else args.delay) & 0xFF
 
-            if key in (ord("0"), ord("1"), ord("2")):
-                cur_label = int(chr(key))
+            if key in (ord("0"), ord("1"), ord("2"), ord("3")):
+                cur_label = -1 if key == ord("3") else int(chr(key))
                 labels[idx] = cur_label
-            elif key == ord(" "):  # 재생 / 일시정지
+            elif key == ord(" "):
                 if idx == total - 1:
                     paused = True
                 else:
                     paused = not paused
-            elif key in (ord("a"), ord("A"), ord(",")):  # 1프레임 뒤로 (일시정지)
+            elif key in (ord("a"), ord("A"), ord(",")):
                 paused = True
                 idx = max(0, idx - 1)
-            elif key in (ord("d"), ord("D"), ord(".")):  # 1프레임 앞으로 (일시정지)
+            elif key in (ord("d"), ord("D"), ord(".")):
                 paused = True
                 idx = min(total - 1, idx + 1)
-            elif key in (ord("r"), ord("R")):  # 현재 영상 처음부터 다시
+            elif key in (ord("r"), ord("R")):
                 labels = [0] * total
                 idx = 0
                 cur_label = 0
                 paused = True
-            elif key in (13, 10):  # Enter: 저장 후 다음 영상
+            elif key in (13, 10):
                 saved[rel_key] = {"src_fps": src_fps, "labels": labels}
                 save_json(LABELS_JSON_PATH, saved)
-                cnt = np.bincount(labels, minlength=3)
-                print(f"[저장] {rel_key} -> N:{cnt[0]}, Fg:{cnt[1]}, Fn:{cnt[2]}")
+                arr = np.array(labels, dtype=np.int64)
+                n0, n1, n2, n_ign = np.sum(arr == 0), np.sum(arr == 1), np.sum(arr == 2), np.sum(arr < 0)
+                print(f"[저장] {rel_key} -> N:{n0}, Fg:{n1}, Fn:{n2}, Ignore:{n_ign}")
                 break
-            elif key in (ord("s"), ord("S")):  # 이번 영상 건너뛰기
+            elif key in (ord("s"), ord("S")):
                 print(f"[건너뜀] {rel_key}")
                 break
-            elif key in (ord("q"), ord("Q"), 27):  # Q / ESC: 종료 (지금까지 저장 유지)
+            elif key in (ord("q"), ord("Q"), 27):
                 cv2.destroyAllWindows()
                 print(f"[중단] 현재까지 총 {len(saved)}개 저장됨 -> {LABELS_JSON_PATH}")
                 return

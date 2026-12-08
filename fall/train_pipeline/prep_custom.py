@@ -88,6 +88,7 @@ def main():
     save_dict = {}
     rel_keys, subjects = [], []
     total_counts = np.zeros(3, dtype=np.int64)
+    total_ignore = 0
     valid_idx = 0
 
     for rel_key, item in tqdm(sorted(saved_labels.items()), desc="커스텀 10FPS 관절 & 피처 추출"):
@@ -117,7 +118,11 @@ def main():
         save_dict[f"y_{valid_idx}"] = y_seq
         rel_keys.append(rel_key)
         subjects.append(parse_subject_id(rel_key))
-        total_counts += np.bincount(y_seq, minlength=3)
+
+        valid_y = y_seq[y_seq >= 0]
+        if len(valid_y) > 0:
+            total_counts += np.bincount(valid_y, minlength=3)
+        total_ignore += int(np.sum(y_seq < 0))
         valid_idx += 1
 
     save_dict["n_videos"] = np.array(valid_idx, dtype=np.int64)
@@ -128,7 +133,10 @@ def main():
     print(f"\n[완료] {OUT_NPZ} 저장됨")
     print(f"  - 유효 커스텀 영상 수: {valid_idx}개")
     print(f"  - 피험자별 영상 수: { {s: subjects.count(s) for s in sorted(set(subjects))} }")
-    print(f"  - 클래스별 프레임 수: Normal(0)={total_counts[0]}, Falling(1)={total_counts[1]}, Fallen(2)={total_counts[2]}")
+    print(
+        f"  - 클래스별 프레임 수: Normal(0)={total_counts[0]}, "
+        f"Falling(1)={total_counts[1]}, Fallen(2)={total_counts[2]}, Ignore(-1)={total_ignore}"
+    )
 
 
 if __name__ == "__main__":
