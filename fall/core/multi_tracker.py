@@ -19,6 +19,7 @@ core/multi_tracker.py
 from collections import deque
 from dataclasses import dataclass, field
 import numpy as np
+from core.kpt_smoother import KeypointOneEuroFilter
 
 from configs.config import (
     WINDOW_SIZE,
@@ -158,6 +159,7 @@ class PersonTrack:
     box: np.ndarray
     dq: deque = field(default_factory=lambda: deque(maxlen=WINDOW_SIZE))
     tracker: FallStateTracker = field(default_factory=FallStateTracker)
+    smoother: KeypointOneEuroFilter = field(default_factory=KeypointOneEuroFilter)
     prev_head_y: float | None = None
     missed: int = 0
     # [버그 수정] 신규 트랙 생성 직후 `_step_matched_track`에서 `hits += 1`이 호출되므로
@@ -440,8 +442,11 @@ class MultiPersonFallManager:
         tr.missed = 0
         tr.hits += 1
 
-        # 1) 38D 피처 및 기하 정보 추출: (17, 3) -> feat_38 (38,), geom (dict), next_head_y
-        feat_38, geom, tr.prev_head_y = self.feature_fn(d_kpts, tr.prev_head_y)
+        # 0) 트랙별 One Euro Filter로 관절 지터(팍팍 튀는 현상) 스무딩
+        smooth_kpts = tr.smoother(d_kpts, frame_ts)
+
+        # 1) 피처 및 기하 정보 추출 (스무딩된 관절 좌표 사용)
+        feat_38, geom, tr.prev_head_y = self.feature_fn(smooth_kpts, tr.prev_head_y)
 
         # 2) 유효 관절 프레임만 시계열 버퍼(dq)에 반영
         # [설계 의도]
