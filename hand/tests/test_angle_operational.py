@@ -101,10 +101,10 @@ class OperationalRunnerTests(unittest.TestCase):
         verifier = Mock(return_value=True)  # Synthetic evidence ONLY in this test.
         sender, _ = self.run_pipeline(verifier=verifier)
         updates = sender.update.call_args_list
-        self.assertEqual(len(updates), 3)
-        self.assertEqual([c.kwargs['signal']['inner'] for c in updates], [False, True, True])
+        self.assertEqual(len(updates), 2)
+        self.assertEqual([c.kwargs['signal']['inner'] for c in updates], [True, True])
         self.assertTrue(all(c.args[0] == 'inner' for c in updates))
-        self.assertEqual([c.kwargs['observed_at'] for c in updates], [11., 11.1, 11.2])
+        self.assertEqual([c.kwargs['observed_at'] for c in updates], [11.1, 11.2])
         verifier.assert_called()
 
     def test_trial_ignores_even_injected_verifier(self):
@@ -131,7 +131,8 @@ class OperationalRunnerTests(unittest.TestCase):
         sender, preview = self.run_pipeline(fault='clear')
         self.assertEqual(sender.update.call_count, 2)
         self.assertTrue(sender.update.call_args.kwargs['signal']['inner'])
-        self.assertEqual(preview.submit.call_args.args[5], 'inner')
+        self.assertEqual(preview.submit.call_args.args[5], 'none')
+        self.assertEqual(sender.update.call_args.args[:4], ('none', 0, 0, 0))
 
     def test_short_wait_keeps_confirmation_and_does_not_invalidate(self):
         sender, _ = self.run_pipeline(fault='wait')
@@ -170,7 +171,7 @@ class OperationalRunnerTests(unittest.TestCase):
                       'interrupted', 'exception'):
             with self.subTest(fault=fault):
                 sender, _ = self.run_pipeline(verifier=Mock(return_value=True), fault=fault)
-                self.assertEqual(sender.update.call_count, 2)
+                self.assertEqual(sender.update.call_count, 1)
                 # After the last successful update only invalidation/close occurs.
                 calls = sender.method_calls
                 last_update = max(i for i, c in enumerate(calls) if c[0] == 'update')
@@ -242,6 +243,52 @@ class PiCCompatibilityTests(unittest.TestCase):
                 self.assertEqual(sim.level, (3, 'hand_inner'))
             if now == 11.4:
                 self.assertEqual(sim.level, (3, 'hand_inner'))
+
+    def test_current_zones_with_held_inner_keep_online_and_block_pi_c_restart(self):
+        from hand.tests.test_angle_decisions import DecisionTests
+        from hand.runtime.angle_zone_runtime import AngleDecisionRuntime
+        decision = DecisionTests()
+        decision.setUp()
+        # Alignment success alone must not authorize restart/clearance.
+        decision.gate = AngleDecisionRuntime(Mock(return_value=True))
+        sim = self.simulation()
+        decision.settle('inner', start=10.)
+        statuses = []
+        sequence = ('inner', 'middle', 'visible', 'none', 'none',
+                    'visible', 'middle', 'inner', 'inner')
+        for index, zone in enumerate(sequence):
+            now = 11.1 + index * .25
+            result = decision.step(now, zone)
+            hands = int(zone != 'none')
+            with patch.object(harness.mqtt_runtime.time, 'monotonic', return_value=now):
+                self.sender.update(result[0], hands, result[1], result[2],
+                                   signal=decision.gate.signal, observed_at=now)
+            self.tick(now)
+            for call in self.client.publish.call_args_list:
+                if call.args[0] == HAND:
+                    packet = json.loads(call.args[1])
+                    self.assertEqual(packet['zone'], zone)
+                    self.assertEqual(packet['hands'], hands)
+                    self.assertEqual(packet['danger_pixels'], result[1])
+                    self.assertEqual(packet['warning_pixels'], result[2])
+                    self.assertTrue(packet['signal']['inner'])
+                    self.assertIsNone(check(packet, SCHEMA[HAND]))
+                    self.assertEqual(call.kwargs, {'qos': 0, 'retain': False})
+                elif call.args[0] == self.sender.STATUS_TOPIC:
+                    statuses.append(call.args[1])
+            self.feed_publications(sim)
+            sim.central.cmd_start = True
+            sim.run(.25)
+            self.assertEqual(sim.level, (3, 'hand_inner'))
+            self.assertNotIn('UNLOCK', sim.esp.sent)
+            self.assertNotIn('START', sim.esp.sent)
+        self.assertEqual(statuses, ['online'])
+        self.tick(now + self.sender.STALE_SEC)
+        self.client.publish.assert_called_with(self.sender.STATUS_TOPIC, 'offline',
+                                               qos=1, retain=True)
+        self.feed_publications(sim)
+        sim.run(.25)
+        self.assertEqual(sim.level, (3, 'device_error'))
 
 
     def feed_publications(self, simulation):

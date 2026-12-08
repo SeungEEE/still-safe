@@ -19,7 +19,7 @@ class DecisionTests(unittest.TestCase):
         self.motion = Motion("stationary", (30, 135))
         self.tracker = AngleZoneTracker()
         self.alignment = Mock(return_value=True)
-        self.gate = AngleDecisionRuntime(self.alignment)
+        self.gate = AngleDecisionRuntime(self.alignment, clearance_check=Mock(return_value=True))
 
     def step(self, now, zone="inner", motion=None, received_at=None):
         motion = self.motion if motion is None else motion
@@ -75,10 +75,10 @@ class DecisionTests(unittest.TestCase):
             self.assertIsNone(self.gate.signal)
             self.assertEqual(self.step(1.1)[0], 'inner')
             self.assertTrue(self.gate.signal['inner'])
-            self.assertEqual(self.step(1.2, 'none'), ('inner', 0, 0))
+            self.assertEqual(self.step(1.2, 'none'), ('none', 0, 0))
             self.assertTrue(self.gate.signal['inner'])
-            self.assertEqual(self.step(1.3, 'visible')[0], 'inner')
-            self.assertEqual(self.step(1.4, 'middle')[0], 'inner')
+            self.assertEqual(self.step(1.3, 'visible')[0], 'visible')
+            self.assertEqual(self.step(1.4, 'middle')[0], 'middle')
             self.assertEqual(self.gate.signal, {'inner': True, 'middle': True})
 
     def test_invalid_motion_geometry_and_stale_inference_reset_streak(self):
@@ -95,13 +95,13 @@ class DecisionTests(unittest.TestCase):
         self.assertIn("DUPLICATE", self.gate.reason)
 
     def test_held_warning_escalates_and_only_verified_clearance_releases(self):
-        self.gate = AngleDecisionRuntime(self.alignment)
+        self.gate = AngleDecisionRuntime(self.alignment, clearance_check=Mock(return_value=True))
         self.alignment.return_value = False
         self.assertEqual(self.settle('middle')[0], 'middle')
-        self.assertEqual(self.step(1.1, 'none'), ('middle', 0, 0))
-        self.assertEqual(self.step(1.2, 'inner')[0], 'middle')
+        self.assertEqual(self.step(1.1, 'none'), ('none', 0, 0))
+        self.assertEqual(self.step(1.2, 'inner')[0], 'inner')
         self.assertEqual(self.step(1.3, 'inner')[0], 'inner')
-        self.assertEqual(self.step(1.4, 'visible'), ('inner', 0, 0))
+        self.assertEqual(self.step(1.4, 'visible'), ('visible', 0, 0))
         self.alignment.return_value = True
         self.assertEqual(self.step(1.5, 'none'), ('none', 0, 0))
         self.assertEqual(self.gate.signal, {'inner': False, 'middle': False})
@@ -111,7 +111,7 @@ class DecisionTests(unittest.TestCase):
     def test_hazard_hold_is_discarded_on_motion_and_requires_settling(self):
         self.gate = AngleDecisionRuntime()
         self.settle('middle')
-        self.assertEqual(self.step(1.1, 'none')[0], 'middle')
+        self.assertEqual(self.step(1.1, 'none')[0], 'none')
         self.assertIsNone(self.step(1.2, motion=Motion('moving', (30, 135))))
         self.assertFalse(any(self.gate.held_signal.values()))
         self.assertIsNone(self.settle('none', start=1.3))
@@ -141,6 +141,52 @@ class DecisionTests(unittest.TestCase):
         self.alignment.return_value = True
         self.assertEqual(self.step(1.4, 'none')[0], 'none')
         self.assertEqual(self.gate.signal, {'inner': False, 'middle': False})
+
+    def test_alignment_alone_and_invalid_interlock_approval_cannot_clear(self):
+        for approval in (None, Mock(return_value=False), Mock(return_value=1),
+                         Mock(side_effect=RuntimeError('approval lost'))):
+            with self.subTest(approval=approval):
+                self.gate = AngleDecisionRuntime(self.alignment, clearance_check=approval)
+                self.assertIsNone(self.settle('none'))
+                self.assertIn('INTERLOCK', self.gate.reason)
+                self.assertIsNone(self.step(1.1, 'inner'))
+                self.step(1.2, 'inner')
+                for now, zone in ((1.3, 'none'), (1.4, 'inner'),
+                                  (1.5, 'middle'), (1.6, 'visible'), (1.7, 'none')):
+                    result = self.step(now, zone)
+                    self.assertEqual(result, self.tracker.candidate)
+                    self.assertTrue(self.gate.signal['inner'])
+
+    def test_verified_alignment_cannot_clear_held_inner_on_first_overlap(self):
+        approval = Mock(return_value=False)
+        self.gate = AngleDecisionRuntime(self.alignment, clearance_check=approval)
+        self.settle('inner')
+        self.step(1.1, 'inner')
+        self.step(1.2, 'none')  # A missed inference resets the two-frame streak.
+        self.assertEqual(self.gate.inner_streak, 0)
+        approval.return_value = True
+        self.tracker.update(self.frame, self.motion, 1.3)
+        mask = np.zeros((480, 640), bool)
+        y, x = np.argwhere(self.tracker.danger)[0]
+        mask[y, x] = True  # Even one remaining overlap pixel blocks release.
+        self.tracker.classify(mask)
+        self.assertEqual(self.gate.evaluate(self.tracker, self.frame, self.motion,
+                                           1.3, 1.3), ('inner', 1, 0))
+        self.assertEqual(self.gate.inner_streak, 1)
+        self.assertTrue(self.gate.signal['inner'])
+        self.assertEqual(self.step(1.4, 'middle')[0], 'middle')
+        self.assertEqual(self.gate.signal, {'inner': False, 'middle': True})
+
+    def test_approved_observation_sequence_and_independent_signals(self):
+        self.settle('none')
+        sequence = ('none', 'visible', 'middle', 'inner', 'inner',
+                    'middle', 'visible', 'none')
+        for index, zone in enumerate(sequence):
+            result = self.step(1.1 + index * .1, zone)
+            self.assertEqual(result, self.tracker.candidate)
+            self.assertEqual(result[0], zone)
+            self.assertEqual(self.gate.signal,
+                             {'inner': index == 4, 'middle': zone == 'middle'})
 
 
 class AngleMQTTTests(unittest.TestCase):

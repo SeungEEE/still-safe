@@ -131,8 +131,10 @@ class AngleDecisionRuntime:
 
     alignment_check(frame, motion, zones) must provide current physical evidence;
     command-angle stability alone never authorizes safe clearance. Without physical
-    evidence confirmed hazard signals remain held on fresh valid frames until
-    verified clearance or invalidation, never an all-clear packet.
+    evidence confirmed hazard signals remain held on fresh valid frames.
+    clearance_check(frame, motion, zones) additionally requires installation-
+    validated independent interlock/reset approval; alignment alone cannot clear.
+    Neither callback has a permissive default. zone always describes this frame.
     """
     SETTLE_SEC = 1.0
     STABLE_FRAMES = 5
@@ -140,8 +142,9 @@ class AngleDecisionRuntime:
     SOURCE_TIMEOUT = 2.0
     READY_REASON = "VALIDATED"
 
-    def __init__(self, alignment_check=None):
+    def __init__(self, alignment_check=None, *, clearance_check=None):
         self.alignment_check = alignment_check
+        self.clearance_check = clearance_check
         self.invalidate()
 
     def invalidate(self, reason="DECISION UNAVAILABLE"):
@@ -176,11 +179,12 @@ class AngleDecisionRuntime:
             self.inner_streak = 0
             return None
         aligned = self._pose_evidence(frame, motion, tracker.zones)
+        clearance = aligned and self._clearance_evidence(frame, motion, tracker.zones)
         zone, danger, warning = tracker.candidate
         self.inner_streak = self.inner_streak + 1 if danger else 0
         signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
                   "middle": warning > 0}
-        if not aligned:
+        if not clearance:
             # Pi C uses signal, not zone, for restart permission. With no
             # physical clearance, retain confirmed hazards on fresh frames.
             # A first inner hit must not become a new warning-only decision.
@@ -188,12 +192,16 @@ class AngleDecisionRuntime:
                 self.held_signal = {key: self.held_signal[key] or signal[key]
                                     for key in signal}
             if not any(self.held_signal.values()):
-                self.reason = "PHYSICAL ALIGNMENT UNVERIFIED / CLEARANCE BLOCKED"
+                self.reason = ("PHYSICAL ALIGNMENT UNVERIFIED / CLEARANCE BLOCKED" if not aligned
+                               else "INTERLOCK APPROVAL UNVERIFIED / CLEARANCE BLOCKED")
                 return None
             signal = dict(self.held_signal)
-            zone = "inner" if signal["inner"] else "middle"
-            self.reason = "PHYSICAL ALIGNMENT UNVERIFIED / HAZARD ONLY"
+            self.reason = ("PHYSICAL ALIGNMENT UNVERIFIED / HAZARD ONLY" if not aligned
+                           else "INTERLOCK APPROVAL UNVERIFIED / HAZARD ONLY")
         else:
+            # Confirmation gates new hazards, never removal of an existing one
+            # while its overlap remains (including after a missed detection).
+            signal["inner"] |= self.held_signal["inner"] and danger > 0
             self.held_signal = dict(signal)
             self.reason = self.READY_REASON
         self.signal = signal
@@ -203,5 +211,12 @@ class AngleDecisionRuntime:
         try:
             return (self.alignment_check is not None
                     and self.alignment_check(frame, motion, zones) is True)
+        except Exception:
+            return False
+
+    def _clearance_evidence(self, frame, motion, zones):
+        try:
+            return (self.clearance_check is not None
+                    and self.clearance_check(frame, motion, zones) is True)
         except Exception:
             return False
