@@ -420,6 +420,8 @@ def parse_args(argv=None):
                       help="offline trial (default); no real MQTT connection")
     mode.add_argument("--operational", dest="test_mode", action="store_false",
                       help="connect to Pi C; physical alignment still required")
+    parser.add_argument("--test-broker", action="store_true",
+                        help="bench only: publish command-angle results to the Pi A loopback broker")
     parser.set_defaults(test_mode=True)
     parser.add_argument("--alignment-check", metavar="MODULE:FUNCTION",
                         help="trusted installed physical verifier; absent = offline")
@@ -427,7 +429,10 @@ def parse_args(argv=None):
                         help="explicit comparison only; default keeps OpenCV settings")
     parser.add_argument("--thread-info", action="store_true",
                         help="print thread configuration and exit without hardware")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.test_broker and (not args.test_mode or args.alignment_check is not None):
+        parser.error("--test-broker requires test mode without --alignment-check")
+    return args
 
 
 def load_alignment_check(spec):
@@ -449,9 +454,12 @@ def load_alignment_check(spec):
 
 
 def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
-         conf=CONF, alignment_check=None, opencv_threads=None, thread_info=False):
+         conf=CONF, alignment_check=None, opencv_threads=None, thread_info=False,
+         test_broker=False):
     if type(test_mode) is not bool:
         raise ValueError("test_mode must be a bool")
+    if type(test_broker) is not bool or (test_broker and (not test_mode or alignment_check is not None)):
+        raise ValueError("test_broker requires test mode without an alignment verifier")
     conf = confidence(conf)
     report_threads(opencv_threads)
     if thread_info:
@@ -466,9 +474,15 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
     sender = worker = preview = picam2 = None
     servers = []
     tracker = AngleZoneTracker(AngleZones(calibration))
-    decisions = AngleDecisionRuntime(verifier)
+    if test_broker:
+        from hand.runtime.angle_zone_runtime import CommandAngleTestRuntime
+        from hand.runtime.hand_mqtt_runtime import LocalBrokerHandTest
+        decisions = CommandAngleTestRuntime()
+    else:
+        decisions = AngleDecisionRuntime(verifier)
     tracker.operational = not test_mode
-    print("[TEST] MQTT local only; decisions disabled" if test_mode else
+    print("[BENCH] Command angles; MQTT to local broker; roller power must be isolated" if test_broker else
+          "[TEST] MQTT local only; decisions disabled" if test_mode else
           "[OPERATIONAL] Pi C MQTT enabled; physical alignment required", flush=True)
     if not test_mode and verifier is None:
         print("[BLOCKED] No physical alignment verifier; status stays offline", flush=True)
@@ -487,8 +501,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
         picam2.start()
         print("준비 중 — 3초 후 시작합니다.", flush=True)
         time.sleep(3)
-        # Test mode never connects to the operational broker, including status.
-        sender = HandMQTT(test_mode=test_mode)
+        sender = LocalBrokerHandTest() if test_broker else HandMQTT(test_mode=test_mode)
         worker = CameraWorker(picam2, imx500)
         worker.start()
         preview = PreviewWorker(worker, fps=30)
@@ -533,14 +546,12 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             if packet is None:
                 decisions.invalidate("INFERENCE INTERRUPTED")
                 sender.invalidate()
-                if now - last_output > 2:
+                expired = now - last_output > decisions.SOURCE_TIMEOUT
+                if expired:
                     tracker.invalidate()
-                    sender.invalidate()
-                    if last_frame is not None:
-                        empty = np.zeros(last_frame.shape[:2], dtype=bool)
-                        preview.submit(
-                            last_frame, empty, np.empty((0, 4)), [], tracker, None,
-                        )
+                if last_frame is not None and (expired or test_broker):
+                    empty = np.zeros(last_frame.shape[:2], dtype=bool)
+                    preview.submit(last_frame, empty, np.empty((0, 4)), [], tracker, None)
                 continue
             last_output = now
             outputs, frame, received_at = packet
@@ -628,7 +639,10 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             stage_times["MQTT 갱신 요청"].append(
                 (post_end - classify_end) * 1000
             )
-            display_zone = preview_zone(tracker, current_motion, received_at, now)
+            if test_broker:
+                display_zone = None if result is None else result[0]
+            else:
+                display_zone = preview_zone(tracker, current_motion, received_at, now)
             preview.submit(frame, mask, boxes, keep, tracker, display_zone)
             ended = time.perf_counter()
             perf_post.append((post_end - started) * 1000)

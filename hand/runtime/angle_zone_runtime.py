@@ -137,6 +137,7 @@ class AngleDecisionRuntime:
     STABLE_FRAMES = 5
     INNER_CONFIRM_FRAMES = 2  # archive/hand_video_mqtt.py contract
     SOURCE_TIMEOUT = 2.0
+    READY_REASON = "VALIDATED"
 
     def __init__(self, alignment_check=None):
         self.alignment_check = alignment_check
@@ -172,12 +173,7 @@ class AngleDecisionRuntime:
             self.reason = "SETTLING"
             self.inner_streak = 0
             return None
-        try:
-            aligned = (self.alignment_check is not None
-                       and self.alignment_check(frame, motion, tracker.zones) is True)
-        except Exception:
-            aligned = False
-        if not aligned:
+        if not self._pose_evidence(frame, motion, tracker.zones):
             self.inner_streak = 0
             self.reason = "PHYSICAL ALIGNMENT UNVERIFIED"
             return None
@@ -185,5 +181,21 @@ class AngleDecisionRuntime:
         self.inner_streak = self.inner_streak + 1 if danger else 0
         self.signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
                        "middle": warning > 0}
-        self.reason = "VALIDATED"
+        self.reason = self.READY_REASON
         return zone, danger, warning
+
+    def _pose_evidence(self, frame, motion, zones):
+        try:
+            return (self.alignment_check is not None
+                    and self.alignment_check(frame, motion, zones) is True)
+        except Exception:
+            return False
+
+
+class CommandAngleTestRuntime(AngleDecisionRuntime):
+    """Reuse the timing gates for the isolated bench transport."""
+
+    READY_REASON = "COMMAND ANGLES ONLY"
+
+    def _pose_evidence(self, frame, motion, zones):
+        return True  # The preceding gates establish command-angle stability only.

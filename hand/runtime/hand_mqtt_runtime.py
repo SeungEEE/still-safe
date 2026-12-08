@@ -29,6 +29,7 @@ class TrialMQTTClient:
 class HandMQTT:
     """연결 여부와 판정 유효성을 분리해 신선한 판정 전에는 offline을 유지한다."""
     HOST = "192.168.10.10"
+    CLIENT_ID = "stillsafe-hand-ycw2644"
     DATA_TOPIC = "stillsafe/hand"
     STATUS_TOPIC = "stillsafe/status/hand"
     HEARTBEAT_SEC = 1.0
@@ -57,7 +58,7 @@ class HandMQTT:
 
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
-            client_id="stillsafe-hand-ycw2644",
+            client_id=self.CLIENT_ID,
         )
         self.client.will_set(
             self.STATUS_TOPIC, "offline", qos=1, retain=True
@@ -217,3 +218,10 @@ class HandMQTT:
         finally:
             self.client.disconnect()
             self.client.loop_stop()
+
+
+class LocalBrokerHandTest(HandMQTT):
+    """Same wire contract on the Pi A loopback broker, separate from Pi C."""
+
+    HOST = "127.0.0.1"
+    CLIENT_ID = "stillsafe-hand-bench"

@@ -40,6 +40,107 @@ cd /home/linux/stillsafe-team
 
 `installation_alignment:check_physical_alignment`는 **아직 존재하지 않는 설치 모듈의 예시 이름**이다. 검증된 실제 모듈명으로 교체해야 한다. 없는 모듈·함수나 잘못된 설정은 시작 오류이며 허용적으로 대체하지 않는다. `--test-mode`와 `--operational` 동시 선택은 오류다. 원본은 `http://<Pi-A-IP>:8000/`, 관제는 `http://<Pi-A-IP>:8001/`이다.
 
+## 롤러 전원 차단 시험
+
+롤러 구동 전원을 물리적으로 차단한 상태에서 `--test-mode --test-broker`를 사용한다. Pi A는 자체 브로커의 `127.0.0.1:1883`에만 접속해 실제 IMX500 결과를 기존 `stillsafe/hand`와 `stillsafe/status/hand`로 보낸다. 시험 브로커는 Pi C 운영 브로커와 연결하지 않는다. Pi C의 시험 중앙 프로세스는 TCP 가짜 ESP32에만 연결한다. 시험 옵션을 `--operational` 또는 `--alignment-check`와 조합하면 실행이 거부된다.
+
+### Pi A 설정
+
+Pi A(`192.168.10.11`)의 기존 서비스가 읽는 작업 트리에 세 Python 런타임 변경을 반영한다. `systemctl cat stillsafe-hand stillsafe-tilt`로 실제 작업 경로와 기존 설정을 확인한다. 아래 명령은 Mosquitto가 설치되어 있고 Pi A의 1883과 9001이 비어 있는 시험 LAN을 기준으로 한다. 포트는 `sudo ss -ltnp`로 먼저 확인한다. Pi C의 기존 Mosquitto 설정은 그대로 둔다.
+
+```sh
+sudo tee /etc/mosquitto/stillsafe-bench.conf >/dev/null <<'EOF'
+allow_anonymous true
+persistence false
+listener 1883 127.0.0.1
+listener 1883 192.168.10.11
+listener 9001 192.168.10.11
+protocol websockets
+EOF
+
+sudo tee /etc/systemd/system/stillsafe-bench-broker.service >/dev/null <<'EOF'
+[Unit]
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=mosquitto
+ExecStart=/usr/sbin/mosquitto -c /etc/mosquitto/stillsafe-bench.conf
+Restart=on-failure
+RestartSec=2
+EOF
+
+sudo install -d /etc/systemd/system/stillsafe-hand.service.d /etc/systemd/system/stillsafe-tilt.service.d
+sudo tee /etc/systemd/system/stillsafe-hand.service.d/90-bench.conf >/dev/null <<'EOF'
+[Unit]
+Requires=stillsafe-bench-broker.service
+Wants=stillsafe-tilt.service
+After=stillsafe-bench-broker.service stillsafe-tilt.service
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/python3 -u -m hand.imx500_angle_integrated_320 --test-mode --test-broker --conf 0.75 --opencv-threads 1
+EOF
+
+sudo tee /etc/systemd/system/stillsafe-tilt.service.d/90-bench.conf >/dev/null <<'EOF'
+[Unit]
+After=stillsafe-bench-broker.service
+
+[Service]
+Environment=MQTT_HOST=127.0.0.1
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl stop stillsafe-hand
+sudo systemctl start stillsafe-bench-broker
+sudo systemctl restart stillsafe-tilt
+sudo systemctl start stillsafe-hand
+sudo systemctl status stillsafe-bench-broker stillsafe-tilt stillsafe-hand
+journalctl -u stillsafe-hand -f
+```
+
+기존 hand/tilt의 enabled 설정을 유지한다. 재부팅하면 hand의 의존성으로 시험 브로커가 시작된다. tilt가 중앙 지령각 `(30, 135)`로 초기화하고 정지 상태를 발행하면 hand가 구역을 자동 생성한다. 정지 중 구역 마스크를 재사용하고, 이동 시 판정을 보류한다. 정지 후 동일 자세 1초 및 새 추론 5프레임을 충족해야 발행을 재개한다. `signal.inner`는 유효한 위험 교차가 2프레임 연속일 때 켜진다.
+
+### Pi C 확인
+
+Pi C(`192.168.10.10`)의 기존 웹 서비스는 그대로 사용한다. Pi C 저장소 루트에서 다음 두 명령을 별도 터미널로 실행한다.
+
+```sh
+.venv/bin/python -m tools.fake_esp32
+```
+
+```sh
+MQTT_HOST=192.168.10.11 ESP32_PORT=socket://127.0.0.1:7000 LOG_DIR="${XDG_RUNTIME_DIR:-/tmp}/stillsafe-bench-logs" .venv/bin/python -m central.main
+```
+
+브라우저에서 아래 주소를 연다. 운영 키오스크 URL의 `control=1`은 붙이지 않는다. 방향 버튼은 `admin=1`로 사용한다.
+
+```text
+http://192.168.10.10:8080/?view=screen&admin=1&mqtt=ws://192.168.10.11:9001&cam_a=http://192.168.10.11:8000/stream.mjpg&cam_a_view=http://192.168.10.11:8001/stream.mjpg
+```
+
+Pi B 없이도 손 카드와 8001 영상으로 손 위치를 확인할 수 있다. Pi B 입력이 없으면 중앙 배너는 기존 규칙에 따라 장치 이상을 표시한다. 이동·안정화 중에는 8001 영상이 `UNAVAILABLE`을 표시하고 MQTT 판정이 중단된다. 기존 웹 손 카드는 최대 3초의 수신 타임아웃을 적용한다. 시험 브로커의 실제 데이터는 다음 명령으로 확인한다.
+
+```sh
+mosquitto_sub -h 192.168.10.11 -v -t stillsafe/hand -t stillsafe/status/hand
+```
+
+### 복구
+
+Pi C에서 시험 중앙과 가짜 ESP32를 각각 Ctrl+C로 종료한 뒤 기존 관제 URL을 다시 연다. Pi A에서는 이 절차로 만든 drop-in만 제거한다.
+
+```sh
+sudo systemctl stop stillsafe-hand
+sudo rm -f /etc/systemd/system/stillsafe-hand.service.d/90-bench.conf /etc/systemd/system/stillsafe-tilt.service.d/90-bench.conf
+sudo systemctl daemon-reload
+sudo systemctl stop stillsafe-bench-broker
+sudo systemctl restart stillsafe-tilt
+sudo systemctl start stillsafe-hand
+systemctl show stillsafe-hand -p ExecStart
+```
+
+복구한 `--operational` 실행은 물리 정렬 검증기 없이는 계속 offline이다.
+
 ## alignment_check 분석과 구현 계약
 
 호출 관계는 `main → AngleDecisionRuntime.evaluate → alignment_check(frame, motion, zones)`다. 기존 코드는 Python 호출 인자로만 검증기를 주입할 수 있었고 CLI에는 연결 경로가 없었다. 이제 운영 모드에서 `--alignment-check MODULE:FUNCTION`을 import하여 같은 게이트에 전달한다. 시험 모드는 검증기를 전달해도 사용하지 않는다.
