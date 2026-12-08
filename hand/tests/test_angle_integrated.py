@@ -208,8 +208,7 @@ class AngleIntegrationTests(unittest.TestCase):
         sender.update.assert_not_called()
         self.assertGreaterEqual(sender.invalidate.call_count, 3)
         candidate = snapshots[0][1]
-        self.assertEqual(preview.submit.call_args_list[0].args[-1],
-                         candidate[0] if candidate is not None else None)
+        self.assertIsNone(preview.submit.call_args_list[0].args[-1])
         self.assertIsNone(preview.submit.call_args_list[1].args[-1])
         sender.close.assert_called_once()
         camera.close.assert_called_once()
@@ -263,7 +262,7 @@ class AngleIntegrationTests(unittest.TestCase):
              patch.object(pipeline.cv2, 'drawContours', wraps=cv2.drawContours) as contours:
             pipeline.draw_preview(self.frame, mask, boxes, list(range(count)), self.tracker,
                                   pipeline.preview_zone(self.tracker, motion, 10., 10.))
-        self.assertEqual(text.call_args.args[1], f'{label} | Hands: {count}')
+        self.assertEqual(text.call_args.args[1], f'CANDIDATE {label} | Hands: {count}')
         self.assertEqual(text.call_args.args[3:5], (cv2.FONT_HERSHEY_SIMPLEX, .65))
         self.assertEqual(rectangle.call_args.args[1], (10, 10))
         self.assertEqual(rectangle.call_args.args[3], banner_color)

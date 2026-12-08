@@ -17,7 +17,7 @@ from common.messages import SCHEMA, check
 
 
 class OperationalRunnerTests(unittest.TestCase):
-    def run_pipeline(self, *, test_mode=False, verifier=None, fault=None, test_broker=False):
+    def run_pipeline(self, *, test_mode=False, verifier=None, fault=None):
         sender, worker, preview, camera, device = [Mock() for _ in range(5)]
         clock = [10.]
         timeline = (10., 10.25, 10.5, 10.75, 11., 11.1, 11.2)
@@ -52,7 +52,10 @@ class OperationalRunnerTests(unittest.TestCase):
                 if fault == 'interrupted':
                     return None
             received = clock[0] - (3 if fault == 'stale' and clock[0] == 11.2 else 0)
-            return outputs(), frame, received
+            inference = outputs()
+            if fault == 'clear' and clock[0] == 11.2:
+                inference[1][:] = 0
+            return inference, frame, received
 
         worker.next_result.side_effect = next_result
         fake_camera = types.ModuleType('picamera2')
@@ -61,7 +64,6 @@ class OperationalRunnerTests(unittest.TestCase):
         fake_device.IMX500 = Mock(return_value=device)
         fake_mqtt = types.ModuleType('hand.runtime.hand_mqtt_runtime')
         fake_mqtt.HandMQTT = Mock(return_value=sender)
-        fake_mqtt.BenchHandMQTT = Mock(return_value=sender)
         with patch.dict(sys.modules, {'picamera2': fake_camera,
                                      'picamera2.devices': fake_device,
                                      'hand.runtime.hand_mqtt_runtime': fake_mqtt}), \
@@ -71,28 +73,22 @@ class OperationalRunnerTests(unittest.TestCase):
                 patch.object(pipeline, 'make_jpeg_source'), \
                 patch.object(pipeline, 'read_motion', side_effect=read), \
                 patch.object(pipeline.time, 'monotonic', side_effect=lambda: clock[0]), \
-                patch.object(pipeline.time, 'sleep'), patch('builtins.print'):
+                patch.object(pipeline.time, 'sleep'), patch('builtins.print') as log:
             if fault == 'exception':
                 with self.assertRaisesRegex(RuntimeError, 'camera failed'):
-                    pipeline.main(test_mode=test_mode, alignment_check=verifier,
-                                  test_broker=test_broker, confirm_physical_isolation=test_broker)
+                    pipeline.main(test_mode=test_mode, alignment_check=verifier)
             else:
                 try:
-                    pipeline.main(test_mode=test_mode, alignment_check=verifier,
-                                  test_broker=test_broker, confirm_physical_isolation=test_broker)
+                    pipeline.main(test_mode=test_mode, alignment_check=verifier)
                 except CalibrationError:
                     fake_mqtt.HandMQTT.assert_not_called()
                     camera.create_preview_configuration.assert_not_called()
                     raise
-        if test_broker:
-            fake_mqtt.BenchHandMQTT.assert_called_once_with()
-            fake_mqtt.HandMQTT.assert_not_called()
-        else:
-            fake_mqtt.HandMQTT.assert_called_once_with(test_mode=test_mode)
-            fake_mqtt.BenchHandMQTT.assert_not_called()
+        fake_mqtt.HandMQTT.assert_called_once_with(test_mode=test_mode)
         self.assertEqual([c.kwargs['port'] for c in start.call_args_list], [8000, 8001])
         sender.close.assert_called_once()
         camera.close.assert_called_once()
+        self.logs = [c.args[0] for c in log.call_args_list if c.args]
         return sender, preview
 
     def test_operational_settle_and_two_frame_confirmation(self):
@@ -111,56 +107,43 @@ class OperationalRunnerTests(unittest.TestCase):
         sender.update.assert_not_called()
         verifier.assert_not_called()
 
-    def test_bench_uses_real_pipeline_gates_and_only_its_transport(self):
-        sender, preview = self.run_pipeline(test_mode=True, test_broker=True)
-        updates = sender.update.call_args_list
-        self.assertEqual([c.kwargs['observed_at'] for c in updates], [11., 11.1, 11.2])
-        self.assertEqual([c.kwargs['signal']['inner'] for c in updates], [False, True, True])
-        self.assertEqual([c.args[5] for c in preview.submit.call_args_list[:5]],
-                         [None, None, None, None, 'inner'])
-        for fault in ('moving', 'missing', 'range', 'postprocess', 'stale', 'interrupted'):
-            with self.subTest(fault=fault):
-                sender, preview = self.run_pipeline(test_mode=True, test_broker=True, fault=fault)
-                self.assertEqual(sender.update.call_count, 2)
-                self.assertIsNone(preview.submit.call_args.args[5])
-
-    def test_bench_options_cannot_enable_operational_publishing(self):
-        for args in (['--operational'], ['--alignment-check', 'module:check']):
-            with self.subTest(args=args), self.assertRaises(SystemExit):
-                pipeline.parse_args(['--test-broker', '--confirm-physical-isolation', *args])
-        with self.assertRaises(ValueError):
-            pipeline.main(test_mode=False, test_broker=True, confirm_physical_isolation=True)
-
-    def test_bench_requires_explicit_confirmation_before_hardware_or_mqtt(self):
+    def test_obsolete_bench_switches_are_rejected(self):
         for option in ('--test-broker', '--confirm-physical-isolation'):
-            with self.subTest(option=option), self.assertRaises(SystemExit):
-                pipeline.parse_args([option])
-        with patch.object(pipeline, 'report_threads') as report:
-            with self.assertRaises(ValueError):
-                pipeline.main(test_broker=True)
-            report.assert_not_called()
-        args = pipeline.parse_args(['--test-mode', '--test-broker', '--confirm-physical-isolation'])
-        self.assertTrue(args.test_broker and args.confirm_physical_isolation)
+            with self.subTest(option=option), patch('sys.stderr'), self.assertRaises(SystemExit):
+                pipeline.parse_args(['--operational', option])
 
-    def test_bench_must_settle_and_reconfirm_after_return_to_same_pose(self):
-        sender, preview = self.run_pipeline(test_mode=True, test_broker=True,
-                                           fault='return_to_same_pose')
-        updates = sender.update.call_args_list
-        self.assertEqual([c.kwargs['observed_at'] for c in updates], [11., 11.1, 12.5, 12.6])
-        self.assertEqual([c.kwargs['signal']['inner'] for c in updates], [False, True, False, True])
-        self.assertTrue(all(c.args[5] is None for c in preview.submit.call_args_list[6:11]))
 
-    def test_operational_without_physical_verifier_stays_offline(self):
-        sender, _ = self.run_pipeline()
-        sender.update.assert_not_called()
+    def test_operational_without_physical_verifier_sends_confirmed_hazards(self):
+        sender, preview = self.run_pipeline()
+        self.assertEqual([c.kwargs['observed_at'] for c in sender.update.call_args_list], [11.1, 11.2])
+        self.assertTrue(all(c.kwargs['signal']['inner'] for c in sender.update.call_args_list))
+        self.assertEqual([c.args[5] for c in preview.submit.call_args_list],
+                         [None, None, None, None, None, 'inner', 'inner'])
         sender.invalidate.assert_called()
 
-    def test_operational_verifier_failure_never_becomes_safe(self):
+    def test_unverified_clear_never_sends_safe(self):
+        sender, preview = self.run_pipeline(fault='clear')
+        self.assertEqual(sender.update.call_count, 1)
+        self.assertTrue(sender.update.call_args.kwargs['signal']['inner'])
+        self.assertIsNone(preview.submit.call_args.args[5])
+
+    def test_unverified_faults_and_return_to_same_pose_require_resettling(self):
+        for fault in ('moving', 'missing', 'range', 'postprocess', 'stale', 'interrupted'):
+            with self.subTest(fault=fault):
+                sender, preview = self.run_pipeline(fault=fault)
+                self.assertEqual(sender.update.call_count, 1)
+                self.assertIsNone(preview.submit.call_args.args[5])
+        sender, preview = self.run_pipeline(fault='return_to_same_pose')
+        self.assertEqual([c.kwargs['observed_at'] for c in sender.update.call_args_list], [11.1, 12.6])
+        self.assertTrue(all(c.args[5] is None for c in preview.submit.call_args_list[6:12]))
+
+    def test_operational_verifier_failure_never_suppresses_confirmed_hazard(self):
         for verifier in (Mock(return_value=False), Mock(return_value=1),
                          Mock(side_effect=RuntimeError('evidence lost'))):
             with self.subTest(verifier=verifier):
                 sender, _ = self.run_pipeline(verifier=verifier)
-                sender.update.assert_not_called()
+                self.assertEqual(sender.update.call_count, 2)
+                self.assertTrue(all(c.kwargs['signal']['inner'] for c in sender.update.call_args_list))
 
     def test_operational_faults_discard_decision_and_cleanup(self):
         for fault in ('moving', 'missing', 'range', 'postprocess', 'stale',
@@ -196,20 +179,50 @@ class PiCCompatibilityTests(unittest.TestCase):
     setUp = harness.CommunicationTests.setUp
     tick = harness.CommunicationTests.tick
 
-    def test_bench_transport_uses_pi_c_with_existing_topics_and_schema(self):
-        with patch.object(harness.mqtt_runtime.threading, "Thread"):
-            self.sender = harness.mqtt_runtime.BenchHandMQTT()
-        self.client.connect_async.assert_called_with("192.168.10.10", 1883, keepalive=5)
-        harness.mqtt_runtime.mqtt.Client.assert_called_with(
-            harness.mqtt_runtime.mqtt.CallbackAPIVersion.VERSION2,
-            client_id="stillsafe-hand-bench",
-        )
-        self.client.will_set.assert_called_with("stillsafe/status/hand", "offline", qos=1, retain=True)
-        self.sender._on_connect(self.client, None, None, 0, None)
-        self.send(10., zone='inner', inner=True)
-        publication = [c for c in self.client.publish.call_args_list if c.args[0] == HAND][-1]
-        self.assertIsNone(check(json.loads(publication.args[1]), SCHEMA[HAND]))
-        self.assertEqual(publication.kwargs, {"qos": 0, "retain": False})
+    def test_operational_transport_keeps_existing_pi_c_contract(self):
+        self.client.connect_async.assert_called_with('192.168.10.10', 1883, keepalive=5)
+        self.client.will_set.assert_called_with('stillsafe/status/hand', 'offline', qos=1, retain=True)
+
+    def test_unverified_decisions_through_real_transport_never_allow_restart(self):
+        from hand.tests.test_angle_decisions import DecisionTests
+        from hand.runtime.angle_zone_runtime import AngleDecisionRuntime
+        decision = DecisionTests()
+        decision.setUp()
+        decision.gate = AngleDecisionRuntime()
+        sim = self.simulation()
+        self.send(9.)
+        self.feed_publications(sim)
+        sim.run(.1)
+        self.assertEqual(sim.level, (0, 'safe'))
+        for now, zone in ((10., 'none'), (10.25, 'none'), (10.5, 'none'),
+                          (10.75, 'none'), (11., 'inner'), (11.1, 'inner'),
+                          (11.2, 'none'), (11.3, 'visible'), (11.4, 'middle')):
+            result = decision.step(now, zone)
+            if result is None:
+                self.sender.invalidate()
+            else:
+                with patch.object(harness.mqtt_runtime.time, 'monotonic', return_value=now):
+                    self.sender.update(result[0], 1, result[1], result[2],
+                                       signal=decision.gate.signal, observed_at=now)
+            self.tick(now)
+            for c in self.client.publish.call_args_list:
+                if c.args[0] == HAND:
+                    payload = json.loads(c.args[1])
+                    self.assertIsNone(check(payload, SCHEMA[HAND]))
+                    self.assertTrue(any(payload['signal'].values()))
+            self.feed_publications(sim)
+            sim.central.cmd_start = True
+            sim.run(.1)
+            self.assertNotEqual(sim.level[0], 0)
+            self.assertNotIn('START', sim.esp.sent)
+            self.assertNotIn('UNLOCK', sim.esp.sent)
+            if now == 11.1:
+                self.assertEqual(sim.level, (3, 'hand_inner'))
+            if now in (11.2, 11.3):
+                self.assertEqual(sim.level, (3, 'device_error'))
+            if now == 11.4:
+                self.assertEqual(sim.level, (2, 'hand_middle'))
+
 
     def feed_publications(self, simulation):
         for c in self.client.publish.call_args_list:

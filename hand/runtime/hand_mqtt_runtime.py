@@ -218,9 +218,3 @@ class HandMQTT:
         finally:
             self.client.disconnect()
             self.client.loop_stop()
-
-
-class BenchHandMQTT(HandMQTT):
-    """Existing Pi C broker and wire contract, with a distinct client ID."""
-
-    CLIENT_ID = "stillsafe-hand-bench"

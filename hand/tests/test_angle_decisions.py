@@ -67,12 +67,19 @@ class DecisionTests(unittest.TestCase):
         self.settle("inner", start=1.4)
         self.assertFalse(self.gate.signal["inner"])
 
-    def test_physical_validation_required_and_exceptions_fail_closed(self):
+    def test_missing_failed_or_exception_evidence_allows_only_confirmed_hazards(self):
         for verifier in (None, Mock(return_value=False), Mock(side_effect=ValueError)):
             self.gate = AngleDecisionRuntime(verifier)
             self.assertIsNone(self.settle("inner"))
             self.assertIn("UNVERIFIED", self.gate.reason)
             self.assertIsNone(self.gate.signal)
+            self.assertEqual(self.step(1.1)[0], 'inner')
+            self.assertTrue(self.gate.signal['inner'])
+            self.assertIsNone(self.step(1.2, 'none'))
+            self.assertIsNone(self.gate.signal)
+            self.assertIsNone(self.step(1.3, 'visible'))
+            self.assertEqual(self.step(1.4, 'middle')[0], 'middle')
+            self.assertEqual(self.gate.signal, {'inner': False, 'middle': True})
 
     def test_invalid_motion_geometry_and_stale_inference_reset_streak(self):
         for motion in (Motion(), Motion("stationary", (66, 135)),
@@ -87,15 +94,29 @@ class DecisionTests(unittest.TestCase):
         self.assertIsNone(self.step(20.3, received_at=20.1))
         self.assertIn("DUPLICATE", self.gate.reason)
 
-    def test_pose_change_and_lost_physical_evidence_reset_confirmation(self):
+    def test_pose_change_resets_but_lost_evidence_keeps_positive_hazard(self):
         self.settle("inner")
         self.step(1.1)
         self.alignment.return_value = False
-        self.assertIsNone(self.step(1.2))
+        self.assertEqual(self.step(1.2)[0], 'inner')
+        self.assertTrue(self.gate.signal['inner'])
         self.alignment.return_value = True
         self.step(1.3)
-        self.assertFalse(self.gate.signal["inner"])
+        self.assertTrue(self.gate.signal["inner"])
         self.assertIsNone(self.step(1.4, motion=Motion("stationary", (31, 135))))
+
+    def test_loss_of_alignment_immediately_blocks_previous_clearance(self):
+        self.assertEqual(self.settle('none')[0], 'none')
+        self.alignment.return_value = False
+        self.assertIsNone(self.step(1.1, 'none'))
+        self.assertIsNone(self.gate.signal)
+        self.assertIsNone(self.step(1.2, 'both'))
+        self.assertIsNone(self.gate.signal)  # Never downgrade first inner hit.
+        self.assertEqual(self.step(1.3, 'both')[0], 'inner')
+        self.assertTrue(self.gate.signal['inner'])
+        self.alignment.return_value = True
+        self.assertEqual(self.step(1.4, 'none')[0], 'none')
+        self.assertEqual(self.gate.signal, {'inner': False, 'middle': False})
 
 
 class AngleMQTTTests(unittest.TestCase):

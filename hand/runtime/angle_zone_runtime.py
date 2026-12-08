@@ -1,7 +1,7 @@
 """Angle geometry and gated decisions. Commands are never physical feedback.
 
-Geometry remains available during movement; decisions additionally require fresh
-inference, stationary settling and an independent physical alignment verifier.
+Geometry remains available during movement. Decisions require fresh inference
+and stationary settling. Safe clearance additionally requires physical evidence.
 """
 import cv2
 import numpy as np
@@ -130,8 +130,8 @@ class AngleDecisionRuntime:
     """Decision gate independent of geometry caching and transport.
 
     alignment_check(frame, motion, zones) must provide current physical evidence;
-    command-angle stability alone never authorizes a decision. No default verifier
-    is supplied. Installed-camera validation is required before operational use.
+    command-angle stability alone never authorizes safe clearance. Without physical
+    evidence only positive hazard signals may be sent, never an all-clear packet.
     """
     SETTLE_SEC = 1.0
     STABLE_FRAMES = 5
@@ -173,15 +173,21 @@ class AngleDecisionRuntime:
             self.reason = "SETTLING"
             self.inner_streak = 0
             return None
-        if not self._pose_evidence(frame, motion, tracker.zones):
-            self.inner_streak = 0
-            self.reason = "PHYSICAL ALIGNMENT UNVERIFIED"
-            return None
+        aligned = self._pose_evidence(frame, motion, tracker.zones)
         zone, danger, warning = tracker.candidate
         self.inner_streak = self.inner_streak + 1 if danger else 0
-        self.signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
-                       "middle": warning > 0}
-        self.reason = self.READY_REASON
+        signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
+                  "middle": warning > 0}
+        if not aligned:
+            # Pi C uses signal, not zone, for restart permission. Never send a
+            # false/false packet or downgrade an unconfirmed inner hit to warning.
+            if (danger and not signal["inner"]) or not any(signal.values()):
+                self.reason = "PHYSICAL ALIGNMENT UNVERIFIED / CLEARANCE BLOCKED"
+                return None
+            self.reason = "PHYSICAL ALIGNMENT UNVERIFIED / HAZARD ONLY"
+        else:
+            self.reason = self.READY_REASON
+        self.signal = signal
         return zone, danger, warning
 
     def _pose_evidence(self, frame, motion, zones):
@@ -190,12 +196,3 @@ class AngleDecisionRuntime:
                     and self.alignment_check(frame, motion, zones) is True)
         except Exception:
             return False
-
-
-class CommandAngleTestRuntime(AngleDecisionRuntime):
-    """Reuse the timing gates for the isolated bench transport."""
-
-    READY_REASON = "COMMAND ANGLES ONLY"
-
-    def _pose_evidence(self, frame, motion, zones):
-        return True  # The preceding gates establish command-angle stability only.
