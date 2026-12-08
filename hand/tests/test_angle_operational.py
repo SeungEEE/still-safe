@@ -61,7 +61,7 @@ class OperationalRunnerTests(unittest.TestCase):
         fake_device.IMX500 = Mock(return_value=device)
         fake_mqtt = types.ModuleType('hand.runtime.hand_mqtt_runtime')
         fake_mqtt.HandMQTT = Mock(return_value=sender)
-        fake_mqtt.LocalBrokerHandTest = Mock(return_value=sender)
+        fake_mqtt.BenchHandMQTT = Mock(return_value=sender)
         with patch.dict(sys.modules, {'picamera2': fake_camera,
                                      'picamera2.devices': fake_device,
                                      'hand.runtime.hand_mqtt_runtime': fake_mqtt}), \
@@ -75,21 +75,21 @@ class OperationalRunnerTests(unittest.TestCase):
             if fault == 'exception':
                 with self.assertRaisesRegex(RuntimeError, 'camera failed'):
                     pipeline.main(test_mode=test_mode, alignment_check=verifier,
-                                  test_broker=test_broker)
+                                  test_broker=test_broker, confirm_physical_isolation=test_broker)
             else:
                 try:
                     pipeline.main(test_mode=test_mode, alignment_check=verifier,
-                                  test_broker=test_broker)
+                                  test_broker=test_broker, confirm_physical_isolation=test_broker)
                 except CalibrationError:
                     fake_mqtt.HandMQTT.assert_not_called()
                     camera.create_preview_configuration.assert_not_called()
                     raise
         if test_broker:
-            fake_mqtt.LocalBrokerHandTest.assert_called_once_with()
+            fake_mqtt.BenchHandMQTT.assert_called_once_with()
             fake_mqtt.HandMQTT.assert_not_called()
         else:
             fake_mqtt.HandMQTT.assert_called_once_with(test_mode=test_mode)
-            fake_mqtt.LocalBrokerHandTest.assert_not_called()
+            fake_mqtt.BenchHandMQTT.assert_not_called()
         self.assertEqual([c.kwargs['port'] for c in start.call_args_list], [8000, 8001])
         sender.close.assert_called_once()
         camera.close.assert_called_once()
@@ -127,10 +127,20 @@ class OperationalRunnerTests(unittest.TestCase):
     def test_bench_options_cannot_enable_operational_publishing(self):
         for args in (['--operational'], ['--alignment-check', 'module:check']):
             with self.subTest(args=args), self.assertRaises(SystemExit):
-                pipeline.parse_args(['--test-broker', *args])
+                pipeline.parse_args(['--test-broker', '--confirm-physical-isolation', *args])
         with self.assertRaises(ValueError):
-            pipeline.main(test_mode=False, test_broker=True)
-        self.assertTrue(pipeline.parse_args(['--test-mode', '--test-broker']).test_broker)
+            pipeline.main(test_mode=False, test_broker=True, confirm_physical_isolation=True)
+
+    def test_bench_requires_explicit_confirmation_before_hardware_or_mqtt(self):
+        for option in ('--test-broker', '--confirm-physical-isolation'):
+            with self.subTest(option=option), self.assertRaises(SystemExit):
+                pipeline.parse_args([option])
+        with patch.object(pipeline, 'report_threads') as report:
+            with self.assertRaises(ValueError):
+                pipeline.main(test_broker=True)
+            report.assert_not_called()
+        args = pipeline.parse_args(['--test-mode', '--test-broker', '--confirm-physical-isolation'])
+        self.assertTrue(args.test_broker and args.confirm_physical_isolation)
 
     def test_bench_must_settle_and_reconfirm_after_return_to_same_pose(self):
         sender, preview = self.run_pipeline(test_mode=True, test_broker=True,
@@ -186,10 +196,10 @@ class PiCCompatibilityTests(unittest.TestCase):
     setUp = harness.CommunicationTests.setUp
     tick = harness.CommunicationTests.tick
 
-    def test_bench_transport_uses_loopback_with_existing_topics_and_schema(self):
+    def test_bench_transport_uses_pi_c_with_existing_topics_and_schema(self):
         with patch.object(harness.mqtt_runtime.threading, "Thread"):
-            self.sender = harness.mqtt_runtime.LocalBrokerHandTest()
-        self.client.connect_async.assert_called_with("127.0.0.1", 1883, keepalive=5)
+            self.sender = harness.mqtt_runtime.BenchHandMQTT()
+        self.client.connect_async.assert_called_with("192.168.10.10", 1883, keepalive=5)
         harness.mqtt_runtime.mqtt.Client.assert_called_with(
             harness.mqtt_runtime.mqtt.CallbackAPIVersion.VERSION2,
             client_id="stillsafe-hand-bench",

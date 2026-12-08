@@ -421,7 +421,9 @@ def parse_args(argv=None):
     mode.add_argument("--operational", dest="test_mode", action="store_false",
                       help="connect to Pi C; physical alignment still required")
     parser.add_argument("--test-broker", action="store_true",
-                        help="bench only: publish command-angle results to the Pi A loopback broker")
+                        help="bench only: publish command-angle results to the existing Pi C broker")
+    parser.add_argument("--confirm-physical-isolation", action="store_true",
+                        help="confirm roller drive power and the real ESP32 control link are disconnected")
     parser.set_defaults(test_mode=True)
     parser.add_argument("--alignment-check", metavar="MODULE:FUNCTION",
                         help="trusted installed physical verifier; absent = offline")
@@ -432,6 +434,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.test_broker and (not args.test_mode or args.alignment_check is not None):
         parser.error("--test-broker requires test mode without --alignment-check")
+    if args.test_broker != args.confirm_physical_isolation:
+        parser.error("--test-broker and --confirm-physical-isolation must be used together")
     return args
 
 
@@ -455,11 +459,13 @@ def load_alignment_check(spec):
 
 def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
          conf=CONF, alignment_check=None, opencv_threads=None, thread_info=False,
-         test_broker=False):
+         test_broker=False, confirm_physical_isolation=False):
     if type(test_mode) is not bool:
         raise ValueError("test_mode must be a bool")
     if type(test_broker) is not bool or (test_broker and (not test_mode or alignment_check is not None)):
         raise ValueError("test_broker requires test mode without an alignment verifier")
+    if confirm_physical_isolation is not test_broker:
+        raise ValueError("test_broker requires explicit physical isolation confirmation")
     conf = confidence(conf)
     report_threads(opencv_threads)
     if thread_info:
@@ -476,12 +482,12 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
     tracker = AngleZoneTracker(AngleZones(calibration))
     if test_broker:
         from hand.runtime.angle_zone_runtime import CommandAngleTestRuntime
-        from hand.runtime.hand_mqtt_runtime import LocalBrokerHandTest
+        from hand.runtime.hand_mqtt_runtime import BenchHandMQTT
         decisions = CommandAngleTestRuntime()
     else:
         decisions = AngleDecisionRuntime(verifier)
     tracker.operational = not test_mode
-    print("[BENCH] Command angles; MQTT to local broker; roller power must be isolated" if test_broker else
+    print("[BENCH] Command angles; MQTT to Pi C; roller power and ESP32 link isolated by operator" if test_broker else
           "[TEST] MQTT local only; decisions disabled" if test_mode else
           "[OPERATIONAL] Pi C MQTT enabled; physical alignment required", flush=True)
     if not test_mode and verifier is None:
@@ -501,7 +507,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
         picam2.start()
         print("준비 중 — 3초 후 시작합니다.", flush=True)
         time.sleep(3)
-        sender = LocalBrokerHandTest() if test_broker else HandMQTT(test_mode=test_mode)
+        sender = BenchHandMQTT() if test_broker else HandMQTT(test_mode=test_mode)
         worker = CameraWorker(picam2, imx500)
         worker.start()
         preview = PreviewWorker(worker, fps=30)

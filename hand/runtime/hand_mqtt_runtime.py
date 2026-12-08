@@ -220,8 +220,7 @@ class HandMQTT:
             self.client.loop_stop()
 
 
-class LocalBrokerHandTest(HandMQTT):
-    """Same wire contract on the Pi A loopback broker, separate from Pi C."""
+class BenchHandMQTT(HandMQTT):
+    """Existing Pi C broker and wire contract, with a distinct client ID."""
 
-    HOST = "127.0.0.1"
     CLIENT_ID = "stillsafe-hand-bench"
