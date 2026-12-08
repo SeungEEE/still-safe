@@ -131,7 +131,8 @@ class AngleDecisionRuntime:
 
     alignment_check(frame, motion, zones) must provide current physical evidence;
     command-angle stability alone never authorizes safe clearance. Without physical
-    evidence only positive hazard signals may be sent, never an all-clear packet.
+    evidence confirmed hazard signals remain held on fresh valid frames until
+    verified clearance or invalidation, never an all-clear packet.
     """
     SETTLE_SEC = 1.0
     STABLE_FRAMES = 5
@@ -149,6 +150,7 @@ class AngleDecisionRuntime:
         self.since = self.last_frame = None
         self.frames = self.inner_streak = 0
         self.signal = None
+        self.held_signal = {"inner": False, "middle": False}
 
     def evaluate(self, tracker, frame, motion, received_at, now):
         self.signal = None
@@ -179,13 +181,20 @@ class AngleDecisionRuntime:
         signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
                   "middle": warning > 0}
         if not aligned:
-            # Pi C uses signal, not zone, for restart permission. Never send a
-            # false/false packet or downgrade an unconfirmed inner hit to warning.
-            if (danger and not signal["inner"]) or not any(signal.values()):
+            # Pi C uses signal, not zone, for restart permission. With no
+            # physical clearance, retain confirmed hazards on fresh frames.
+            # A first inner hit must not become a new warning-only decision.
+            if not (danger and not signal["inner"]):
+                self.held_signal = {key: self.held_signal[key] or signal[key]
+                                    for key in signal}
+            if not any(self.held_signal.values()):
                 self.reason = "PHYSICAL ALIGNMENT UNVERIFIED / CLEARANCE BLOCKED"
                 return None
+            signal = dict(self.held_signal)
+            zone = "inner" if signal["inner"] else "middle"
             self.reason = "PHYSICAL ALIGNMENT UNVERIFIED / HAZARD ONLY"
         else:
+            self.held_signal = dict(signal)
             self.reason = self.READY_REASON
         self.signal = signal
         return zone, danger, warning

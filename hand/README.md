@@ -2,7 +2,7 @@
 
 Pi A는 IMX500 AI 카메라의 손 세그멘테이션 결과와 카메라 지령각에 대응하는 위험구역을 비교하고 원본·관제 영상을 제공한다. 기존 운영 경로에서는 Pi C에 MQTT로 상태를 전달하며 롤러 제어와 최종 대응은 중앙 장치 담당이다.
 
-운영 대상은 `imx500_angle_integrated_320.py`다. 기존 systemd의 `--operational`을 유지한다. 물리 정렬 미확인 상태에서도 안정화·위험 확정을 통과한 양성 위험/경고를 기존 Pi C MQTT로 전달한다. SAFE·위험 해제는 차단하고 교차가 없으면 offline으로 전환한다. 관제 배너는 후보임을 표시한다. 배포·독립 안전 인터록 및 승인 조건은 [ANGLE_OPERATION.md](docs/ANGLE_OPERATION.md)를 따른다.
+운영 대상은 `imx500_angle_integrated_320.py`다. 기존 systemd의 `--operational`을 유지한다. 물리 정렬 미확인 상태에서도 안정화·위험 확정을 통과한 위험/경고를 기존 Pi C MQTT로 전달한다. SAFE·위험 해제는 차단하며 신선한 유효 정지 프레임에서는 확정 신호를 유지한다. 이동·추론 만료 등 실제 무효화에는 offline으로 전환한다. 배포·상태 의미·운영 제한은 [ANGLE_OPERATION.md](docs/ANGLE_OPERATION.md)를 따른다.
 
 ## 시스템 구조
 
@@ -80,7 +80,7 @@ JSON은 원본 640×480 픽셀 좌표의 pan `(5, 30, 65)` × tilt `(120, 135, 1
 
 - 모터 상태가 1초 이내이고 미래 timestamp가 아니며 각도·구역이 유효할 것. 추론은 2초 미만일 것.
 - stationary의 같은 자세에서 최소 1초 및 새로운 추론 5프레임 안정화. 중복·역순 프레임은 확정을 진행하지 않는다.
-- 안전 해제에는 별도의 `alignment_check(frame, motion, zones)`가 현재 영상의 물리 정합을 확인하여 정확히 True를 반환해야 한다. 미확인 상태에서는 양성 위험/경고만 허용하며 미확정 내부 위험·none·visible은 데이터 차단 및 offline으로 처리한다.
+- 안전 해제에는 별도의 `alignment_check(frame, motion, zones)`가 현재 영상의 물리 정합을 확인하여 정확히 True를 반환해야 한다. 미확인 상태에서는 확정 위험/경고 신호를 유지하며 none·visible이나 미확정 inner만으로 해제하지 않는다. 유지할 확정 신호가 없으면 데이터 차단 및 offline이다.
 - 위험 신호 `signal.inner`는 유효한 위험 교차 2프레임 연속일 때 확정한다. `signal.middle`은 경고 교차를 반영한다.
 
 이동·상태 오류·시간 만료·각도 변경·추론 중단·후처리 중 이동 변경에는 판정을 차단하거나 재안정화를 요구한다. 발행 직전에도 상태 유효성을 확인하며 미확정을 SAFE로 처리하지 않는다.

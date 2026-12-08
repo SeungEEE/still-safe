@@ -531,9 +531,18 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             packet = worker.next_result()
             now = time.monotonic()
             if packet is None:
+                # A wait timeout is not inference expiry. The MQTT worker still
+                # checks the original observation age and current Motion.
+                if now - last_output < decisions.SOURCE_TIMEOUT:
+                    waiting_motion = read_motion(motion_file)
+                    if (waiting_motion.state == "stationary"
+                            and not waiting_motion.reason
+                            and (decisions.pose is None
+                                 or waiting_motion.angles == decisions.pose[0])):
+                        continue
                 decisions.invalidate("INFERENCE INTERRUPTED")
                 sender.invalidate()
-                expired = now - last_output > decisions.SOURCE_TIMEOUT
+                expired = now - last_output >= decisions.SOURCE_TIMEOUT
                 if expired:
                     tracker.invalidate()
                 if last_frame is not None:

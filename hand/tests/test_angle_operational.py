@@ -21,6 +21,10 @@ class OperationalRunnerTests(unittest.TestCase):
         sender, worker, preview, camera, device = [Mock() for _ in range(5)]
         clock = [10.]
         timeline = (10., 10.25, 10.5, 10.75, 11., 11.1, 11.2)
+        if fault == 'interrupted':
+            timeline = timeline[:-1] + (13.2,)
+        if fault in ('wait', 'wait_moving'):
+            timeline += (11.3,)
         if fault == 'return_to_same_pose':
             timeline += (11.5, 11.75, 12., 12.25, 12.5, 12.6)
         times = iter(timeline)
@@ -31,7 +35,7 @@ class OperationalRunnerTests(unittest.TestCase):
         def read(*args):
             reads[0] += 1
             if clock[0] == 11.2:
-                if fault in ('moving', 'return_to_same_pose'):
+                if fault in ('moving', 'return_to_same_pose', 'wait_moving'):
                     return Motion('moving', (30, 135))
                 if fault == 'missing':
                     return Motion()
@@ -46,10 +50,12 @@ class OperationalRunnerTests(unittest.TestCase):
                 clock[0] = next(times)
             except StopIteration:
                 raise KeyboardInterrupt
+            if fault == 'interrupted' and clock[0] == 13.2:
+                return None
             if clock[0] == 11.2:
                 if fault == 'exception':
                     raise RuntimeError('camera failed')
-                if fault == 'interrupted':
+                if fault in ('wait', 'wait_moving'):
                     return None
             received = clock[0] - (3 if fault == 'stale' and clock[0] == 11.2 else 0)
             inference = outputs()
@@ -123,8 +129,22 @@ class OperationalRunnerTests(unittest.TestCase):
 
     def test_unverified_clear_never_sends_safe(self):
         sender, preview = self.run_pipeline(fault='clear')
-        self.assertEqual(sender.update.call_count, 1)
+        self.assertEqual(sender.update.call_count, 2)
         self.assertTrue(sender.update.call_args.kwargs['signal']['inner'])
+        self.assertEqual(preview.submit.call_args.args[5], 'inner')
+
+    def test_short_wait_keeps_confirmation_and_does_not_invalidate(self):
+        sender, _ = self.run_pipeline(fault='wait')
+        self.assertEqual([c.kwargs['observed_at'] for c in sender.update.call_args_list],
+                         [11.1, 11.3])
+        calls = sender.method_calls
+        first = next(i for i, c in enumerate(calls) if c[0] == 'update')
+        self.assertEqual([c[0] for c in calls[first:]],
+                         ['update', 'update', 'invalidate', 'close'])
+
+    def test_short_wait_with_motion_invalidates_and_requires_resettling(self):
+        sender, preview = self.run_pipeline(fault='wait_moving')
+        self.assertEqual([c.kwargs['observed_at'] for c in sender.update.call_args_list], [11.1])
         self.assertIsNone(preview.submit.call_args.args[5])
 
     def test_unverified_faults_and_return_to_same_pose_require_resettling(self):
@@ -219,15 +239,49 @@ class PiCCompatibilityTests(unittest.TestCase):
             if now == 11.1:
                 self.assertEqual(sim.level, (3, 'hand_inner'))
             if now in (11.2, 11.3):
-                self.assertEqual(sim.level, (3, 'device_error'))
+                self.assertEqual(sim.level, (3, 'hand_inner'))
             if now == 11.4:
-                self.assertEqual(sim.level, (2, 'hand_middle'))
+                self.assertEqual(sim.level, (3, 'hand_inner'))
 
 
     def feed_publications(self, simulation):
         for c in self.client.publish.call_args_list:
             simulation.central.on_message(c.args[0], c.args[1].encode())
         self.client.publish.reset_mock()
+
+    def test_fresh_unverified_clear_frames_keep_online_hazard_until_expiry(self):
+        from hand.tests.test_angle_decisions import DecisionTests
+        from hand.runtime.angle_zone_runtime import AngleDecisionRuntime
+        decision = DecisionTests()
+        decision.setUp()
+        decision.gate = AngleDecisionRuntime()
+        sim = self.simulation()
+        for now, zone in ((10., 'middle'), (10.25, 'middle'),
+                          (10.5, 'middle'), (10.75, 'middle'), (11., 'middle'),
+                          (12., 'none'), (13., 'visible'), (14., 'none'),
+                          (15., 'none')):
+            result = decision.step(now, zone)
+            if result is None:
+                self.sender.invalidate()
+            else:
+                with patch.object(harness.mqtt_runtime.time, 'monotonic', return_value=now):
+                    self.sender.update(result[0], 0, result[1], result[2],
+                                       signal=decision.gate.signal, observed_at=now)
+            self.tick(now)
+            statuses = [c.args[1] for c in self.client.publish.call_args_list
+                        if c.args[0] == self.sender.STATUS_TOPIC]
+            self.assertNotIn('offline', statuses)
+            self.feed_publications(sim)
+            sim.central.cmd_start = True
+            sim.run(1.)
+            self.assertNotIn('START', sim.esp.sent)
+            self.assertNotIn('UNLOCK', sim.esp.sent)
+            if now >= 11.:
+                self.assertEqual(sim.level, (2, 'hand_middle'))
+        self.tick(17.)
+        self.feed_publications(sim)
+        sim.run(.1)
+        self.assertEqual(sim.level, (3, 'device_error'))
 
     def send(self, now, zone='none', inner=False, middle=False):
         with patch.object(harness.mqtt_runtime.time, 'monotonic', return_value=now):

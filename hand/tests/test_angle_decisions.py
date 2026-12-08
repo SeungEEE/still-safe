@@ -75,11 +75,11 @@ class DecisionTests(unittest.TestCase):
             self.assertIsNone(self.gate.signal)
             self.assertEqual(self.step(1.1)[0], 'inner')
             self.assertTrue(self.gate.signal['inner'])
-            self.assertIsNone(self.step(1.2, 'none'))
-            self.assertIsNone(self.gate.signal)
-            self.assertIsNone(self.step(1.3, 'visible'))
-            self.assertEqual(self.step(1.4, 'middle')[0], 'middle')
-            self.assertEqual(self.gate.signal, {'inner': False, 'middle': True})
+            self.assertEqual(self.step(1.2, 'none'), ('inner', 0, 0))
+            self.assertTrue(self.gate.signal['inner'])
+            self.assertEqual(self.step(1.3, 'visible')[0], 'inner')
+            self.assertEqual(self.step(1.4, 'middle')[0], 'inner')
+            self.assertEqual(self.gate.signal, {'inner': True, 'middle': True})
 
     def test_invalid_motion_geometry_and_stale_inference_reset_streak(self):
         for motion in (Motion(), Motion("stationary", (66, 135)),
@@ -93,6 +93,30 @@ class DecisionTests(unittest.TestCase):
         self.assertIsNone(self.step(20.2, received_at=20.1))
         self.assertIsNone(self.step(20.3, received_at=20.1))
         self.assertIn("DUPLICATE", self.gate.reason)
+
+    def test_held_warning_escalates_and_only_verified_clearance_releases(self):
+        self.gate = AngleDecisionRuntime(self.alignment)
+        self.alignment.return_value = False
+        self.assertEqual(self.settle('middle')[0], 'middle')
+        self.assertEqual(self.step(1.1, 'none'), ('middle', 0, 0))
+        self.assertEqual(self.step(1.2, 'inner')[0], 'middle')
+        self.assertEqual(self.step(1.3, 'inner')[0], 'inner')
+        self.assertEqual(self.step(1.4, 'visible'), ('inner', 0, 0))
+        self.alignment.return_value = True
+        self.assertEqual(self.step(1.5, 'none'), ('none', 0, 0))
+        self.assertEqual(self.gate.signal, {'inner': False, 'middle': False})
+        self.alignment.return_value = False
+        self.assertIsNone(self.step(1.6, 'none'))
+
+    def test_hazard_hold_is_discarded_on_motion_and_requires_settling(self):
+        self.gate = AngleDecisionRuntime()
+        self.settle('middle')
+        self.assertEqual(self.step(1.1, 'none')[0], 'middle')
+        self.assertIsNone(self.step(1.2, motion=Motion('moving', (30, 135))))
+        self.assertFalse(any(self.gate.held_signal.values()))
+        self.assertIsNone(self.settle('none', start=1.3))
+        self.assertIsNone(self.step(2.4, 'inner'))
+        self.assertEqual(self.step(2.5, 'inner')[0], 'inner')
 
     def test_pose_change_resets_but_lost_evidence_keeps_positive_hazard(self):
         self.settle("inner")

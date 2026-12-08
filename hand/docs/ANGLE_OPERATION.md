@@ -9,21 +9,33 @@
 | 물리 정렬 증거 | 후보/확정 상태 | Pi A 동작 |
 | --- | --- | --- |
 | 없음 / False / 숫자 1 / 예외 | 내부 위험 2프레임 확정 | 기존 zone=inner, signal.inner=true 송신 |
-| 동일 | 경고 띠 교차, 내부 위험 없음 | 기존 zone=middle, signal.middle=true 송신 |
-| 동일 | 내부 위험 첫 프레임(미확정) | 데이터 차단·offline. 경고가 함께 있어도 경고로 낮추지 않음 |
-| 동일 | none / visible (교차 없음) | 데이터 차단·offline. SAFE·위험 해제 패킷 없음 |
+| 동일 | 경고 띠 교차, 내부 위험 없음 | signal.middle=true 추가. 이전 inner가 있으면 유지 |
+| 동일 | 내부 위험 첫 프레임(미확정) | 기존 확정 신호만 유지. 없으면 데이터 차단·offline. 새 경고로 낮추지 않음 |
+| 동일 | none / visible (교차 없음) | 기존 확정 신호 유지. 없으면 데이터 차단·offline. SAFE·위험 해제 패킷 없음 |
 | 현재 프레임에서 정확한 Python True | 유효한 후보 | 기존 판정·2프레임 확정 및 안전 해제 동작 유지 |
 | 무효 Motion/추론/구역 또는 안정화 중 | 모든 후보 | 데이터 차단·offline |
 
 초기·재접속은 offline이며 유효 데이터 송신 성공 후에만 online이다. 이후 무효화 시 offline을 즉시 발행한다. 단절은 기존 LWT와 Pi C 데이터 timeout으로 처리한다. 송신 스레드는 추론 나이와 최신 정지 Motion 일치를 재확인한다. 정렬 검증 실패 자체는 진행 중인 위험 교차의 연속 횟수를 지우지 않는다. 교차가 사라지거나 이동·시간·구역 게이트가 무효화되면 횟수를 초기화한다. 잘못된 검증기 모듈 설정은 기존처럼 시작 오류다.
 
+확정 신호 유지는 새롭고 유효한 정지 추론마다만 갱신한다. zone은 유지 신호의 최고 단계(inner 우선), signal은 해제되지 않은 확정 신호, hands/교차 pixels는 현재 프레임 값이다. 따라서 inner 신호가 true인데 danger_pixels가 0일 수 있다. Pi C는 pixels나 zone으로 재가동을 판단하지 않으므로 규격 호환이다. 현재 교차가 사라져도 정렬 검증 전에는 위험 해제 근거가 되지 않는다. 이동·자세 변경·실제 추론 만료·잘못된 구역 등에는 유지 신호도 폐기하고 재안정화한다. MQTT 재접속에서는 송신 캐시를 폐기하고 새로운 프레임을 요구하지만, 같은 유효 자세의 미해제 위험은 새 프레임에서 다시 전달할 수 있다.
+
+새 추론을 기다리는 1초 timeout 자체는 판정 만료가 아니다. 마지막 출력으로부터 2초 미만이고 현재 Motion이 유효한 동일 정지 자세일 때는 기다린다. 송신 스레드는 이 동안에도 원래 observed_at의 2초 만료와 Motion을 검사한다. 2초 이상 또는 Motion 오류/이동이면 즉시 무효화한다.
+
 ## 관제와 제어 의미
 
 로그의 candidate는 각도 보간과 손 마스크 교차의 원시 후보이며 이동 중에도 계산될 수 있다. result와 signal만 송신 게이트를 통과한 결과다. PHYSICAL ALIGNMENT UNVERIFIED / HAZARD ONLY는 정렬 미확인 중 양성 위험 송신, CLEARANCE BLOCKED는 안전 해제 차단을 뜻한다. 물리 정렬 승인이나 설비 안전 인증을 의미하지 않는다.
 
-8001 배너는 CANDIDATE DANGER/WARNING/SAFE/UNAVAILABLE로 표시한다. 게이트를 통과한 결과만 표시하므로 정렬 미확인·손 없음은 SAFE 대신 UNAVAILABLE이다. 원시 후보는 로그에서 확인한다. 8000 원본, 8001 관제, 마스크 색상·좌표·카메라 설정·틸트는 유지한다.
+8001 배너는 기존 CANDIDATE DANGER/WARNING/SAFE/UNAVAILABLE 표시를 유지한다. 정렬 미확인·손 없음은 기존 확정 신호가 있으면 DANGER/WARNING, 없으면 UNAVAILABLE이며 SAFE가 되지 않는다. 원시 후보와 현재 교차는 로그의 candidate/pixels에서 확인한다. 8000 원본, 8001 관제, 마스크 색상·좌표·카메라 설정·틸트는 유지한다.
 
 Pi C는 기존대로 inner 신호를 3단계 hand_inner, middle만 true면 2단계 hand_middle로 해석한다. offline은 3단계 device_error다. 이 상태들에서는 재가동을 차단하며 Pi A가 해제·재가동 명령을 발행하지 않는다. online은 유효 위험 데이터를 송신 중이라는 뜻도 포함하므로 정렬 완료로 읽으면 안 된다.
+
+### 1584649 반복 전환 원인과 호환성 한계
+
+기존 경로는 `AngleDecisionRuntime.evaluate()`가 정렬 미확인 none/visible·미확정 inner에서 None을 반환 → 실행기가 `HandMQTT.invalidate()` 호출 → 연결이 유지돼도 retained offline 발행 → 다음 확정 위험 publish 성공 직후 online 발행이다. 또 `CameraWorker.next_result()`의 1초 대기 timeout을 실행기가 즉시 추론 중단으로 취급하여 2초 만료 정책보다 일찍 offline과 안정화 초기화를 유발했다. 합성 프레임과 Mock MQTT로 재현한 소프트웨어 경로이며, 현장 네트워크 단절·client ID 중복 여부는 Pi A/브로커 로그 없이 단정하지 않는다.
+
+`HandMQTT.connected`는 MQTT 연결, `latest`/validity_check/관측 나이는 데이터 유효성, `online`은 Pi C가 사용할 데이터의 가용 상태다. 기존 계약에서는 status에 생존과 판정 가용성이 함께 표현된다. `central/core.py:on_message()`는 offline을 별도 집합에 보관하며 데이터가 와도 제거하지 않는다. online 수신이 있어야 해제된다. `_check_devices()`는 offline이 아니면서 정상 스키마 데이터 수신이 3초 이내일 때만 장치를 정상으로 본다. online만으로 데이터 timeout이 갱신되지는 않는다. `central/rules.py`는 장치 이상을 inner/fall보다 우선한 3단계 device_error로 처리하고 재가동을 거부한다. 따라서 연결만 보고 online을 유지하면 이전 SAFE가 최대 3초간 유효할 수 있어 그렇게 변경하지 않았다.
+
+완전한 연결/생존/판정 유효성 분리에는 Pi C 계약 확장이 필요하므로 이번 범위에서는 하지 않는다. 초기 무위험·정렬 미확인, 이동, 추론 만료, 잘못된 Motion/구역은 계속 offline/device_error다. 최초 확정 위험 이후의 교차 소멸·검출 흔들림은 신선한 유효 프레임에서 확정 신호를 유지하므로 online/offline 반복을 만들지 않는다. inner 이후 middle만 관측해도 inner는 유지하고 middle 신호를 추가한다. 위험 등급 감소·SAFE·정상 재가동에는 검증된 정렬 판정이 필요하다.
 
 ## 기존 MQTT 계약
 
@@ -80,7 +92,7 @@ sudo journalctl -u stillsafe-hand -n 100 --no-pager
 
 유닛 변경이 없으므로 daemon-reload와 새 drop-in은 필요 없다. 두 서비스는 이미 enabled이므로 전원 인가 후 기존 방식으로 자동 실행된다. 틸트가 상태 파일을 갱신하기 전에는 판정을 차단한다. 기존 MQTT 자동 재접속을 사용한다. 8000/8001과 기존 Pi C 관제 화면으로 확인한다. 운영 ExecStart에 제거한 시험 옵션이 없어야 한다.
 
-실기 확인: 위험 모형을 inner에 넣어 안정화·2프레임 확정 후 hand_inner를 확인하고, 치우면 SAFE 대신 offline/device_error가 되는지 확인한다. middle만 교차하면 hand_middle이며 재가동은 계속 차단되어야 한다. 이동 중 무효화·정지 후 재안정화, 추론 중단, 프로세스 종료, 네트워크 단절/재접속도 확인한다. 구동 에너지 격리를 유지한 채 수행한다.
+실기 확인: 위험 모형을 inner에 넣어 안정화·2프레임 확정 후 hand_inner를 확인하고, 치워도 새 유효 정지 프레임이 계속 오면 online/hand_inner를 유지하며 SAFE가 되지 않는지 확인한다. 처음 middle만 확정하면 hand_middle이며 재가동은 계속 차단되어야 한다. 이동 중 무효화·정지 후 재안정화, 추론 2초 만료, 프로세스 종료, 네트워크 단절/재접속도 확인한다. 구동 에너지 격리를 유지한 채 수행한다.
 
 복구 시 hand를 중지하고 기록한 소스 백업을 복원한 뒤 기존 서비스를 시작한다. 이전 버전은 검증기 없이는 모든 판정을 차단한다.
 
@@ -103,7 +115,7 @@ PC 회귀는 합성 영상·Mock MQTT 및 실제 Pi C 로직으로 수행한다.
 
 ## 이번 변경 검증
 
-Windows PC에서 손 감지 회귀 135개 통과, 실제 Pi C 코드의 시나리오 31/31 및 규칙 72/72 통과, git diff --check 통과. 정렬 미확인 위험 송신·교차 소멸 시 offline·이전 SAFE 무효화·START/UNLOCK 차단·검증 실패/예외·이동 후 같은 자세 재안정화·기존 토픽과 스키마를 확인했다. 325개 자세 픽셀 동등성과 7,381개 각도 보간 검사도 포함한다.
+Windows PC에서 손 감지 회귀 140개 통과, 실제 Pi C 코드의 시나리오 31/31 및 규칙 72/72 통과, git diff --check 통과. 정렬 미확인 위험 유지·교차 소멸 후 online 유지·경고에서 위험 승격·검증된 해제·이전 SAFE 무효화·START/UNLOCK 차단·짧은 추론 대기와 실제 만료 구분·대기 중 이동 무효화·이동 후 같은 자세 재안정화·기존 토픽과 스키마를 확인했다. 325개 자세 픽셀 동등성과 7,381개 각도 보간 검사도 포함한다. 실제 네트워크 연결 및 systemd 동작을 실행한 결과는 아니다.
 
 ```sh
 python3 -m central.test_core
@@ -111,4 +123,4 @@ python3 -m central.rules
 python3 -m hand.tools.benchmark_angle_runtime --iterations 30 --opencv-threads 1
 ```
 
-PC 벤치마크도 완료했다. 캐시 hit 평균 0.0006ms, 구역/판정 마스크 cache miss 평균 0.2761ms이며 Pi 실기 FPS와 동등한 측정은 아니다. 이번 작업에서 실제 Pi 서비스 적용·전원/네트워크 실기 시험·커밋·push는 수행하지 않았다.
+이전 PC 벤치마크는 캐시 hit 평균 0.0006ms, 구역/판정 마스크 cache miss 평균 0.2761ms이며 이번 상태 수정에서는 다시 측정하지 않았다. Pi 실기 FPS와 동등한 측정은 아니다. 이번 작업에서 실제 Pi 서비스 적용·전원/네트워크 실기 시험·커밋·push는 수행하지 않았다.
