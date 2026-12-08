@@ -25,6 +25,7 @@ TEXT = {
     "safe": "안전 상태로 돌아왔어요.",
     "two_people": "2인 1조 인원이 부족해요.",
     "no_people": "작업자가 아무도 없어 기계를 멈춥니다.",
+    "one_person": "작업자가 한 명뿐이라 기계를 멈춥니다.",
     "hand_middle": "손이 경고 구역에 들어왔어요. 손을 빼 주세요.",
     "hand_inner": "위험합니다. 손이 위험 구역에 들어와 기계를 멈춥니다.",
     "fall": "위험합니다. 쓰러진 사람이 있어 기계를 멈춥니다.",
@@ -33,7 +34,7 @@ TEXT = {
     "restart_ok": "기계를 다시 돌립니다. 주의하세요.",
     "restart_refused": "지금은 기계를 시작할 수 없어요. 화면을 확인해 주세요.",
 }
-REPEAT = {"hand_inner", "fall", "no_people", "device_error", "stale"}
+REPEAT = {"hand_inner", "fall", "no_people", "one_person", "device_error", "stale"}
 
 last_reason = None        # 마지막으로 받은 중앙 상태의 reason
 last_recv = time.time()   # 마지막으로 중앙 상태를 받은 시각 (켜자마자 3초 안에 안 오면 응답 없음)
