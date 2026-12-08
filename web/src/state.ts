@@ -36,6 +36,7 @@ const REASON_TEXT: Record<string, string> = {
   safe: "이상 없이 작업 중이에요",
   two_people: "2인 1조 인원이 부족해요",
   no_people: "작업자가 아무도 없어요",
+  one_person: "작업자가 1명뿐이에요 (2인 1조)",
   hand_middle: "손이 경고 구역에 들어왔어요",
   hand_inner: "손이 위험 구역에 들어왔어요",
   fall: "쓰러진 사람이 있어요",
@@ -110,6 +111,7 @@ const RESTART_REASON_TEXT: Record<string, string> = {
   level_1: "주의 단계라 시작할 수 없어요",
   level_2: "경고 단계라 시작할 수 없어요",
   level_3: "위험 단계라 시작할 수 없어요",
+  not_two_people: "2명이 있어야 시작할 수 있어요 (2인 1조)",
   esp32_not_level_0: "기계에 안전 단계를 알리는 중이에요. 잠시 뒤 다시 눌러 주세요",
   send_failed: "기계 제어(ESP32)에 보내지 못했어요",
   // 중앙은 보냈지만 ESP32 가 거부했거나 확인해 주지 않음

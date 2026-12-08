@@ -41,8 +41,8 @@ python -m central.main
 | --- | --- |
 | `main.py` | 실행: MQTT 연결, ESP32 열기, 0.1초마다 `Central.step()` |
 | `core.py` | 판단 흐름 `Central`: 메시지 받기·형식 검사, 장치 끊김 감지, 단계 판단, ESP32에 `PING`·`LEVEL` 전송, 재가동, 기록, 상태 발행. 설정값도 여기 |
-| `test_core.py` | 장면 시험 30개 (가짜 ESP32, 가짜 시계로 시간 흐름 확인) |
-| `rules.py` | 위험 단계 판단 `decide_level`, 겹친 이유 `active_reasons`, 재가동 조건 `restart_block` + 시험 65개 |
+| `test_core.py` | 장면 시험 33개 (가짜 ESP32, 가짜 시계로 시간 흐름 확인) |
+| `rules.py` | 위험 단계 판단 `decide_level`, 겹친 이유 `active_reasons`, 재가동 조건 `restart_block` + 시험 90개 |
 | `esp32.py` | ESP32 시리얼 연결 `Esp32` (열기, 한 줄 보내기, 받는 스레드, 끊김 처리) |
 | `eventlog.py` | 사건 기록 `EventLog` (날짜별 CSV, 최근 기록과 오늘 요약) |
 | `../tools/fake_esp32.py` | 시험용 가짜 ESP32 (TCP `127.0.0.1:7000`) |
@@ -99,6 +99,7 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 | `esp32_no_response` | ESP32 `PONG`이 1초 넘게 없음 |
 | `device_error` | Pi A 또는 Pi B 끊김 |
 | `level_1` ~ `level_3` | 지금 단계가 0이 아님 (주의·경고에서도 시작하지 않음) |
+| `not_two_people` | Pi B가 센 인원이 2명 미만 (2인 1조). 1명은 10초 전까지 0단계지만 시작은 2명일 때만 |
 | `esp32_not_level_0` | ESP32에 아직 `LEVEL:0`을 못 보냄 |
 
 - 통과하면 `UNLOCK` → `START`를 이어서 보낸다. ESP32가 받은 순서대로 처리하므로 `LATCH:0`을 기다리지 않는다.
@@ -173,9 +174,10 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 | 3 | `device_error` | 장치 하나라도 정상 메시지가 3초 넘게 없음 (한 번도 못 받은 것 포함), 또는 `offline` 수신 |
 | 3 | `hand_inner` | 손 위험 구역 (`signal.inner`) |
 | 3 | `fall` | 쓰러짐 확정 (`signal.fall`) |
-| 3 | `no_people` | 작업자 0명 (`people == 0`)이 15초 이어짐. 그 전 15초 동안은 1단계 주의 (`two_people`) |
+| 3 | `one_person` | 작업자 1명 (`people == 1`)이 15초 이어짐. 10초부터 1단계 주의 (`two_people`) |
+| 3 | `no_people` | 작업자 0명 (`people == 0`)이 5초 이어짐. 그 전 5초 동안은 1단계 주의 (`two_people`) |
 | 2 | `hand_middle` | 손 경고 구역 (`signal.middle`) |
-| 1 | `two_people` | 1명이 10초 이상 이어짐, 또는 0명이 된 뒤 15초가 되기 전 |
+| 1 | `two_people` | 1명이 10초 이상 이어짐 (15초부터는 `one_person`), 또는 0명이 된 뒤 5초가 되기 전 |
 | 0 | `safe` | 해당 없음 |
 
 - 판단은 확정값 `signal`로만 한다. `zone`(한 프레임 값)이 `inner`여도 `signal.inner`가 `false`면 아직 안전이다.
@@ -189,8 +191,9 @@ ESP32는 위험(3단계), 워치독 정지 때 **스스로 잠기고**, 잠긴 �
 | --- | --- | --- |
 | `TIMEOUT_SEC` | 3 | 장치 끊김 기준 |
 | `HOLD_SEC` | 2 | 주의·경고 유지 시간 |
+| `ONE_PERSON_SEC` | 15 | 1명 지속 기준 (초). 이 시간이 이어지면 3단계로 멈춤 (주의가 뜬 뒤 5초 안에 2명이 돌아오지 않으면) |
 | `TWO_PERSON_SEC` | 10 | 인원 부족 지속 기준 (초). 잠깐 가려지거나 자리를 비울 때 주의가 뜨지 않게 |
-| `NO_PEOPLE_SEC` | 15 | 0명 지속 기준 (초). 0명이 되면 바로 주의, 이 시간이 이어지면 3단계로 멈춤 (잠깐 화면 밖으로 나가도 멈추지 않게) |
+| `NO_PEOPLE_SEC` | 5 | 0명 지속 기준 (초). 0명이 되면 바로 주의, 이 시간이 이어지면 3단계로 멈춤 (잠깐 화면 밖으로 나가도 멈추지 않게) |
 | `PING_SEC` | 0.2 | `PING` 보내는 간격 |
 | `PONG_TIMEOUT_SEC` | 1 | 이 시간 넘게 `PONG`이 없으면 응답 없음 |
 | `REOPEN_SEC` | 2 | 포트가 닫혔을 때 다시 열어 보는 간격 |

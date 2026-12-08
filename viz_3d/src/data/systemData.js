@@ -205,11 +205,11 @@ export const SCENARIOS = [
   {
     id: 'danger_empty',
     shortLabel: '위험 · 0명',
-    title: '작업자가 15초 넘게 없음',
+    title: '작업자가 5초 넘게 없음',
     level: 3,
     reason: 'no_people',
-    reasonKo: '작업 구역에 아무도 없는 상태가 15초 이어져서 멈췄어요 (그 전 15초는 1단계 주의)',
-    ruleExpr: 'people=0 이 15.2초 이어짐 ≥ NO_PEOPLE_SEC(15) → (3, "no_people")',
+    reasonKo: '작업 구역에 아무도 없는 상태가 5초 이어져서 멈췄어요 (그 전 5초는 1단계 주의)',
+    ruleExpr: 'people=0 이 5.2초 이어짐 ≥ NO_PEOPLE_SEC(5) → (3, "no_people")',
     motor: false,
     latched: true,
     latchQuiet: false,
@@ -377,7 +377,9 @@ def decide_level(hand, fall, all_ok, short_sec, empty_sec):
     if hand["signal"]["inner"]:    return 3, "hand_inner"
     if fall["signal"]["fall"]:     return 3, "fall"
     if fall["people"] == 0 and empty_sec >= NO_PEOPLE_SEC:
-                                   return 3, "no_people"   # 15초
+                                   return 3, "no_people"   # 5초
+    if fall["people"] == 1 and short_sec >= ONE_PERSON_SEC:
+                                   return 3, "one_person"  # 15초
     if hand["signal"]["middle"]:   return 2, "hand_middle"
     if fall["people"] == 0 or short_sec >= TWO_PERSON_SEC:
                                    return 1, "two_people"  # 0명은 바로, 1명은 10초
@@ -1149,7 +1151,7 @@ export const CODEBASE_NODES = [
   {
     id: 'mod_central_rules', cluster: 'central', label: 'central/rules.py', short: 'central/rules.py',
     pos: [-0.8, 0.55, -3.4], color: '#c084fc',
-    exports: ['decide_level(hand, fall, all_ok, short_sec, empty_sec)', 'active_reasons()', 'restart_block()', 'TWO_PERSON_SEC=10', 'NO_PEOPLE_SEC=15'],
+    exports: ['decide_level(hand, fall, all_ok, short_sec, empty_sec)', 'active_reasons()', 'restart_block()', 'TWO_PERSON_SEC=10', 'ONE_PERSON_SEC=15', 'NO_PEOPLE_SEC=5'],
     summary: '단계(0~3)를 정하는 함수. 먼저 걸리는 순서: device_error > hand_inner > fall > no_people > hand_middle > two_people > safe.',
   },
   {

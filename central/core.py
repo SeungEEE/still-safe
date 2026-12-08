@@ -131,7 +131,7 @@ class Central:
         short_sec, empty_sec = self._short_sec(now, fall)   # 2) 인원 부족 시간, 0명 시간
         level, reason = self._decide(now, hand, fall, all_ok, short_sec, empty_sec)   # 3) 단계 결정
         self._send_level(now, level)           # 4) ESP32 에 단계 알림
-        self._restart(now, level, all_ok)      # 5) 재가동 요청
+        self._restart(now, level, all_ok, fall)  # 5) 재가동 요청
         self._confirm_restart(now, level)      # 5-2) 재가동 확인
         self._log_esp32(now, level)            # 5-3) ESP32 쪽 기록
         self._publish_state(now, level, reason)  # 6) 상태 발행
@@ -232,7 +232,7 @@ class Central:
     #    ESP32 는 잠금 중이면 START 를 거부하므로 UNLOCK -> START 순서로 보낸다.
     #    ESP32 는 받은 순서대로 처리하므로 LATCH:0 답을 기다리지 않아도 된다.
     #    ESP32 도 3단계거나 PING 이 끊겼으면 거부한다 (이중 확인). 그래서 결과는 ESP32 확인 뒤(5-2)에 알린다.
-    def _restart(self, now, level, all_ok):
+    def _restart(self, now, level, all_ok, fall):
         esp = self.esp
         if not (esp.start_requested or self.cmd_start):
             return
@@ -242,7 +242,8 @@ class Central:
         if self.pending is not None:
             print(f"재가동 ({who}): 앞 요청을 확인하는 중이라 무시")
             return
-        why = restart_block(level, all_ok, self.esp_ok, self.sent_level)
+        people = fall["people"] if fall is not None else 0   # 아직 Pi B 메시지가 없으면 장치 이상이라 어차피 거부
+        why = restart_block(level, all_ok, self.esp_ok, self.sent_level, people)
         if why is None:
             esp.expect_restart()
             if esp.send("UNLOCK") and esp.send("START"):

@@ -10,7 +10,7 @@ from collections import deque
 
 from central.core import (CMD_TOPIC, CONFIRM_SEC, HOLD_SEC, LOG_TOPIC, RESULT_TOPIC, STATE_TOPIC,
                           TIMEOUT_SEC, Central)
-from central.rules import NO_PEOPLE_SEC, TWO_PERSON_SEC
+from central.rules import NO_PEOPLE_SEC, ONE_PERSON_SEC, TWO_PERSON_SEC
 
 HAND = "stillsafe/hand"
 FALL = "stillsafe/fall"
@@ -219,7 +219,7 @@ def 겹친_이유를_전부_기록():
 # ---------- 인원 ----------
 
 @case
-def 영명이면_바로_주의_15초_뒤_3단계():
+def 영명이면_바로_주의_5초_뒤_3단계():
     s = started()
     s.people = 0
     s.run(0.1)
@@ -231,7 +231,7 @@ def 영명이면_바로_주의_15초_뒤_3단계():
 
 
 @case
-def 영명이_잠깐_1명으로_돌아오면_15초를_처음부터_다시_셈():
+def 영명이_잠깐_1명으로_돌아오면_5초를_처음부터_다시_셈():
     s = started()
     s.people = 0
     s.run(NO_PEOPLE_SEC - 1)
@@ -250,6 +250,20 @@ def 한명은_10초_뒤에_주의():
     assert s.level == (0, "safe"), f"{TWO_PERSON_SEC - 0.5}초에는 아직 안전: {s.level}"
     s.run(1)
     assert s.level == (1, "two_people"), s.level
+
+
+@case
+def 한명이_15초면_3단계로_멈추고_LEVEL3():
+    s = started()
+    s.people = 1
+    s.run(ONE_PERSON_SEC - 0.5)
+    assert s.level == (1, "two_people"), f"{ONE_PERSON_SEC - 0.5}초에는 아직 주의: {s.level}"
+    s.run(1)
+    assert s.level == (3, "one_person"), s.level
+    assert s.last_sent_level() == "LEVEL:3"
+    s.people = 2
+    s.run(0.2)
+    assert s.level == (0, "safe"), f"2명이 돌아오면 바로 내려감 (위험은 유지 없음): {s.level}"
 
 
 @case
@@ -452,6 +466,22 @@ def 재가동_0단계가_아니면_거부():
     assert len(r) == 1 and r[0]["reason"] == "level_2", r
     assert "START" not in s.esp.sent
 
+
+@case
+def 재가동_1명이면_0단계여도_거부_2명이면_성공():
+    s = started()
+    s.people = 1
+    s.run(1)                                     # 1명 1초: 아직 0단계 (주의는 10초부터)
+    assert s.level == (0, "safe"), s.level
+    s.central.on_message(CMD_TOPIC, b"start")
+    s.run(0.1)
+    assert s.results()[-1]["reason"] == "not_two_people", s.results()
+    assert "START" not in s.esp.sent
+    s.people = 2
+    s.run(0.1)
+    s.central.on_message(CMD_TOPIC, b"start")
+    s.run(0.1)
+    assert "START" in s.esp.sent, "2명이 되면 다시 요청해서 시작"
 
 @case
 def 재가동_장치가_끊겼으면_거부():
