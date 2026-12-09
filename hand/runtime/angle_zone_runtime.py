@@ -2,13 +2,17 @@
 
 Pi A reports observations. Motor latching and restart authorization belong to Pi C/MCU.
 """
+import time
+
 import cv2
 import numpy as np
 
-import time
-from hand.runtime.angle_zones import (AngleZones, ZoneResult, corrected_zones,
-                              correction_settings)
-from hand.tools.angle_zone_preview import FRAME_SIZE, clip_polygon, read_motion
+from hand.runtime.angle_zones import (
+    AngleZones, ZoneResult, corrected_zones, correction_settings,
+)
+from hand.tools.angle_zone_preview import FRAME_SIZE, clip_polygon
+# Preserve the existing import path used by callers and regression tests.
+from hand.tools.angle_zone_preview import read_motion as read_motion
 
 
 class AngleZoneTracker:
@@ -108,11 +112,11 @@ class AngleZoneTracker:
         if hand_mask.shape != self.danger.shape or hand_mask.dtype != np.bool_:
             self.invalidate("INVALID HAND MASK")
             return None
-        danger = int(np.count_nonzero(hand_mask & self.danger))
-        warning = int(np.count_nonzero(hand_mask & self.warning))
-        zone = ("inner" if danger else "middle" if warning else
+        danger_pixels = int(np.count_nonzero(hand_mask & self.danger))
+        warning_pixels = int(np.count_nonzero(hand_mask & self.warning))
+        zone = ("inner" if danger_pixels else "middle" if warning_pixels else
                 "visible" if hand_mask.any() else "none")
-        self.candidate = (zone, danger, warning)
+        self.candidate = (zone, danger_pixels, warning_pixels)
         return None
 
 
@@ -172,9 +176,9 @@ class AngleDecisionRuntime:
             return None
         self.observation = tracker.candidate
         self.observation_valid = True
-        _, danger, warning = self.observation
-        self.inner_streak = self.inner_streak + 1 if danger else 0
+        _, danger_pixels, warning_pixels = self.observation
+        self.inner_streak = self.inner_streak + 1 if danger_pixels else 0
         self.signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
-                       "middle": warning > 0}
+                       "middle": warning_pixels > 0}
         self.reason = self.READY_REASON
         return self.observation

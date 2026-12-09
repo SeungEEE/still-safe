@@ -2,6 +2,7 @@
 import argparse
 import copy
 import os
+from pathlib import Path
 import threading
 import time
 
@@ -13,12 +14,11 @@ from common.mjpeg import (
     SIZE as MJPEG_SIZE,
     QUALITY as MJPEG_QUALITY,
 )
-from pathlib import Path
-
-from hand.runtime.angle_zone_runtime import (AngleZoneTracker, AngleDecisionRuntime,
-                                     read_motion, draw_zones)
+from hand.runtime.angle_zone_runtime import (
+    AngleDecisionRuntime, AngleZoneTracker, draw_zones,
+)
 from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH
-from hand.tools.angle_zone_preview import MOTION_FILE
+from hand.tools.angle_zone_preview import MOTION_FILE, read_motion
 
 SIZE = 320
 CONF = 0.75
@@ -185,10 +185,9 @@ def draw_preview(frame, mask, boxes, keep, tracker, display_zone):
     """전달받은 스냅샷을 그려 판정과 표시가 같은 시점의 상태를 사용하게 한다."""
     vis = draw_zones(frame, tracker)
     height, width = frame.shape[:2]
-    zone = display_zone
-    color = ((30, 30, 220) if zone == "inner" else
-             (0, 165, 255) if zone == "middle" else
-             (40, 150, 40) if zone is not None else (100, 100, 100))
+    color = ((30, 30, 220) if display_zone == "inner" else
+             (0, 165, 255) if display_zone == "middle" else
+             (40, 150, 40) if display_zone is not None else (100, 100, 100))
 
     contours, _ = cv2.findContours(mask.astype(np.uint8),
                                    cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -200,7 +199,7 @@ def draw_preview(frame, mask, boxes, keep, tracker, display_zone):
         p2 = (int(np.clip(round(x2 * width / SIZE), 0, width - 1)),
               int(np.clip(round(y2 * height / SIZE), 0, height - 1)))
         cv2.rectangle(vis, p1, p2, color, 1)
-    return _draw_status_banner(vis, zone, len(keep))
+    return _draw_status_banner(vis, display_zone, len(keep))
 
 
 def _draw_status_banner(vis, zone, hand_count):
@@ -424,8 +423,7 @@ def parse_args(argv=None):
                         help="OpenCV thread limit (default: 1)")
     parser.add_argument("--thread-info", action="store_true",
                         help="print thread configuration and exit without hardware")
-    args = parser.parse_args(argv)
-    return args
+    return parser.parse_args(argv)
 
 
 def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,

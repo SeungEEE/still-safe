@@ -1,4 +1,4 @@
-"""Read-only angle-zone preview. Run from repo root: python3 -m hand.angle_zone_preview.
+"""Read-only angle-zone preview. Run: python3 -m hand.tools.angle_zone_preview.
 
 No motor/MQTT imports, writes, detection or safety decisions. RGB888 Picamera2
 arrays use the same OpenCV byte ordering as the existing integrated camera.
@@ -18,7 +18,7 @@ import time
 import cv2
 import numpy as np
 
-# 두 구역 전체의 렌더링 Y축 이동량(px): 음수는 위쪽, 양수는 아래쪽.
+# 기존 직접 실행용 모듈 검색 경로를 유지한다.
 if not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))

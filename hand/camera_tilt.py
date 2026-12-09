@@ -411,13 +411,12 @@ def main():
         web.close()
         publish_motion("unavailable", mount)
 
-        # 아래의 기존 터미널 복구·서보 종료 코드는 유지
         if old is not None:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)  # 터미널 원래대로
         print("\n 중심으로 복귀")
         mount.center(report_motion=False)
-        for s in mount.servo.values():
-            s.detach()
+        for servo in mount.servo.values():
+            servo.detach()
 
 
 if __name__ == "__main__":

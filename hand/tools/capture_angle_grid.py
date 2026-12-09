@@ -1,3 +1,5 @@
+"""마운트를 9개 보정 각도로 이동하고 원본 MJPEG 이미지와 좌표 초안을 저장한다."""
+
 import json
 import time
 from datetime import datetime
@@ -119,7 +121,6 @@ def main():
                 publish_motion("moving", mount)
                 time.sleep(0.1)
 
-            # 원본 이미지 저장
             filename = f"p{pan:03d}_t{tilt:03d}.jpg"
             image = capture_image()
 

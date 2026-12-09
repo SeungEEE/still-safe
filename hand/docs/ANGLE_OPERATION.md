@@ -96,4 +96,6 @@ python3 -m central.rules
 git diff --check
 ```
 
-hand 전체 탐색 명령은 `python3 -m unittest discover -s hand/tests`이며 위 원본 사진이 필요하다. 원본 사진을 복원한 뒤 이 명령과 루트 `python3 -m unittest test_angle_zones`를 다시 실행한다.
+hand 전체 탐색 명령은 `python3 -m unittest discover -s hand/tests -t .`이며 위 원본 사진이 필요하다. 원본 사진을 복원한 뒤 이 명령을 다시 실행한다. 현재 작업 공간에는 루트 `test_angle_zones.py`가 없으며, 보간 테스트는 `hand/tests/test_angle_zones.py`에 있다.
+
+2026-12-09 제출 정리 검증: 수정 전후 동일한 전체 탐색 명령에서 118개 테스트를 실행했으며, 사진 회귀 한 메서드의 원본 9장 누락 오류 9건이 동일하게 남았다. 나머지 117개는 통과했고 새 실패나 skip은 없다. 위 134개 통과 기록은 이전 검증 기록이며 이번 작업의 테스트 수와 구별한다. 하드웨어·서비스는 실행하거나 변경하지 않았다.
