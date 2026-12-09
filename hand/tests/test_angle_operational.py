@@ -128,9 +128,24 @@ class OperationalRunnerTests(unittest.TestCase):
         self.assertEqual(args.conf, .75)
         self.assertEqual(args.opencv_threads, 1)
 
-    def test_existing_local_mode_never_submits_network_decisions(self):
-        sender, _ = self.run_pipeline(test_mode=True)
-        sender.update.assert_not_called()
+    def test_existing_local_mode_submits_only_trial_decisions_without_settling(self):
+        for fault in (None, 'moving', 'postprocess', 'wait_moving', 'no_hands'):
+            with self.subTest(fault=fault):
+                sender, preview = self.run_pipeline(test_mode=True, fault=fault)
+                updates = sender.update.call_args_list
+                self.assertEqual(len(updates), 7)
+                self.assertEqual(updates[0].kwargs['observed_at'], 10.)
+                self.assertFalse(updates[0].kwargs['signal']['inner'])
+                self.assertEqual(updates[1].kwargs['signal']['inner'], fault != 'no_hands')
+                self.assertTrue(all('validity_check' not in c.kwargs for c in updates))
+                self.assertEqual(preview.submit.call_args.args[5],
+                                 'none' if fault == 'no_hands' else 'inner')
+                self.assertTrue(any('local_trial=True' in line for line in self.logs))
+        for fault in ('missing', 'range', 'stale', 'interrupted'):
+            with self.subTest(fault=fault):
+                sender, preview = self.run_pipeline(test_mode=True, fault=fault)
+                self.assertEqual(sender.update.call_count, 6)
+                self.assertIsNone(preview.submit.call_args.args[5])
 
     def test_short_wait_does_not_invalidate_observation(self):
         sender, _ = self.run_pipeline(fault='wait')

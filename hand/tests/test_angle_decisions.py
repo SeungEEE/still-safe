@@ -124,6 +124,111 @@ class DecisionTests(unittest.TestCase):
         self.assertIn('DUPLICATE', self.gate.reason)
 
 
+class TrialDecisionTests(unittest.TestCase):
+    setUp = DecisionTests.setUp
+
+    def step(self, now, zone="inner", motion=None, received_at=None):
+        motion = self.motion if motion is None else motion
+        self.tracker.update(self.frame, motion, now)
+        if self.tracker.danger is not None:
+            mask = {"inner": self.tracker.danger,
+                    "middle": self.tracker.warning,
+                    "both": self.tracker.danger | self.tracker.warning,
+                    "visible": ~(self.tracker.danger | self.tracker.warning),
+                    "none": np.zeros((480, 640), bool)}[zone]
+            self.tracker.classify(mask)
+        return self.gate.evaluate_trial(self.tracker, motion,
+                                       now if received_at is None else received_at, now)
+
+    def test_moving_and_stationary_match_at_325_interpolated_poses(self):
+        now = 0.
+        for pan in np.arange(5, 65.1, 2.5):
+            for tilt in np.arange(120, 150.1, 2.5):
+                for zone in ('none', 'visible', 'middle', 'inner', 'inner', 'none'):
+                    observations = []
+                    for state in ('stationary', 'moving'):
+                        # Independent histories must yield identical decisions.
+                        self.gate.invalidate()
+                        motion = Motion(state, (float(pan), float(tilt)))
+                        first = self.step(now, zone, motion)
+                        signal = dict(self.gate.signal)
+                        second = self.step(now + .01, zone, motion)
+                        observations.append((first, signal, second, dict(self.gate.signal)))
+                    self.assertEqual(observations[0], observations[1])
+                    self.assertEqual(observations[0][0][0], zone)
+                    self.assertFalse(observations[0][1]['inner'])
+                    self.assertEqual(observations[0][3]['inner'], zone == 'inner')
+                    now += .1
+
+    def test_confirmation_survives_motion_and_pose_changes_but_resets_on_clear(self):
+        sequence = [('stationary', (30, 135), 'inner', False),
+                    ('moving', (31, 136), 'both', True),
+                    ('moving', (32, 137), 'none', False),
+                    ('stationary', (32, 137), 'inner', False),
+                    ('moving', (33, 138), 'inner', True),
+                    ('moving', (34, 139), 'middle', False),
+                    ('stationary', (34, 139), 'visible', False)]
+        for index, (state, angles, zone, confirmed) in enumerate(sequence):
+            self.assertIsNotNone(self.step(index * .1, zone, Motion(state, angles)))
+            self.assertEqual(self.gate.signal,
+                             {'inner': confirmed, 'middle': zone in ('both', 'middle')})
+
+    def test_invalid_inputs_duplicate_and_expiry_reset_confirmation(self):
+        for motion, received in [(Motion(), 1.2),
+                                 (Motion('moving', (66, 135)), 1.2),
+                                 (Motion('moving', (30, 135), 'expired'), 1.2),
+                                 (self.motion, -.8), (self.motion, 1.3),
+                                 (self.motion, 1.1), (self.motion, 1.)]:
+            self.gate.invalidate()
+            self.step(1.)
+            self.step(1.1)
+            self.assertTrue(self.gate.signal['inner'])
+            self.assertIsNone(self.step(1.2, motion=motion, received_at=received))
+            self.assertIsNone(self.gate.signal)
+            self.assertFalse(self.gate.observation_valid)
+            self.step(1.4)
+            self.assertFalse(self.gate.signal['inner'])
+        self.step(1.5)
+        self.assertTrue(self.gate.signal['inner'])
+        self.step(3.5)
+        self.assertFalse(self.gate.signal['inner'])
+        self.tracker.invalidate('ZONE CALCULATION FAILED')
+        self.assertIsNone(self.gate.evaluate_trial(self.tracker, self.motion, 3.6, 3.6))
+        self.assertIsNone(self.gate.signal)
+
+    def test_trial_transport_keeps_fail_safe_and_never_constructs_network_client(self):
+        mqtt_stub.Client.reset_mock()
+        with patch.object(mqtt_runtime.threading, "Thread"):
+            self.sender = mqtt_runtime.HandMQTT(test_mode=True)
+        mqtt_stub.Client.assert_not_called()
+        for index, zone in enumerate(('none', 'visible', 'middle', 'inner', 'inner')):
+            now = 10. + index * .1
+            result = self.step(now, zone, Motion('moving', (30 + index, 135)))
+            self.sender.update(result[0], int(zone != 'none'), result[1], result[2],
+                               signal=self.gate.signal, observed_at=now)
+            harness.CommunicationTests.tick(self, now)
+            # First update also emits online; inspect the data topic explicitly.
+            packet = [json.loads(payload) for topic, payload, _, _ in
+                      self.sender.client.messages if topic == self.sender.DATA_TOPIC][-1]
+            self.assertEqual(packet['zone'], zone)
+            self.assertEqual(packet['signal']['inner'], index == 4)
+            self.assertTrue(self.sender.online)
+        self.sender.update('none', 0, 0, 0,
+                           signal={'inner': False, 'middle': False}, observed_at=10.5)
+        harness.CommunicationTests.tick(self, 10.5)
+        self.assertFalse(json.loads(self.sender.client.messages[-1][1])['signal']['inner'])
+        self.sender.invalidate()
+        harness.CommunicationTests.tick(self, 10.6)
+        self.assertTrue(json.loads(self.sender.client.messages[-1][1])['signal']['inner'])
+        harness.CommunicationTests.tick(self, 12.5)
+        packet = json.loads(self.sender.client.messages[-1][1])
+        self.assertEqual((packet['zone'], packet['hands']), ('inner', 0))
+        self.assertTrue(packet['signal']['inner'])
+        self.assertTrue(self.sender.online)
+        self.sender.close()
+        mqtt_stub.Client.assert_not_called()
+
+
 class AngleMQTTTests(unittest.TestCase):
     # Reuse the existing fully isolated broker/clock harness, not its test cases.
     setUp = harness.CommunicationTests.setUp

@@ -445,7 +445,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
     tracker = AngleZoneTracker(AngleZones(calibration))
     decisions = AngleDecisionRuntime()
     tracker.operational = not test_mode
-    print("[TEST] MQTT local only; decisions disabled" if test_mode else
+    print("[TEST] MQTT local only; overlap decisions enabled; NO CONTROL" if test_mode else
           "[OPERATIONAL] Current hand observations to Pi C; restart authorization: Pi C/MCU",
           flush=True)
     try:
@@ -508,6 +508,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             if packet is None:
                 # A wait timeout is not inference expiry. The MQTT worker still
                 # checks the original observation age and current Motion.
+                if test_mode and now - last_output < decisions.SOURCE_TIMEOUT:
+                    continue
                 if now - last_output < decisions.SOURCE_TIMEOUT:
                     waiting_motion = read_motion(motion_file)
                     if (waiting_motion.state == "stationary"
@@ -530,7 +532,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             started = time.perf_counter()
 
             motion = read_motion(motion_file)
-            if motion.state != "stationary" or motion.reason:
+            if not test_mode and (motion.state != "stationary" or motion.reason):
                 decisions.invalidate("MOTION UNAVAILABLE OR MOVING")
                 if motion.state != "moving" or motion.reason:
                     sender.invalidate()
@@ -560,25 +562,30 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             classify_started = time.perf_counter()
             tracker.classify(mask)
             overlap_end = time.perf_counter()
-            if motion_changed:
+            if test_mode:
+                # Experimental overlap only; HandMQTT(test_mode=True) never
+                # constructs a network client. Operational gates stay below.
+                result = decisions.evaluate_trial(tracker, current_motion,
+                                                  received_at, now)
+            elif motion_changed:
                 decisions.invalidate("MOTION CHANGED DURING POSTPROCESS")
                 # Keep current-angle overlap for telemetry/display, never as
                 # evidence to release the safety stop.
                 result = None
             else:
-                if test_mode:
-                    decisions.invalidate("OFFLINE TRIAL / NO CONTROL")
-                    result = None
-                else:
-                    result = decisions.evaluate(tracker, frame, current_motion,
-                                                received_at, now)
+                result = decisions.evaluate(tracker, frame, current_motion,
+                                            received_at, now)
                 if tracker.zones.valid and current_motion.state == "stationary":
                     tracker.mode += " / " + decisions.reason
             classify_end = time.perf_counter()
 
             moving_zone = (preview_zone(tracker, current_motion, received_at, now)
                            if current_motion.state == "moving" else None)
-            if result is None and moving_zone is not None and not test_mode:
+            if test_mode and result is not None:
+                zone, danger_pixels, warning_pixels = result
+                sender.update(zone, len(keep), danger_pixels, warning_pixels,
+                              signal=decisions.signal, observed_at=received_at)
+            elif result is None and moving_zone is not None and not test_mode:
                 zone, danger_pixels, warning_pixels = tracker.candidate
                 sender.update(
                     zone, len(keep), danger_pixels, warning_pixels,
@@ -628,7 +635,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             )
             # Display current overlap; MQTT independently enforces the stop.
             display_zone = (decisions.observation[0]
-                            if decisions.observation_valid else moving_zone)
+                            if decisions.observation_valid else
+                            None if test_mode else moving_zone)
             preview.submit(frame, mask, boxes, keep, tracker, display_zone)
             ended = time.perf_counter()
             perf_post.append((post_end - started) * 1000)
@@ -638,8 +646,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             hand_times.setdefault((motion_label, len(keep)), []).append(
                 (mask_end - zone_end) * 1000)
             state = (tracker.mode, None if result is None else result[0])
-            if state != previous or now - last_log >= 1:
-                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()}",
+            if test_mode or state != previous or now - last_log >= 1:
+                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()} | local_trial={test_mode} | motion={current_motion.state} | angles={current_motion.angles} | motion_changed={motion_changed} | received_at={received_at:.6f} | age_ms={(now - received_at) * 1000:.1f}",
                       flush=True)
                 previous, last_log = state, now
             elapsed = ended - perf_start

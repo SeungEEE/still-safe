@@ -207,10 +207,18 @@ class AngleIntegrationTests(unittest.TestCase):
         fake_mqtt.HandMQTT.assert_called_once_with(test_mode=True)
         self.assertEqual(restore.call_args.kwargs['conf'], conf)
         self.assertEqual([c.kwargs['port'] for c in start.call_args_list], [8000, 8001])
-        sender.update.assert_not_called()
-        self.assertGreaterEqual(sender.invalidate.call_count, 3)
         candidate = snapshots[0][1]
-        self.assertIsNone(preview.submit.call_args_list[0].args[-1])
+        if candidate is None:
+            sender.update.assert_not_called()
+            self.assertGreaterEqual(sender.invalidate.call_count, 3)
+            self.assertIsNone(preview.submit.call_args_list[0].args[-1])
+        else:
+            sender.update.assert_called_once_with(
+                candidate[0], 1, candidate[1], candidate[2],
+                signal={'inner': False, 'middle': candidate[2] > 0},
+                observed_at=received_at)
+            self.assertGreaterEqual(sender.invalidate.call_count, 2)
+            self.assertEqual(preview.submit.call_args_list[0].args[-1], candidate[0])
         self.assertIsNone(preview.submit.call_args_list[1].args[-1])
         sender.close.assert_called_once()
         camera.close.assert_called_once()
@@ -231,7 +239,7 @@ class AngleIntegrationTests(unittest.TestCase):
     def test_main_rechecks_motion_after_mask_reconstruction(self):
         snapshots = self._exercise_main(post_motion=Motion('moving', (31, 135)))
         self.assertIn('MOTION CHANGED DURING POSTPROCESS', snapshots[0][0])
-        self.assertIsNone(snapshots[0][1])
+        self.assertEqual(snapshots[0][1][0], 'inner')
 
     def test_trial_preview_candidate_status_colors_and_actual_hand_counts(self):
         # No physical verifier: operation stays disabled even when the image is red.

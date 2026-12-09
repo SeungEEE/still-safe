@@ -49,7 +49,7 @@ python3 -m hand.imx500_angle_integrated_320 --operational --conf 0.75 --opencv-t
 python3 -m hand.imx500_tape_integrated_320
 ```
 
-위 명령은 각 실행 경로를 보여 주며, 각도 실행기와 테이프 실행기를 동시에 실행하지 않는다. 각도 실행기의 `--operational`을 생략하거나 `--test-mode`를 지정하면 MQTT만 로컬 기록으로 대체한다. 카메라는 여전히 사용하므로 PC 검증에는 아래 회귀 테스트를 사용한다. 기존 systemd 실행 명령과 설치 확인 절차는 [운영 문서](docs/ANGLE_OPERATION.md)를 따른다.
+위 명령은 각 실행 경로를 보여 주며, 각도 실행기와 테이프 실행기를 동시에 실행하지 않는다. 각도 실행기의 `--operational`을 생략하거나 `--test-mode`를 지정하면 실제 MQTT 접속 없이 이동·정지 모두 교차 판정과 inner 2프레임 확정을 로컬에서 확인한다. 롤러 구동 전원을 물리적으로 차단한 시험 환경에서만 사용한다. 카메라는 여전히 사용하므로 PC 검증에는 아래 회귀 테스트를 사용한다. [운영 문서](docs/ANGLE_OPERATION.md)의 첫 절에 시험 명령, 강제 inner 경로, 현장 검증 및 운영 정책 전환 조건을 정리했다. 기존 운영 MQTT 안전 정지와 systemd 실행 명령은 유지한다.
 
 보정 JSON 기본값은 `hand/config/angle_zones_calibrated.json`이다. `camera_tilt`는 기존처럼 `hand/camera_motion.json`을 원자적으로 저장하며, 각도 실행기·독립 미리보기·테이프 실행기가 모두 같은 파일을 읽는다. 기본 경로는 작업 디렉터리와 무관하게 소스 위치에서 계산한다. 각도 실행기와 미리보기의 `--calibration`, `--motion-file`로 별도 파일을 지정할 수 있다.
 

@@ -1,4 +1,4 @@
-"""Angle geometry and current hand observations, gated by fresh stationary input.
+"""Angle observations: stationary operational gate and a separate local motion trial.
 
 Pi A reports observations. Motor latching and restart authorization belong to Pi C/MCU.
 """
@@ -105,7 +105,7 @@ class AngleZoneTracker:
         return self._visuals.get("overlay")
 
     def classify(self, hand_mask):
-        """Calculate a local candidate; MQTT decisions remain unavailable."""
+        """Calculate a local candidate; confirmation is handled separately."""
         self.candidate = None
         if self.danger is None:
             return None
@@ -148,6 +148,34 @@ class AngleDecisionRuntime:
         self.signal = None
         self.observation = None
         self.observation_valid = False
+
+    def evaluate_trial(self, tracker, motion, received_at, now):
+        """Local trial only: current overlap across moving/changing command poses.
+
+        This bypasses operational settling, never the source/geometry checks.
+        The caller must use the existing network-free test transport.
+        """
+        if (motion.state not in ("stationary", "moving") or motion.reason
+                or motion.angles is None or not tracker.zones.valid
+                or tracker.angles != motion.angles or tracker.candidate is None
+                or not 0 <= now - received_at < self.SOURCE_TIMEOUT):
+            self.invalidate("TRIAL / INVALID ZONES, ANGLES OR INFERENCE")
+            return None
+        if self.last_frame is not None:
+            if received_at <= self.last_frame:
+                self.invalidate("DUPLICATE / OUT OF ORDER INFERENCE")
+                return None
+            if received_at - self.last_frame >= self.SOURCE_TIMEOUT:
+                self.invalidate("TRIAL / INFERENCE GAP")
+        self.last_frame = received_at
+        self.observation = tracker.candidate
+        self.observation_valid = True
+        _, danger_pixels, warning_pixels = self.observation
+        self.inner_streak = self.inner_streak + 1 if danger_pixels else 0
+        self.signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
+                       "middle": warning_pixels > 0}
+        self.reason = "LOCAL TRIAL / NO CONTROL"
+        return self.observation
 
     def evaluate(self, tracker, frame, motion, received_at, now):
         self.signal = None
