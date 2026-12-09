@@ -17,7 +17,7 @@ from common.mjpeg import (
 from hand.runtime.angle_zone_runtime import (
     AngleDecisionRuntime, AngleZoneTracker, draw_zones,
 )
-from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH, correction_settings
+from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH, PANS, TILTS, correction_settings
 from hand.tools.angle_zone_preview import MOTION_FILE, read_motion
 
 SIZE = 320
@@ -179,6 +179,39 @@ def preview_zone(tracker, motion, received_at, now):
             or not 0 <= now - received_at < AngleDecisionRuntime.SOURCE_TIMEOUT):
         return None
     return tracker.candidate[0]
+
+
+def trial_motion_problem(motion):
+    if motion.reason:
+        return motion.reason
+    if motion.state not in ("moving", "stationary") or motion.angles is None:
+        return "motion unavailable"
+    pan, tilt = motion.angles
+    if not (PANS[0] <= pan <= PANS[-1] and TILTS[0] <= tilt <= TILTS[-1]):
+        return "angles outside calibration range"
+    return None
+
+
+def trial_motion_change(expected, actual):
+    problem = trial_motion_problem(actual) or trial_motion_problem(expected)
+    if problem:
+        cause = f"motion_invalid ({problem})"
+    elif expected.state != actual.state:
+        cause = "motion_state_changed"
+    else:
+        cause = "command_angles_changed"
+    return f"{cause} expected={expected!r} actual={actual!r}"
+
+
+def trial_publish_check(motion_file, expected, settings):
+    """Return literal True for acceptance or the reason for a rejected observation."""
+    actual = read_motion(motion_file)
+    if actual != expected:
+        return trial_motion_change(expected, actual)
+    actual_settings = correction_settings()
+    if actual_settings != settings:
+        return f"correction_changed expected={settings!r} actual={actual_settings!r}"
+    return True
 
 
 def draw_preview(frame, mask, boxes, keep, tracker, display_zone):
@@ -455,6 +488,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
 
     sender = worker = preview = picam2 = None
     servers = []
+    shutdown_reason = "shutdown"
     tracker = AngleZoneTracker(AngleZones(calibration))
     decisions = AngleDecisionRuntime()
     tracker.operational = not test_mode
@@ -480,7 +514,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
         picam2.start()
         print("준비 중 — 3초 후 시작합니다.", flush=True)
         time.sleep(3)
-        sender = HandMQTT(test_mode=test_mode and not isolated_mqtt_trial)
+        sender = HandMQTT(test_mode=test_mode and not isolated_mqtt_trial,
+                          **({"trace_validity": True} if isolated_mqtt_trial else {}))
         worker = CameraWorker(picam2, imx500)
         worker.start()
         preview = PreviewWorker(worker, fps=30)
@@ -527,7 +562,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 # checks the original observation age and current Motion.
                 if test_mode and not isolated_mqtt_trial and now - last_output < decisions.SOURCE_TIMEOUT:
                     continue
-                if now - last_output < decisions.SOURCE_TIMEOUT:
+                expired = now - last_output >= decisions.SOURCE_TIMEOUT
+                if not expired:
                     waiting_motion = read_motion(motion_file)
                     if isolated_mqtt_trial:
                         # The MQTT worker checks this trial observation's Motion
@@ -540,9 +576,23 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                           and (decisions.pose is None
                                or waiting_motion.angles == decisions.pose[0])):
                         continue
-                decisions.invalidate("INFERENCE INTERRUPTED")
-                sender.invalidate()
-                expired = now - last_output >= decisions.SOURCE_TIMEOUT
+                if isolated_mqtt_trial:
+                    if expired:
+                        cause = "inference_wait_timeout"
+                    elif decisions.observation_valid:
+                        cause = trial_motion_change(current_motion, waiting_motion)
+                    else:
+                        problem = trial_motion_problem(waiting_motion)
+                        cause = (f"motion_invalid ({problem}) actual={waiting_motion!r}" if problem
+                                 else "no_valid_observation")
+                    reason = f"inference_wait: {cause}"
+                    print(f"[HAND] invalidated={reason} wait_ms={(now - last_output) * 1000:.1f}",
+                          flush=True)
+                    decisions.invalidate(reason)
+                    sender.invalidate(reason=reason)
+                else:
+                    decisions.invalidate("INFERENCE INTERRUPTED")
+                    sender.invalidate()
                 if expired:
                     tracker.invalidate()
                 if last_frame is not None:
@@ -585,8 +635,10 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             classify_started = time.perf_counter()
             tracker.classify(mask)
             overlap_end = time.perf_counter()
+            trial_reason = None
             if isolated_mqtt_trial and motion_changed:
-                decisions.invalidate("TRIAL / MOTION CHANGED DURING POSTPROCESS")
+                trial_reason = f"postprocess_motion: {trial_motion_change(motion, current_motion)}"
+                decisions.invalidate(trial_reason)
                 result = None
             elif test_mode:
                 # Local and physically isolated MQTT trials share overlap and
@@ -610,10 +662,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             if test_mode and result is not None:
                 zone, danger_pixels, warning_pixels = result
                 guard = ({"validity_check": lambda expected=current_motion,
-                          settings=correction_settings(): (
-                              read_motion(motion_file) == expected
-                              and correction_settings() == settings
-                          )} if isolated_mqtt_trial else {})
+                          settings=correction_settings(): trial_publish_check(
+                              motion_file, expected, settings)} if isolated_mqtt_trial else {})
                 sender.update(zone, len(keep), danger_pixels, warning_pixels,
                               signal=decisions.signal, observed_at=received_at, **guard)
             elif result is None and moving_zone is not None and not test_mode:
@@ -626,7 +676,23 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                     # moving. The stop signal stays true even between updates.
                 )
             elif result is None:
-                sender.invalidate()
+                if isolated_mqtt_trial:
+                    if not 0 <= now - received_at < decisions.SOURCE_TIMEOUT:
+                        detail = ("inference_timestamp_in_future" if now < received_at
+                                  else "inference_output_stale")
+                    elif problem := trial_motion_problem(current_motion):
+                        detail = f"motion_invalid ({problem}) actual={current_motion!r}"
+                    elif not tracker.zones.valid or tracker.candidate is None:
+                        detail = f"zone_or_mask_invalid ({tracker.mode})"
+                    else:
+                        detail = None
+                    if trial_reason is None:
+                        trial_reason = f"postprocess: {detail or decisions.reason}"
+                    elif detail:
+                        trial_reason += f"; {detail}"
+                    sender.invalidate(reason=trial_reason)
+                else:
+                    sender.invalidate()
             else:
                 zone, danger_pixels, warning_pixels = result
                 sender.update(
@@ -678,7 +744,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 (mask_end - zone_end) * 1000)
             state = (tracker.mode, None if result is None else result[0])
             if test_mode or state != previous or now - last_log >= 1:
-                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()} | local_trial={test_mode and not isolated_mqtt_trial} | isolated_mqtt_trial={isolated_mqtt_trial} | motion={current_motion.state} | angles={current_motion.angles} | motion_changed={motion_changed} | received_at={received_at:.6f} | age_ms={(now - received_at) * 1000:.1f}",
+                trace = f" | invalidated={trial_reason}" if trial_reason else ""
+                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()} | local_trial={test_mode and not isolated_mqtt_trial} | isolated_mqtt_trial={isolated_mqtt_trial} | motion={current_motion.state} | angles={current_motion.angles} | motion_changed={motion_changed} | received_at={received_at:.6f} | age_ms={(now - received_at) * 1000:.1f}{trace}",
                       flush=True)
                 previous, last_log = state, now
             elapsed = ended - perf_start
@@ -730,10 +797,18 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 perf_start = time.perf_counter()
     except KeyboardInterrupt:
         print("\\n사용자가 중단했습니다.", flush=True)
+    except Exception as exc:
+        if isolated_mqtt_trial:
+            shutdown_reason = f"pipeline_exception ({exc!r})"
+            print(f"[HAND] invalidated={shutdown_reason}", flush=True)
+        raise
     finally:
         # 정리 과정에서도 기존 판정을 재전송하지 않는다.
         if sender is not None:
-            sender.invalidate()
+            if isolated_mqtt_trial:
+                sender.invalidate(reason=shutdown_reason)
+            else:
+                sender.invalidate()
             sender.close()
         try:
             for server in servers:

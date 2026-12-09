@@ -35,7 +35,7 @@ class HandMQTT:
     HEARTBEAT_SEC = 1.0
     STALE_SEC = 2.0
 
-    def __init__(self, *, test_mode=False):
+    def __init__(self, *, test_mode=False, trace_validity=False):
         self.lock = threading.Lock()
         self.connected = threading.Event()
         self.stop_event = threading.Event()
@@ -47,6 +47,8 @@ class HandMQTT:
         self.online = False
         self.validity_check = None
         self.decision_valid = False
+        self.trace_validity = trace_validity
+        self.invalid_reason = "no_observation"
         self.last_signal = None
 
         if test_mode:
@@ -82,6 +84,7 @@ class HandMQTT:
             self.latest = None
             self.validity_check = None
             self.decision_valid = False
+            self.invalid_reason = "no_observation_after_connect"
             self.online = False
             self.last_zone = None
             self.last_signal = None
@@ -122,15 +125,17 @@ class HandMQTT:
             self.latest = (time.monotonic() if observed_at is None else observed_at, data)
             self.validity_check = validity_check
             self.decision_valid = True
+            self.invalid_reason = None
         self.wake.set()
 
-    def invalidate(self):
+    def invalidate(self, *, reason="pipeline_invalidate"):
         """구역 미확정·추론 중단 시 과거의 SAFE를 다시 전송하지 않게 한다."""
         with self.lock:
             # Keep young observation fields for display, never their permission
             # to clear a stop. Only update() can restore decision validity.
             self.decision_valid = False
             self.validity_check = None
+            self.invalid_reason = reason
         self.wake.set()
 
     def _publish_status(self, status, client=None):
@@ -155,11 +160,29 @@ class HandMQTT:
                 )
                 if fresh and self.decision_valid and self.validity_check is not None:
                     try:
-                        self.decision_valid = self.validity_check() is True
-                    except Exception:
+                        verdict = self.validity_check()
+                        self.decision_valid = verdict is True
+                        if not self.decision_valid and self.trace_validity:
+                            detail = verdict if isinstance(verdict, str) else "rejected"
+                            self.invalid_reason = f"validity_check: {detail}"
+                    except Exception as exc:
                         self.decision_valid = False
+                        if self.trace_validity:
+                            self.invalid_reason = f"validity_check_exception ({exc!r})"
+                    if not self.decision_valid and self.trace_validity:
+                        print(f"[MQTT] decision_valid=False reason={self.invalid_reason} "
+                              f"received_at={self.latest[0]:.6f}", flush=True)
 
+                observed_at = None
+                observed_inner = None
                 if not fresh:
+                    if self.latest is not None and self.trace_validity:
+                        observed_at = self.latest[0]
+                        self.invalid_reason = ("observation_timestamp_in_future" if now < observed_at
+                                               else "observation_expired")
+                        print(f"[MQTT] decision_valid=False reason={self.invalid_reason} "
+                              f"received_at={observed_at:.6f} age_ms={(now - observed_at) * 1000:.1f}",
+                              flush=True)
                     self.latest = None
                     self.validity_check = None
                     self.decision_valid = False
@@ -172,7 +195,9 @@ class HandMQTT:
                         "hands": 0, "danger_pixels": 0, "warning_pixels": 0,
                     }
                 else:
-                    _, data = self.latest
+                    observed_at, data = self.latest
+                    if self.trace_validity:
+                        observed_inner = data["signal"].get("inner")
                     if not self.decision_valid:
                         # Invalid control does not imply an observed inner hand.
                         # Preserve the original age/zone/counts; force only stop.
@@ -211,9 +236,15 @@ class HandMQTT:
                     info = self._publish_status("online")
                     self.online = info.rc == mqtt.MQTT_ERR_SUCCESS
 
+                trace = ""
+                if self.trace_validity:
+                    stamp = f"{observed_at:.6f}" if observed_at is not None else "None"
+                    trace = (f" received_at={stamp} decision_valid={self.decision_valid} "
+                             f"reason={self.invalid_reason or 'valid'} observed_inner={observed_inner} "
+                             f"sent_signal={data['signal']}")
                 print(
                     f"[MQTT] 전송 요청 seq={payload['seq']} "
-                    f"zone={data['zone']}",
+                    f"zone={data['zone']}{trace}",
                     flush=True,
                 )
 

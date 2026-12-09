@@ -36,6 +36,8 @@ class OperationalRunnerTests(unittest.TestCase):
         def read(*args):
             reads[0] += 1
             if clock[0] == 11.2:
+                if fault == 'postprocess_angles':
+                    return Motion('moving', (30 + (reads[0] % 2 == 0), 135))
                 if fault in ('moving', 'moving_clear', 'moving_visible', 'return_to_same_pose', 'wait_moving'):
                     return Motion('moving', (30, 135))
                 if fault == 'missing':
@@ -69,6 +71,8 @@ class OperationalRunnerTests(unittest.TestCase):
             options.update(isolated_mqtt_trial=True, confirm_roller_power_isolated=True)
         original_restore = pipeline.restore_hand_mask
         def restore(*args, **kwargs):
+            if fault == 'mask' and clock[0] == 11.2:
+                return np.zeros((320, 320), bool), np.empty((0, 4)), []
             if fault == 'moving_visible' and clock[0] == 11.2:
                 tracker = pipeline.AngleZoneTracker()
                 tracker.update(frame, Motion('moving', (30, 135)))
@@ -104,7 +108,9 @@ class OperationalRunnerTests(unittest.TestCase):
                     fake_mqtt.HandMQTT.assert_not_called()
                     camera.create_preview_configuration.assert_not_called()
                     raise
-        fake_mqtt.HandMQTT.assert_called_once_with(test_mode=test_mode and not isolated_mqtt_trial)
+        options = {'trace_validity': True} if isolated_mqtt_trial else {}
+        fake_mqtt.HandMQTT.assert_called_once_with(
+            test_mode=test_mode and not isolated_mqtt_trial, **options)
         self.assertEqual([c.kwargs['port'] for c in start.call_args_list], [8000, 8001])
         sender.close.assert_called_once()
         camera.close.assert_called_once()
@@ -142,17 +148,32 @@ class OperationalRunnerTests(unittest.TestCase):
                 self.assertEqual([c.kwargs['signal']['inner'] for c in updates[:2]], [False, True])
                 guard = updates[-1].kwargs['validity_check']
                 with patch.object(pipeline, 'read_motion', return_value=Motion('moving', (30, 135))):
-                    self.assertTrue(guard())
-                for motion in (Motion(), Motion('moving', (31, 135)),
-                               Motion('stationary', (30, 135))):
+                    self.assertIs(guard(), True)
+                for motion, reason in (
+                        (Motion(), 'motion_invalid'),
+                        (Motion('moving', reason='stale/future motion timestamp'), 'motion_invalid'),
+                        (Motion('moving', (66, 135)), 'angles outside calibration range'),
+                        (Motion('moving', (31, 135)), 'command_angles_changed'),
+                        (Motion('stationary', (30, 135)), 'motion_state_changed')):
                     with patch.object(pipeline, 'read_motion', return_value=motion):
-                        self.assertFalse(guard())
+                        self.assertIn(reason, guard())
+                with patch.object(pipeline, 'read_motion', return_value=Motion('moving', (30, 135))), \
+                     patch.object(pipeline, 'correction_settings', return_value=()):
+                    self.assertIn('correction_changed', guard())
                 self.assertEqual(preview.submit.call_args.args[5], zone)
                 self.assertTrue(any('isolated_mqtt_trial=True' in line for line in self.logs))
 
     def test_isolated_trial_invalid_inputs_never_publish_clear(self):
-        for fault in ('missing', 'range', 'stale', 'interrupted', 'postprocess',
-                      'wait_moving', 'exception'):
+        for fault, reason in (
+                ('missing', 'postprocess: motion_invalid'),
+                ('range', 'angles outside calibration range'),
+                ('mask', 'zone_or_mask_invalid (INVALID HAND MASK)'),
+                ('stale', 'inference_output_stale'),
+                ('interrupted', 'inference_wait_timeout'),
+                ('postprocess', 'postprocess_motion: motion_state_changed'),
+                ('postprocess_angles', 'postprocess_motion: command_angles_changed'),
+                ('wait_moving', 'inference_wait: motion_state_changed'),
+                ('exception', 'pipeline_exception')):
             with self.subTest(fault=fault):
                 sender, _ = self.run_pipeline(test_mode=True, fault=fault,
                                               isolated_mqtt_trial=True)
@@ -160,6 +181,7 @@ class OperationalRunnerTests(unittest.TestCase):
                 if fault == 'wait_moving':
                     self.assertFalse(sender.update.call_args.kwargs['signal']['inner'])
                 self.assertIn('invalidate', [c[0] for c in sender.method_calls[6:]])
+                self.assertTrue(any('invalidated=' in line and reason in line for line in self.logs))
 
     def test_operational_settle_confirmation_and_current_clear(self):
         sender, preview = self.run_pipeline(fault='clear')
@@ -246,6 +268,35 @@ class OperationalRunnerTests(unittest.TestCase):
 class PiCCompatibilityTests(unittest.TestCase):
     setUp = harness.CommunicationTests.setUp
     tick = harness.CommunicationTests.tick
+
+    def test_trial_trace_distinguishes_observation_guard_and_expiry(self):
+        self.sender.trace_validity = True
+        self.sender._on_connect(self.client, None, None, 0, None)
+        with patch('builtins.print') as log:
+            self.sender.update('none', 0, 0, 0, observed_at=10., validity_check=lambda: True)
+            self.tick(10.)
+            self.sender.update('none', 0, 0, 0, observed_at=10.1,
+                               validity_check=lambda: 'command_angles_changed')
+            self.tick(10.13)
+            rejected = json.loads(self.client.publish.call_args.args[1])
+            self.assertEqual((rejected['zone'], rejected['signal']['inner']), ('none', True))
+            count = self.client.publish.call_count
+            self.tick(10.26)
+            self.assertEqual(self.client.publish.call_count, count)
+            self.tick(12.2)
+            expired = json.loads(self.client.publish.call_args.args[1])
+            self.assertEqual((expired['zone'], expired['signal']['inner']), ('inner', True))
+            self.assertTrue(self.sender.online)
+            self.sender.update('none', 0, 0, 0, observed_at=12.3,
+                               validity_check=Mock(side_effect=OSError('read failed')))
+            self.tick(12.3)
+        logs = [c.args[0] for c in log.call_args_list]
+        self.assertTrue(any('validity_check: command_angles_changed' in line
+                            and 'received_at=10.100000' in line for line in logs))
+        self.assertTrue(any('seq=1' in line and 'observed_inner=False' in line
+                            and "sent_signal={'inner': True" in line for line in logs))
+        self.assertTrue(any('reason=observation_expired' in line for line in logs))
+        self.assertTrue(any('validity_check_exception' in line and 'read failed' in line for line in logs))
 
     def test_isolated_moving_trial_to_central_and_fail_safe(self):
         sim = self.simulation()

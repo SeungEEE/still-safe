@@ -61,6 +61,18 @@ mosquitto_sub -h 192.168.10.10 -v -t stillsafe/hand -t stillsafe/status/hand
 
 운영 `--operational`의 이동 강제 정지·정지 후 1초+5프레임·송신 직전 stationary 검사는 유지한다. 이번 시험 결과만으로 운영 안전 조건을 해제하지 않는다.
 
+### 롤러 전원 차단 시험의 무효화 로그
+
+| 콘솔 항목 | 해석 |
+| --- | --- |
+| `[HAND] invalidated=inference_wait` | `command_angles_changed`나 `motion_state_changed`면 새 추론을 기다리는 동안 지령이 갱신됐다. `motion_invalid`는 Motion 파일·상태·범위 오류를 뜻한다. `inference_wait_timeout`은 새 추론을 2초 이상 받지 못했다는 뜻이다. `no_valid_observation`은 대기에 들어가기 전부터 유효한 관측이 없었다는 뜻이다. |
+| `[HAND] invalidated=postprocess_motion` | 후처리 전후 Motion이 다르다. `expected`와 `actual`로 각도 변경, 상태 전환, Motion 오류를 구분한다. 최신 각도로 계산한 `candidate`가 있어도 해당 프레임은 무효다. 같은 각도와 상태에서 JSON의 timestamp만 갱신되면 이 검사에 걸리지 않는다. |
+| `[HAND] invalidated=postprocess` | `motion_invalid`, `zone_or_mask_invalid`, 만료·미래 시각, 중복·역순 추론을 구분한다. 구역·마스크 실패의 세부 사유는 같은 줄에 나온다. |
+| `[MQTT] decision_valid=False` | `validity_check`의 각도·상태 변화, Motion 오류, 보정값 변경, 콜백 예외나 관측 만료를 확인한다. 송신이 생략된 검사 실패도 `received_at`으로 `[HAND]`의 프레임과 대조할 수 있다. |
+| `[MQTT] 전송 요청 seq=…` | `observed_inner`는 관측 신호, `sent_signal`은 송신에 사용한 신호다. `decision_valid=False`에서 두 값이 다르면 송신기가 정지를 강제한 것이다. 관측이 없는 대체 패킷은 `observed_inner=None`으로 표시된다. 브로커에서 받은 메시지는 `seq`로 대조한다. |
+
+같은 `zone`과 전체 `signal`을 연속으로 만들면 송신기는 1초 heartbeat 사이의 재송신을 생략한다. 약 0.13초 간격이 반복되면 `seq` 사이에 유효 관측의 `inner=false`가 끼는지와 다른 `zone`이나 `middle` 전환이 있는지 확인한다. 지령각 갱신이 잦은 구간에서 `false`와 강제 `true`가 번갈아 나온다면, 후속 전원 차단 시험에서 무효화는 즉시 반영하고 정지 해제만 연속된 서로 다른 유효 프레임으로 확인하는 방식을 검토할 수 있다. 이 방식은 반복 전환을 줄이는 대신 해제 지연을 늘린다. 지령 갱신 자체로 인한 무효화를 줄이려면 촬영 프레임과 신뢰할 수 있는 자세를 시각으로 대응시킨 뒤, 이후의 지령 갱신과 Motion·구역·추론 장애를 별도로 검사해야 한다. 현재 기록은 명령각이므로 프레임의 실측 자세를 입증하지 못한다.
+
 ### PC 검증 결과
 
 추가 4개 테스트 통과: CLI/API 오사용 차단, 실행기의 이동 none/visible/inner 및 송신 guard, Motion/각도/추론/후처리 오류, 공용 sender→기존 Pi C 시뮬레이션의 연속 교차/ONLINE/만료/단절·재접속 정지. 하드웨어·네트워크는 대역으로 실제 장비/브로커/릴레이 검증은 수행하지 않았다.
