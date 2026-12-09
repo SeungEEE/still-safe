@@ -10,7 +10,7 @@ from common.messages import SCHEMA, check
 
 
 class TrialMQTTClient:
-    """Bounded local recording only: no broker connection or network loop."""
+    """최근 송신 100건을 메모리에 기록하는 네트워크 없는 시험 대역."""
     def __init__(self):
         self.messages = []
 
@@ -55,22 +55,19 @@ class HandMQTT:
             self.client = TrialMQTTClient()
             self.connected.set()
             self._publish_status("offline")
-            self.worker = threading.Thread(target=self._run, daemon=True)
-            self.worker.start()
-            return
-
-        self.client = mqtt.Client(
-            mqtt.CallbackAPIVersion.VERSION2,
-            client_id=self.CLIENT_ID,
-        )
-        self.client.will_set(
-            self.STATUS_TOPIC, "offline", qos=1, retain=True
-        )
-        self.client.on_connect = self._on_connect
-        self.client.on_disconnect = self._on_disconnect
-        self.client.reconnect_delay_set(min_delay=1, max_delay=5)
-        self.client.connect_async(self.HOST, 1883, keepalive=5)
-        self.client.loop_start()
+        else:
+            self.client = mqtt.Client(
+                mqtt.CallbackAPIVersion.VERSION2,
+                client_id=self.CLIENT_ID,
+            )
+            self.client.will_set(
+                self.STATUS_TOPIC, "offline", qos=1, retain=True
+            )
+            self.client.on_connect = self._on_connect
+            self.client.on_disconnect = self._on_disconnect
+            self.client.reconnect_delay_set(min_delay=1, max_delay=5)
+            self.client.connect_async(self.HOST, 1883, keepalive=5)
+            self.client.loop_start()
 
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
@@ -80,7 +77,7 @@ class HandMQTT:
         if reason_code != 0:
             return
         with self.lock:
-            # Require new inference after reconnect, even if old data is young.
+            # 재접속 시 이전 추론이 아직 신선해도 버리고 새 관측을 기다린다.
             self.latest = None
             self.validity_check = None
             self.decision_valid = False
@@ -131,8 +128,7 @@ class HandMQTT:
     def invalidate(self, *, reason="pipeline_invalidate"):
         """구역 미확정·추론 중단 시 과거의 SAFE를 다시 전송하지 않게 한다."""
         with self.lock:
-            # Keep young observation fields for display, never their permission
-            # to clear a stop. Only update() can restore decision validity.
+            # 신선한 관측 필드는 관제용으로 보존한다. 다음 update까지 정지 신호를 강제한다.
             self.decision_valid = False
             self.validity_check = None
             self.invalid_reason = reason
@@ -145,6 +141,10 @@ class HandMQTT:
         return client.publish(self.STATUS_TOPIC, status, qos=1, retain=True)
 
     def _run(self):
+        """유효성을 확인해 상태 변경 즉시 또는 하트비트 주기에 최신 값을 발행한다.
+
+        재접속 초기화, 송신 직전 유효성 검사, 시퀀스 갱신은 같은 잠금으로 보호한다.
+        """
         while not self.stop_event.is_set():
             self.wake.wait(0.05)
             self.wake.clear()
@@ -186,9 +186,7 @@ class HandMQTT:
                     self.latest = None
                     self.validity_check = None
                     self.decision_valid = False
-                    # No old SAFE may survive expiry, pose changes or reconnect.
-                    # Pi C already blocks restart on signal.inner, independently
-                    # of zone. No new wire fields or decision states are needed.
+                    # 신선한 관측이 없으면 Pi C가 해석하는 기존 inner 신호로 정지한다.
                     data = {
                         "v": 1, "ts": time.time(), "zone": "inner",
                         "signal": {"inner": True, "middle": False},
@@ -199,8 +197,7 @@ class HandMQTT:
                     if self.trace_validity:
                         observed_inner = data["signal"].get("inner")
                     if not self.decision_valid:
-                        # Invalid control does not imply an observed inner hand.
-                        # Preserve the original age/zone/counts; force only stop.
+                        # 신선한 관측의 시각·구역·손 수를 보존하고 정지 신호만 강제한다.
                         data = {**data, "signal": {**data["signal"], "inner": True}}
                 changed = (data["zone"] != self.last_zone
                            or data["signal"] != self.last_signal)

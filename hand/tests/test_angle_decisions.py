@@ -1,4 +1,4 @@
-"""Operational decision contract, using only synthetic frames and Mock MQTT."""
+"""각도 기반 판정의 안정화·연속 확정과 MQTT 안전 신호를 검증한다."""
 import json
 import unittest
 from unittest.mock import Mock, patch

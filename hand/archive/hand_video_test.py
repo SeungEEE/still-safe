@@ -1,3 +1,5 @@
+"""보관 실험. ONNX 추론으로 영상의 손 마스크와 구역 교차를 구하고 웹에서 표시한다."""
+
 import argparse
 import json
 import math

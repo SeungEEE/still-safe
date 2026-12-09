@@ -1,4 +1,7 @@
-"""Hardware-free integration tests: python3 -m unittest hand.tests.test_angle_integrated."""
+"""IMX500 출력 복원, 구역 마스크, 실행기와 관제의 통합 동작을 검증한다.
+
+장비 없이 python3 -m unittest hand.tests.test_angle_integrated로 실행한다.
+"""
 import json
 from pathlib import Path
 import tempfile

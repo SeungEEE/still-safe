@@ -1,3 +1,5 @@
+"""보관 도구. 카메라 보정 실험에서 쓸 ArUco 마커 이미지를 만든다."""
+
 from pathlib import Path
 
 import cv2

@@ -1,3 +1,5 @@
+"""보관 실험. 저장 이미지 추론과 구역 판단을 연결하고 MQTT 시험 토픽에 보낸다."""
+
 from pathlib import Path
 import json
 import os

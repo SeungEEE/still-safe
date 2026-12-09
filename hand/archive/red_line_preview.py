@@ -1,3 +1,5 @@
+"""보관 실험. MJPEG 영상에서 빨간 테이프 경계선을 찾아 확인한다."""
+
 import time
 import threading
 import urllib.request

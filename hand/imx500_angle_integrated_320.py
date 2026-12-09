@@ -1,4 +1,8 @@
-"""IMX500 V5 angle decisions: offline trial by default, explicit operation."""
+"""IMX500 V5 추론을 각도 기반 위험구역과 비교하고 MQTT·MJPEG로 전달한다.
+
+촬영, 관제 렌더링, JPEG 인코딩은 별도 스레드에서 수행한다.
+기본은 로컬 시험이며 운영 정책은 --operational로 선택한다.
+"""
 import argparse
 import copy
 import os
@@ -18,7 +22,7 @@ from hand.runtime.angle_zone_runtime import (
     AngleDecisionRuntime, AngleZoneTracker, draw_zones,
 )
 from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH, PANS, TILTS, correction_settings
-from hand.tools.angle_zone_preview import MOTION_FILE, read_motion
+from hand.runtime.camera_motion import MOTION_FILE, Motion, read_motion
 
 SIZE = 320
 CONF = 0.75
@@ -74,7 +78,7 @@ class CameraWorker:
                         if received_at is None:
                             self.packet = (outputs, frame, time.monotonic())
                         else:
-                            # Keep the receipt-time command sample with this output.
+                            # 격리 시험은 추론 수신 직후 읽은 지령각을 해당 출력과 함께 넘긴다.
                             self.packet = (outputs, frame, received_at, motion, motion_sampled_at)
                         self.version += 1
                     self.condition.notify_all()
@@ -140,11 +144,13 @@ class CameraWorker:
         self.thread.join(timeout=2)
 
 
-def restore_hand_mask(outputs, shape, conf=CONF):
+def restore_hand_mask(outputs, shape: tuple[int, int], conf: float = CONF) -> tuple[
+    np.ndarray, np.ndarray, np.ndarray
+]:
     """320×320 모델 좌표에서 합친 마스크를 원본 (높이, 너비)로 확장한다.
 
     손 클래스 0·지정 신뢰도 이상만 쓰며, logit > 0과 박스의 반열린
-    범위를 적용한다. 겹친 손도 구역 판정에서는 하나의 합집합으로 취급한다.
+    범위를 적용한다. 불리언 합집합, 모델 좌표의 원본 박스 배열, 통과한 검출 인덱스를 반환한다.
     """
     boxes, scores, classes, coeffs, proto = outputs
     keep = np.flatnonzero(
@@ -182,7 +188,7 @@ def restore_hand_mask(outputs, shape, conf=CONF):
 
 
 def preview_zone(tracker, motion, received_at, now):
-    """Image-only overlap status, independent of motor restart control."""
+    """관제용 현재 교차 구역을 반환한다. 운영 안전 정지는 송신 쪽에서 적용한다."""
     if (motion.state not in ("stationary", "moving") or motion.reason
             or not tracker.zones.valid or tracker.candidate is None
             or not 0 <= now - received_at < AngleDecisionRuntime.SOURCE_TIMEOUT):
@@ -190,7 +196,8 @@ def preview_zone(tracker, motion, received_at, now):
     return tracker.candidate[0]
 
 
-def trial_motion_problem(motion):
+def trial_motion_problem(motion: Motion) -> str | None:
+    """격리 시험에서 지령 상태를 사용할 수 없으면 원인을 반환한다."""
     if motion.reason:
         return motion.reason
     if motion.state not in ("moving", "stationary") or motion.angles is None:
@@ -202,7 +209,7 @@ def trial_motion_problem(motion):
 
 
 def trial_publish_check(motion_file, settings):
-    """Return literal True for acceptance or the reason for a rejected observation."""
+    """격리 시험의 송신 직전 Motion·보정 검사를 통과하면 True, 실패하면 사유를 반환한다."""
     actual = read_motion(motion_file)
     if problem := trial_motion_problem(actual):
         return f"motion_invalid ({problem}) actual={actual!r}"
@@ -439,7 +446,12 @@ def report_threads(opencv_threads=None):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=(
+            "IMX500 V5 angle decisions: offline trial by default, explicit "
+            "operation."
+        ),
+    )
     parser.add_argument("--calibration", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--motion-file", type=Path, default=MOTION_FILE)
     parser.add_argument("--conf", type=confidence, default=CONF,
@@ -464,10 +476,61 @@ def parse_args(argv=None):
     return args
 
 
+def _report_performance(preview, tracker, elapsed, perf_post, perf_age,
+                        cache_previous, motion_times, hand_times, stage_times):
+    """5초 집계 창의 FPS, 평균과 P95(ms)를 출력하고 표본을 비운다."""
+    draw_times = preview.take_timings()
+    draw_mean = float(np.mean(draw_times)) if draw_times else 0.0
+    print(
+        f"[PERF] 판정FPS={len(perf_post) / elapsed:.2f} | "
+        f"각도·후처리·판정 평균={np.mean(perf_post):.2f}ms "
+        f"P95={np.percentile(perf_post, 95):.2f}ms | "
+        f"관제화면 생성 평균={draw_mean:.2f}ms | "
+        f"수신→판정제출 P95={np.percentile(perf_age, 95):.2f}ms",
+        flush=True,
+    )
+    total = tracker.cache_hits + tracker.cache_misses
+    hits = tracker.cache_hits - cache_previous[0]
+    misses = tracker.cache_misses - cache_previous[1]
+    print(f"[CACHE] cumulative hits={tracker.cache_hits} misses={tracker.cache_misses} "
+          f"rate={tracker.cache_hits / max(1, total):.1%} | "
+          f"window hits={hits} misses={misses} rate={hits / max(1, hits + misses):.1%}",
+          flush=True)
+    cache_previous = tracker.cache_hits, tracker.cache_misses
+    print(f"[PREVIEW] generatedFPS={len(draw_times) / elapsed:.2f} "
+          f"viewers={bool(preview.has_viewers())}", flush=True)
+    for state_name, samples in motion_times.items():
+        print(f"[MOTION] {state_name} n={len(samples)} "
+              f"post_mean={np.mean(samples):.2f}ms "
+              f"post_P95={np.percentile(samples, 95):.2f}ms", flush=True)
+    for (state_name, count), samples in hand_times.items():
+        print(f"[HANDS] {state_name} hands={count} n={len(samples)} "
+              f"restore_mean={np.mean(samples):.2f}ms "
+              f"restore_P95={np.percentile(samples, 95):.2f}ms", flush=True)
+    motion_times.clear()
+    hand_times.clear()
+    if draw_times:
+        print(f"[STAGE] preview | mean={np.mean(draw_times):.2f}ms "
+              f"P95={np.percentile(draw_times, 95):.2f}ms", flush=True)
+    for name, samples in stage_times.items():
+        if samples:
+            print(
+                f"[STAGE] {name}"
+                f" | 평균={np.mean(samples):.2f}ms"
+                f" | P95={np.percentile(samples, 95):.2f}ms",
+                flush=True,
+            )
+            samples.clear()
+    perf_post.clear()
+    perf_age.clear()
+    return cache_previous
+
+
 def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
          conf=CONF, opencv_threads=1,
          thread_info=False, isolated_mqtt_trial=False,
          confirm_roller_power_isolated=False):
+    """선택한 모드에 맞춰 카메라·판정·영상·MQTT의 수명 주기를 관리한다."""
     if type(test_mode) is not bool:
         raise ValueError("test_mode must be a bool")
     if (type(isolated_mqtt_trial) is not bool
@@ -557,8 +620,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             packet = worker.next_result()
             now = time.monotonic()
             if packet is None:
-                # A wait timeout is not inference expiry. The MQTT worker still
-                # checks the original observation age and current Motion.
+                # 대기 제한과 추론 만료의 기준은 다르다. 기다리는 동안에도
+                # MQTT 스레드는 원래 관측 시각과 현재 Motion을 검사한다.
                 if test_mode and not isolated_mqtt_trial and now - last_output < decisions.SOURCE_TIMEOUT:
                     continue
                 expired = now - last_output >= decisions.SOURCE_TIMEOUT
@@ -621,8 +684,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             motion_recheck_end = time.perf_counter()
             motion_changed = current_motion != motion
             if motion_changed and not isolated_mqtt_trial:
-                # Display newest expected geometry instead of flashing blank.
-                # This frame's hand mask cannot certify a changed camera pose.
+                # 관제에는 최신 지령각으로 다시 계산한 구역을 그린다.
+                # 자세가 바뀐 프레임의 마스크는 정지 해제 근거로 쓸 수 없다.
                 tracker.update(frame, current_motion, now)
                 zone_timings.append((tracker.geometry_ms, tracker.mask_ms))
                 tracker.mode += " / MOTION CHANGED DURING POSTPROCESS"
@@ -640,14 +703,12 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 decisions.invalidate(trial_reason)
                 result = None
             elif test_mode:
-                # Local and physically isolated MQTT trials share overlap and
-                # confirmation; operational gates stay below.
+                # 로컬 시험과 전원 차단 MQTT 시험은 같은 교차·연속 검출 조건을 사용한다.
                 result = decisions.evaluate_trial(tracker, observation_motion,
                                                   received_at, now)
             elif motion_changed:
                 decisions.invalidate("MOTION CHANGED DURING POSTPROCESS")
-                # Keep current-angle overlap for telemetry/display, never as
-                # evidence to release the safety stop.
+                # 현재 각도 교차는 관제에 사용할 수 있어도 운영 판정은 무효로 둔다.
                 result = None
             else:
                 result = decisions.evaluate(tracker, frame, current_motion,
@@ -670,8 +731,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                     zone, len(keep), danger_pixels, warning_pixels,
                     signal={"inner": True, "middle": warning_pixels > 0},
                     observed_at=received_at,
-                    # Command angles cannot certify physical alignment while
-                    # moving. The stop signal stays true even between updates.
+                    # 지령각은 실측 자세가 아니므로 이동 중 갱신 사이에도 정지 신호를 유지한다.
                 )
             elif result is None:
                 if isolated_mqtt_trial:
@@ -730,7 +790,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             stage_times["MQTT 갱신 요청"].append(
                 (post_end - classify_end) * 1000
             )
-            # Display current overlap; MQTT independently enforces the stop.
+            # 관제는 교차를 표시하고 MQTT는 운영 모드에 맞는 정지 신호를 적용한다.
             display_zone = (decisions.observation[0]
                             if decisions.observation_valid else
                             None if test_mode else moving_zone)
@@ -749,55 +809,25 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                     trace += (f" | motion_timestamp={motion.timestamp}"
                               f" | motion_sample_ms={(motion_sampled_at - received_at) * 1000:.1f}"
                               f" | live_motion={current_motion.state} | live_angles={current_motion.angles}")
-                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()} | local_trial={test_mode and not isolated_mqtt_trial} | isolated_mqtt_trial={isolated_mqtt_trial} | motion={observation_motion.state} | angles={observation_motion.angles} | motion_changed={motion_changed} | received_at={received_at:.6f} | age_ms={(now - received_at) * 1000:.1f}{trace}",
-                      flush=True)
+                print(
+                    f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal}"
+                    f" | candidate={tracker.candidate} | hands={len(keep)}"
+                    f" | observation_valid={decisions.observation_valid}"
+                    f" | mqtt_connected={sender.connected.is_set()}"
+                    f" | local_trial={test_mode and not isolated_mqtt_trial}"
+                    f" | isolated_mqtt_trial={isolated_mqtt_trial}"
+                    f" | motion={observation_motion.state} | angles={observation_motion.angles}"
+                    f" | motion_changed={motion_changed} | received_at={received_at:.6f}"
+                    f" | age_ms={(now - received_at) * 1000:.1f}{trace}",
+                    flush=True,
+                )
                 previous, last_log = state, now
             elapsed = ended - perf_start
             if elapsed >= 5:
-                draw_times = preview.take_timings()
-                draw_mean = float(np.mean(draw_times)) if draw_times else 0.0
-                print(
-                    f"[PERF] 판정FPS={len(perf_post) / elapsed:.2f} | "
-                    f"각도·후처리·판정 평균={np.mean(perf_post):.2f}ms "
-                    f"P95={np.percentile(perf_post, 95):.2f}ms | "
-                    f"관제화면 생성 평균={draw_mean:.2f}ms | "
-                    f"수신→판정제출 P95={np.percentile(perf_age, 95):.2f}ms",
-                    flush=True,
+                cache_previous = _report_performance(
+                    preview, tracker, elapsed, perf_post, perf_age, cache_previous,
+                    motion_times, hand_times, stage_times,
                 )
-                total = tracker.cache_hits + tracker.cache_misses
-                hits = tracker.cache_hits - cache_previous[0]
-                misses = tracker.cache_misses - cache_previous[1]
-                print(f"[CACHE] cumulative hits={tracker.cache_hits} misses={tracker.cache_misses} "
-                      f"rate={tracker.cache_hits / max(1, total):.1%} | "
-                      f"window hits={hits} misses={misses} rate={hits / max(1, hits + misses):.1%}",
-                      flush=True)
-                cache_previous = tracker.cache_hits, tracker.cache_misses
-                print(f"[PREVIEW] generatedFPS={len(draw_times) / elapsed:.2f} "
-                      f"viewers={bool(preview.has_viewers())}", flush=True)
-                for state_name, samples in motion_times.items():
-                    print(f"[MOTION] {state_name} n={len(samples)} "
-                          f"post_mean={np.mean(samples):.2f}ms "
-                          f"post_P95={np.percentile(samples, 95):.2f}ms", flush=True)
-                for (state_name, count), samples in hand_times.items():
-                    print(f"[HANDS] {state_name} hands={count} n={len(samples)} "
-                          f"restore_mean={np.mean(samples):.2f}ms "
-                          f"restore_P95={np.percentile(samples, 95):.2f}ms", flush=True)
-                motion_times.clear()
-                hand_times.clear()
-                if draw_times:
-                    print(f"[STAGE] preview | mean={np.mean(draw_times):.2f}ms "
-                          f"P95={np.percentile(draw_times, 95):.2f}ms", flush=True)
-                for name, samples in stage_times.items():
-                    if samples:
-                        print(
-                            f"[STAGE] {name}"
-                            f" | 평균={np.mean(samples):.2f}ms"
-                            f" | P95={np.percentile(samples, 95):.2f}ms",
-                            flush=True,
-                        )
-                        samples.clear()
-                perf_post.clear()
-                perf_age.clear()
                 perf_start = time.perf_counter()
     except KeyboardInterrupt:
         print("\\n사용자가 중단했습니다.", flush=True)

@@ -1,3 +1,5 @@
+"""보관 실험. 저장된 손 마스크와 고정 구역의 교차를 검사하고 결과 이미지를 저장한다."""
+
 from pathlib import Path
 import cv2
 import numpy as np

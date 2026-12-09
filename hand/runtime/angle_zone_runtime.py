@@ -1,6 +1,6 @@
-"""Angle observations: stationary operational gate and a separate local motion trial.
+"""각도 기반 구역 마스크, 손 교차 관측 및 운영·시험 판정을 처리한다.
 
-Pi A reports observations. Motor latching and restart authorization belong to Pi C/MCU.
+Pi A는 현재 관측과 정지 신호를 송신한다. 재가동 승인과 잠금은 Pi C/MCU가 담당한다.
 """
 import time
 
@@ -8,14 +8,15 @@ import cv2
 import numpy as np
 
 from hand.runtime.angle_zones import (
-    AngleZones, ZoneResult, corrected_zones, correction_settings,
+    FRAME_SIZE, AngleZones, ZoneResult, clip_polygon, corrected_zones,
+    correction_settings,
 )
-from hand.tools.angle_zone_preview import FRAME_SIZE, clip_polygon
-# Preserve the existing import path used by callers and regression tests.
-from hand.tools.angle_zone_preview import read_motion as read_motion
+# 기존 런타임 경로에서 read_motion을 가져오는 호출자를 지원한다.
+from hand.runtime.camera_motion import read_motion as read_motion
 
 
 class AngleZoneTracker:
+    """지령각·프레임 크기·보정값별 구역 마스크와 현재 프레임의 교차 후보를 관리한다."""
     def __init__(self, interpolator=None):
         self.interpolator = interpolator if interpolator is not None else AngleZones()
         self.cache_hits = self.cache_misses = 0
@@ -32,7 +33,7 @@ class AngleZoneTracker:
         self.candidate = None
 
     def update(self, frame, motion, now=None):
-        # Only geometry is reusable; each frame must produce its own candidate.
+        # 재사용하는 것은 구역 마스크이며 교차 후보는 프레임마다 다시 계산한다.
         self.candidate = None
         self.geometry_ms = self.mask_ms = None
         if frame.shape != (480, 640, 3):
@@ -109,7 +110,7 @@ class AngleZoneTracker:
         return self._visuals.get("overlay")
 
     def classify(self, hand_mask):
-        """Calculate a local candidate; confirmation is handled separately."""
+        """불리언 픽셀 마스크를 받아 (zone, 위험 픽셀 수, 경고 픽셀 수)를 저장한다."""
         self.candidate = None
         if self.danger is None:
             return None
@@ -125,7 +126,7 @@ class AngleZoneTracker:
 
 
 def draw_zones(frame, tracker):
-    """Use exactly the masks used for candidate overlap; no second transform."""
+    """판정에 쓰인 픽셀과 표시 영역을 일치시키기 위해 동일한 마스크를 사용한다."""
     vis = frame.copy()
     if tracker.danger is not None:
         blended = cv2.addWeighted(frame, .8, tracker.overlay, .2, 0)
@@ -134,7 +135,7 @@ def draw_zones(frame, tracker):
 
 
 class AngleDecisionRuntime:
-    """Observation validity and consecutive detection confirmation, never restart approval."""
+    """관측의 유효성을 판단하고 연속 추론에서 위험 교차를 확정한다."""
     SETTLE_SEC = 1.0
     STABLE_FRAMES = 5
     INNER_CONFIRM_FRAMES = 2  # archive/hand_video_mqtt.py contract
@@ -154,10 +155,10 @@ class AngleDecisionRuntime:
         self.observation_valid = False
 
     def evaluate_trial(self, tracker, motion, received_at, now):
-        """Trial overlap across moving/changing command poses.
+        """이동·정지 모두 교차를 평가하고 입력과 추론 유효성을 확인한다.
 
-        This bypasses operational settling, never the source/geometry checks.
-        The caller must use local transport or an explicitly power-isolated MQTT trial.
+        운영 안정화 대기가 없는 경로로, 로컬 시험 또는 롤러 전원 차단
+        확인을 거친 MQTT 시험에서 사용한다. 시각 인자는 단조 시계의 초다.
         """
         if (motion.state not in ("stationary", "moving") or motion.reason
                 or motion.angles is None or not tracker.zones.valid
@@ -172,16 +173,10 @@ class AngleDecisionRuntime:
             if received_at - self.last_frame >= self.SOURCE_TIMEOUT:
                 self.invalidate("TRIAL / INFERENCE GAP")
         self.last_frame = received_at
-        self.observation = tracker.candidate
-        self.observation_valid = True
-        _, danger_pixels, warning_pixels = self.observation
-        self.inner_streak = self.inner_streak + 1 if danger_pixels else 0
-        self.signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
-                       "middle": warning_pixels > 0}
-        self.reason = "TRIAL / PHYSICAL ALIGNMENT UNVERIFIED"
-        return self.observation
+        return self._record_observation(tracker.candidate, "TRIAL / PHYSICAL ALIGNMENT UNVERIFIED")
 
     def evaluate(self, tracker, frame, motion, received_at, now):
+        """같은 자세에서 1초와 새 추론 5프레임을 모두 충족한 뒤 교차를 평가한다."""
         self.signal = None
         self.observation = None
         self.observation_valid = False
@@ -206,11 +201,15 @@ class AngleDecisionRuntime:
             self.reason = "SETTLING"
             self.inner_streak = 0
             return None
-        self.observation = tracker.candidate
+        return self._record_observation(tracker.candidate, self.READY_REASON)
+
+    def _record_observation(self, candidate, reason):
+        """유효한 후보의 현재 관측과 연속 프레임 확정 신호를 함께 기록한다."""
+        self.observation = candidate
         self.observation_valid = True
         _, danger_pixels, warning_pixels = self.observation
         self.inner_streak = self.inner_streak + 1 if danger_pixels else 0
         self.signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
                        "middle": warning_pixels > 0}
-        self.reason = self.READY_REASON
+        self.reason = reason
         return self.observation

@@ -1,1 +1,1 @@
-"""Preserved tape-based hand detection implementation."""
+"""호환 실행 경로에서 사용하는 테이프 기반 위험구역 구현."""

@@ -1,3 +1,5 @@
+"""보관 실험. 테이프 경계 검출을 사용해 위험·경고구역을 미리 본다."""
+
 import time
 import threading
 

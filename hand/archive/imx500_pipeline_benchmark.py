@@ -1,3 +1,5 @@
+"""보관 실험. IMX500 카메라 수신과 후처리 시간을 단계별로 기록한다."""
+
 import sys
 import time
 import csv

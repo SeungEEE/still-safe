@@ -1,1 +1,1 @@
-"""Hand zone geometry, decisions and MQTT transport."""
+"""각도 기반 위험구역, 마운트 상태 및 MQTT 송신 공용 모듈."""

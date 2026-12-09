@@ -1,19 +1,14 @@
-# ===================================================
-#  Pi A 카메라 마운트 - 꾹 누르면 부드럽게 회전
-#  GPIO12 (32번 핀) = 좌우,  GPIO13 (33번 핀) = 위아래
-#
-#  ※ 하드웨어 PWM 버전 (config.txt에 pwm-2chan 설정 필요)
-#  사용법: python3 -m hand.camera_tilt   (레포 루트에서, Enter 필요 없음)
-#    ← → 또는 a d : 좌우      ↑ ↓ 또는 w s : 위아래
-#    꾹 누르고 있으면 계속 부드럽게 돌고, 떼면 멈춤
-#    + / - : 속도 조절      c : 가운데      q : 종료
-#
-#  웹 버튼 (MQTT, stillsafe/mount/cmd): 키보드와 같이 쓸 수 있다
-#    브로커: 환경 변수 MQTT_HOST (기본 192.168.10.10). 연결이 안 돼도 키보드는 그대로 된다
-#    {"x": -1|0|1, "y": -1|0|1} 누르고 있는 방향 (x: -1 왼쪽 1 오른쪽, y: -1 위 1 아래)
-#    {"home": true}             c 키와 같음 (가운데)
-#    웹은 누르는 동안 0.15초마다 보낸다. WEB_HOLD(0.5초) 넘게 안 오면 멈춘다
-# ===================================================
+"""Pi A 카메라의 pan·tilt 서보를 키보드 또는 웹 MQTT 명령으로 움직인다.
+
+GPIO12·13 하드웨어 PWM을 사용하므로 config.txt에 pwm-2chan 설정이 필요하다.
+저장소 루트에서 python3 -m hand.camera_tilt로 실행한다.
+방향키 또는 WASD로 이동한다. c는 중앙 복귀, q는 종료다.
+
+웹의 stillsafe/mount/cmd는 {"x": -1|0|1, "y": -1|0|1} 또는 {"home": true}를 받는다.
+x는 좌(-1)·우(1), y는 위(-1)·아래(1)다. 웹은 누르는 동안 0.15초 간격으로
+명령을 보내며 0.5초 동안 명령이 없으면 정지한다. 브로커를 사용할 수 없어도
+키보드 제어는 가능하다. 브로커 주소는 MQTT_HOST 환경 변수로 설정한다.
+"""
 import json
 import os
 import select
@@ -40,6 +35,8 @@ PAN_MIN_STEP = 0.15                                 # pan 미세 각도 갱신 �
 
 HOLD_TIME = 1.5
 HOLD_ON = True
+MOTION_REPORT_SEC = 0.1  # 상태 소비자가 진행 중인 지령을 확인할 수 있도록 주기적으로 기록
+MOTION_SETTLE_SEC = 1.0  # 복귀 또는 방향 입력 직후 stationary 발행을 유예하는 시간
 # -----------------------------------
 
 STATE_FILE = Path(__file__).resolve().parent / "camera_motion.json"
@@ -85,7 +82,7 @@ def center_and_report(mount):
     """복귀 전후에도 이동 상태를 기록하고, 호출 측의 안정화 기한을 반환한다."""
     publish_motion("moving", mount)
     mount.center()
-    motion_until = time.monotonic() + 1.0
+    motion_until = time.monotonic() + MOTION_SETTLE_SEC
     publish_motion("moving", mount)
     return motion_until
 
@@ -128,9 +125,8 @@ class Mount:
         self.since = {"pan": 0.0, "tilt": 0.0}                # 움직이기 시작한 시각
         self.last_move = {"pan": 0.0, "tilt": 0.0}
         self.attached = {"pan": False, "tilt": False}
-        self.speed = float(SLOW_DPS)      
-        self.reset_to_start()                    
-        
+        self.speed = float(SLOW_DPS)
+        self.reset_to_start()
 
     def reset_to_start(self):
         for name in ("pan", "tilt"):
@@ -179,15 +175,15 @@ class Mount:
                 self.last_move[name] = now
 
     def center(self, report_motion=True, target_angles=None):
+        """목표 지령각(도)으로 복귀하며 필요하면 이동 상태를 주기적으로 기록한다."""
         if target_angles is None:
             target_angles = CENTER_ANG
-        """가운데로 복귀하면서 모터 상태와 현재 각도를 계속 기록한다."""
         last_report = float("-inf")
 
         def report():
             nonlocal last_report
             now = time.monotonic()
-            if report_motion and now - last_report >= 0.1:
+            if report_motion and now - last_report >= MOTION_REPORT_SEC:
                 publish_motion("moving", self)
                 last_report = now
 
@@ -255,6 +251,7 @@ REPEAT_WAIT = 0.18  # 키 반복 중에 이 시간 동안 입력 없으면 뗀 �
 
 
 def read_key(fd):
+    """대기 없이 단일 문자 또는 최대 3바이트 방향키 시퀀스를 읽는다."""
     if not select.select([fd], [], [], 0)[0]:
         return None
     ch = os.read(fd, 1).decode(errors="ignore")
@@ -325,12 +322,13 @@ class WebControl:
 
 
 def main():
+    """입력 우선순위, 이동 갱신 및 종료 시 자원 정리를 관리한다."""
     publish_motion("moving")
     mount = Mount()
     web = WebControl()
 
     # 초기 위치 이동 후 1초간 안정화
-    motion_until = time.monotonic() + 1.0
+    motion_until = time.monotonic() + MOTION_SETTLE_SEC
     last_state_write = 0.0
     deadline = {"pan": 0.0, "tilt": 0.0}
     print("←→/a d = 좌우   ↑↓/w s = 위아래   꾹 누르면 계속 회전")
@@ -388,10 +386,10 @@ def main():
             motion_now = time.monotonic()
 
             if any(mount.dir.values()):
-                motion_until = motion_now + 1.0
+                motion_until = motion_now + MOTION_SETTLE_SEC
 
             # 0.1초마다 상태 기록
-            if motion_now - last_state_write >= 0.1:
+            if motion_now - last_state_write >= MOTION_REPORT_SEC:
                 state = (
                     "moving"
                     if motion_now < motion_until

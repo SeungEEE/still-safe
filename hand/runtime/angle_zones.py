@@ -9,7 +9,7 @@
 기본 JSON은 get_zones의 첫 호출에서 한 번만 읽는다. 다른 파일은
 AngleZones(path)를 한 번 생성해 재사용한다. 로딩/보정 오류는
 CalibrationError, 잘못된 입력 각도/보간 도형은 valid=False로 구별한다.
-좌표는 불변 tuple이며 클리핑, 반올림, 꼭짓점 재정렬을 하지 않는다.
+보간 결과는 원본 좌표계의 불변 tuple이다. 영상 경계 클리핑은 별도로 적용한다.
 수학적 방향/번호 대응을 검증하지만 실제 물리적 꼭짓점의 동일성은
 보정 작업자가 확인한 confirmed 및 vertex_order 메타데이터에 의존한다.
 """
@@ -23,6 +23,7 @@ from pathlib import Path
 
 
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "config" / "angle_zones_calibrated.json"
+FRAME_SIZE = (640, 480)
 PANS = (5, 30, 65)
 TILTS = (120, 135, 150)
 REFERENCE_ANGLES = (30, 135)
@@ -38,14 +39,15 @@ class CalibrationError(ValueError):
 
 @dataclass(frozen=True)
 class ZoneResult:
+    """구역 유효성, 원본 픽셀 좌표의 두 사각형 및 실패 원인."""
     valid: bool
     inner: Quad | None = None
     middle: Quad | None = None
     reason: str = ""
 
 
-# All installation tuning lives here; JSON remains original image coordinates.
-# Boundary offsets move only the shared endpoint in Y (negative = upward).
+# 설치 보정은 원본 픽셀 단위다. BOUNDARY_*는 공유 경계 끝점의 Y만 이동한다.
+# 영상 좌상단이 원점이므로 Y 보정이 음수면 화면 위쪽으로 이동한다.
 ZONE_Y_OFFSET = -35
 INNER_BACK_EXTRA = 100
 INNER_LEFT_EXTRA = 30
@@ -56,18 +58,17 @@ BOUNDARY_RIGHT_OFFSET = 0
 
 
 def correction_settings():
-    """Immutable cache key, refreshed on each update to detect tuning changes."""
+    """보정값이 바뀌면 마스크 캐시를 무효화할 수 있도록 튜플로 반환한다."""
     return (ZONE_Y_OFFSET, INNER_BACK_EXTRA, INNER_LEFT_EXTRA,
             INNER_RIGHT_EXTRA, MIDDLE_FRONT_EXTRA,
             BOUNDARY_LEFT_OFFSET, BOUNDARY_RIGHT_OFFSET)
 
 
 def adjust_zone_polygons(inner, middle, settings=None):
-    """Transform raw coordinates once, preserving the exact shared boundary.
+    """원본 좌표를 평행 이동하고 뒤·옆·앞으로 확장한 뒤 공유 경계를 보정한다.
 
-    Keep the local tuning order: translation, back/side expansion, front
-    expansion; then shift the shared endpoints independently in image Y.
-    No vertex clamping or input mutation is performed.
+    inner와 middle의 경계가 일치하도록 끝점을 함께 이동한다. 각 구역의
+    보정 결과는 원본 픽셀 좌표의 새 튜플로 반환한다.
     """
     y, back, left, right, front, boundary_left, boundary_right = (
         correction_settings() if settings is None else settings)
@@ -81,14 +82,11 @@ def adjust_zone_polygons(inner, middle, settings=None):
         for i in (0, 3):
             x, py = inner[i]
             inner[i] = (x + nx*back, py + ny*back)
-    for indices, delta in (((2, 3), -left), ((0, 1), right)):
-        for i in indices:
-            x, py = inner[i]
-            inner[i] = (x + delta, py)
-    for indices, delta in (((2, 3), -left), ((0, 1), right)):
-        for i in indices:
-            x, py = middle[i]
-            middle[i] = (x + delta, py)
+    for polygon in (inner, middle):
+        for indices, delta in (((2, 3), -left), ((0, 1), right)):
+            for i in indices:
+                x, py = polygon[i]
+                polygon[i] = (x + delta, py)
     ax, ay = middle[0]
     bx, by = middle[3]
     length = math.hypot(bx-ax, by-ay)
@@ -312,3 +310,29 @@ def _default_interpolator():
 def get_zones(pan, tilt):
     """기본 JSON을 한 번 로딩한 보간기를 재사용한다. 자동 재로딩 없음."""
     return _default_interpolator().interpolate(pan, tilt)
+
+
+def clip_polygon(points, width: int = 640, height: int = 480) -> list:
+    """다각형을 원본 영상의 픽셀 경계와 교차시켜 꼭짓점 목록을 반환한다.
+
+    Sutherland–Hodgman 방식으로 경계를 넘는 변의 교점을 추가한다.
+    """
+    polygon = list(points)
+    for axis, bound, lower in ((0, 0, True), (0, width-1, False),
+                               (1, 0, True), (1, height-1, False)):
+        output = []
+        if not polygon:
+            break
+        previous = polygon[-1]
+        prev_in = previous[axis] >= bound if lower else previous[axis] <= bound
+        for current in polygon:
+            inside = current[axis] >= bound if lower else current[axis] <= bound
+            if inside != prev_in:
+                weight = (bound - previous[axis]) / (current[axis] - previous[axis])
+                output.append(tuple(previous[j] + weight * (current[j]-previous[j])
+                                    for j in (0, 1)))
+            if inside:
+                output.append(current)
+            previous, prev_in = current, inside
+        polygon = output
+    return polygon

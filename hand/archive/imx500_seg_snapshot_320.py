@@ -1,3 +1,5 @@
+"""보관 실험. V4 320×320 IMX500 모델의 손 마스크를 단일 촬영으로 확인한다."""
+
 from pathlib import Path
 import time
 import cv2

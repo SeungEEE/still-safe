@@ -21,6 +21,7 @@
 <section class="panel">
 <div class="toolbar"><button id="prev">← 이전</button><strong id="current">이미지를 로딩하세요</strong><button id="next">다음 →</button></div>
 <div class="toolbar"><button id="zoomOut" aria-label="축소">−</button><span id="zoomText">100%</span><button id="zoomIn" aria-label="확대">＋</button><button id="fit">화면 맞춤</button><label>여백 <select id="margin"><option value="0.25">25%</option><option value="0.5" selected>50%</option><option value="1">100%</option><option value="2">200%</option><option value="4">400%</option></select></label></div>
+<!-- SVG 확대와 여백은 원본 픽셀 좌표를 보존한 채 편집 영역만 바꾼다. -->
 <div id="viewport"><svg id="stage" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="원본 이미지 픽셀 좌표 기반 구역 편집 화면"></svg></div>
 <p class="muted" id="dimensions">원점은 이미지 왼쪽 위입니다. 체크무늬 여백도 클릭할 수 있습니다.</p>
 <div id="message" role="status" aria-live="polite"></div>
@@ -49,8 +50,7 @@
 </main>
 <script>
 'use strict';
-// Coordinates always live in the original image pixel frame. SVG viewBox only
-// changes presentation; never clamp, sort, or normalize vertex coordinates.
+// 꼭짓점은 원본 영상 픽셀 좌표에 저장한다. 확대·스크롤은 SVG 표시만 바꾼다.
 const $ = id => document.getElementById(id);
 const ZONES = ['inner', 'middle'];
 const COLORS = {inner:'#ff5454', middle:'#ffda32'};
@@ -80,6 +80,7 @@ function polygonError(p) {
  if (turns.some(t=>Math.abs(t)<1e-7)||!turns.every(t=>Math.sign(t)===Math.sign(turns[0]))) return '볼록하지 않거나 일직선인 모서리가 있습니다.';
  return '';
 }
+// 이미 확인한 자세와 비교해 사각형 순서가 뒤집힌 입력을 거른다.
 function orderError(e,z) {
  const ref=entries.find(other=>other!==e&&other.confirmed[z]&&!polygonError(other[z]));
  return ref && Math.sign(area(ref[z]))!==Math.sign(area(e[z])) ? '다른 확정 이미지와 꼭짓점 방향이 반대입니다. 물리적 번호 대응을 확인하세요.' : '';
@@ -150,6 +151,7 @@ function zoom(factor) {
  scale=Math.max(.01,Math.min(12,scale*factor));draw();v.scrollLeft=x*scale-v.clientWidth/2;v.scrollTop=y*scale-v.clientHeight/2;
 }
 function navigate(i) { if(busy||drag||i<0||i>=entries.length)return;index=i;vertex=0;message();refresh();fit(); }
+// 화면의 포인터 위치를 SVG 역변환으로 원본 픽셀 좌표에 대응시킨다.
 function eventPoint(event) { const p=new DOMPoint(event.clientX,event.clientY).matrixTransform($('stage').getScreenCTM().inverse());return [Number(p.x.toFixed(3)),Number(p.y.toFixed(3))]; }
 $('stage').addEventListener('pointerdown',event=>{
  if(!current()||busy||event.button!==0||drag)return;
@@ -201,6 +203,7 @@ document.addEventListener('keydown',event=>{
  if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
  if(event.key==='ArrowLeft'){event.preventDefault();navigate(index-1);}if(event.key==='ArrowRight'){event.preventDefault();navigate(index+1);}
 });
+// 보정 격자 9개와 촬영 파일의 대응을 검사한 뒤 편집을 시작한다.
 function validateRecords(data) {
  if(!Array.isArray(data)||data.length!==9)throw Error('9개 각도 항목을 가진 JSON 배열이 필요합니다.');
  const seen=new Set(),images=new Set(),expected=new Set([5,30,65].flatMap(pan=>[120,135,150].map(tilt=>`${pan}/${tilt}`)));
@@ -259,6 +262,7 @@ $('file').onchange=async()=>{
   checkpoint();entries=next;enforceConfirmed();vertex=0;message('JSON 불러오기 완료. 확인 메타데이터가 없는 좌표와 잘못된 확정 상태는 미확정 처리됩니다.');refresh();
  }catch(e){message(`불러오기 실패: ${e.message}`);}finally{$('file').value='';}
 };
+// 초안은 진행 상태를 보존하고 완료 내보내기는 모든 구역 확인을 요구한다.
 function save(final) {
  if(!entries.length||drag)return;
  if(final){const issues=[];for(const e of entries)for(const z of ZONES){const issue=error(e,z);if(issue||!e.confirmed[z])issues.push(`Pan ${e.pan} / Tilt ${e.tilt} ${z}: ${issue||'미확정'}`);}if(issues.length){message(`완료 파일 저장 불가 (${issues.length}개 구역)\n${issues.join('\n')}\n작업 중 JSON 저장은 가능합니다.`);return;}}

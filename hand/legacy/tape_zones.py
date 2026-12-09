@@ -1,4 +1,8 @@
-"""테이프 경계 검출·구역 생성·고정. 카메라와 MQTT 없이도 사용 가능."""
+"""테이프 경계 검출, 구역 마스크 생성 및 위치에 따른 경계 확정을 처리한다.
+
+각도 JSON을 사용하는 운영 경로와 달리 영상의 테이프 경계로 구역을 만든다.
+프레임과 지령 상태를 받으므로 카메라나 MQTT 없이도 검증할 수 있다.
+"""
 from dataclasses import dataclass
 import json
 from pathlib import Path

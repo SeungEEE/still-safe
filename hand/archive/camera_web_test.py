@@ -1,3 +1,5 @@
+"""보관 실험. Picamera2 원본 영상의 HTTP/MJPEG 제공 경로를 독립적으로 점검한다."""
+
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 

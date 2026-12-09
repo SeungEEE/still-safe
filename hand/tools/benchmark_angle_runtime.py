@@ -1,7 +1,7 @@
-"""Hardware-free stage benchmark, not a Pi end-to-end FPS measurement.
+"""PC에서 위험구역 마스크, 관제, JPEG의 단계별 처리 시간을 측정한다.
 
 python3 -m hand.tools.benchmark_angle_runtime --iterations 300
-Legacy reference reproduces the pre-stage-3 mask/overlay and drawing paths.
+이전 마스크·관제 구현은 현재 경로와 비용을 비교하는 기준으로 사용한다.
 """
 import argparse
 import platform
@@ -10,9 +10,9 @@ import time
 import cv2
 import numpy as np
 
-from hand.tools.angle_zone_preview import Motion, clip_polygon
 from hand.runtime.angle_zone_runtime import AngleZoneTracker, draw_zones
-from hand.runtime.angle_zones import AngleZones, corrected_zones, correction_settings
+from hand.runtime.angle_zones import AngleZones, clip_polygon, corrected_zones, correction_settings
+from hand.runtime.camera_motion import Motion
 from hand.imx500_angle_integrated_320 import (
     draw_preview, make_jpeg_source, report_threads, restore_hand_mask,
 )
@@ -68,7 +68,14 @@ def measure(label, operation, iterations):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=(
+            "Hardware-free stage benchmark, not a Pi end-to-end FPS measurement. "
+            "python3 -m hand.tools.benchmark_angle_runtime --iterations 300 "
+            "Legacy reference reproduces the pre-stage-3 mask/overlay and drawing "
+            "paths."
+        ),
+    )
     parser.add_argument("--iterations", type=int, default=300)
     parser.add_argument("--opencv-threads", type=int)
     args = parser.parse_args()

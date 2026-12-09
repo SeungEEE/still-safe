@@ -1,15 +1,13 @@
-"""Read-only angle-zone preview. Run: python3 -m hand.tools.angle_zone_preview.
+"""원본 카메라 영상 위에 각도 보간 구역을 띄우는 독립 미리보기.
 
-No motor/MQTT imports, writes, detection or safety decisions. RGB888 Picamera2
-arrays use the same OpenCV byte ordering as the existing integrated camera.
+운영 판정과 MQTT 송신 없이 지령각에 따른 구역 및 좌표를 확인한다.
+RGB888 영상은 운영 코드와 같은 채널 순서로 OpenCV에 전달한다.
 """
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
 import math
-import os
 from pathlib import Path
 import signal
 import threading
@@ -22,88 +20,22 @@ import numpy as np
 if not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from hand.runtime.angle_zones import (AngleZones, DEFAULT_PATH, PANS, TILTS, ZoneResult,
-                                     corrected_zones, correction_settings)
+from hand.runtime.angle_zones import (
+    AngleZones, DEFAULT_PATH, FRAME_SIZE, PANS, TILTS, ZoneResult, clip_polygon,
+    corrected_zones, correction_settings,
+)
+# 이전 미리보기 경로에서 가져온 호출자도 동일한 공용 객체를 사용한다.
+from hand.runtime.camera_motion import (
+    MOTION_FILE, Motion, _motion_cache, _motion_cache_lock, finite_number,
+    read_motion,
+)
 
-MOTION_FILE = Path(__file__).resolve().parents[1] / "camera_motion.json"
-FRAME_SIZE = (640, 480)
 FULL_SENSOR = (0, 0, 4056, 3040)
-
-
-def finite_number(value):
-    try:
-        return type(value) in (int, float) and math.isfinite(value)
-    except OverflowError:
-        return False
-
-
-@dataclass(frozen=True)
-class Motion:
-    state: str = "unavailable"
-    angles: tuple | None = None
-    reason: str = ""
-    timestamp: float | None = field(default=None, compare=False, repr=False)
-
-
-_motion_cache = {}  # one latest atomic file generation; no polling delay
-_motion_cache_lock = threading.Lock()
-
-
-def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
-    """Stat every call; parse only changed files, check timestamp on every call."""
-    try:
-        path = Path(path)
-        stat = path.stat()
-        key = (str(path.absolute()), stat.st_dev, stat.st_ino,
-               stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
-        with _motion_cache_lock:
-            data = _motion_cache.get(key)
-        if data is None:
-            with path.open(encoding="utf-8") as source:
-                opened = os.fstat(source.fileno())
-                data = json.load(source)
-                finished = os.fstat(source.fileno())
-            if ((opened.st_mtime_ns, opened.st_ctime_ns, opened.st_size) !=
-                    (finished.st_mtime_ns, finished.st_ctime_ns, finished.st_size)):
-                raise ValueError("motion changed while reading")
-            # A concurrent atomic replacement must be observed by the next call.
-            after = path.stat()
-            # Windows stat/fstat report ctime differently; compare like with like.
-            if ((opened.st_ino, opened.st_mtime_ns, opened.st_size) ==
-                    (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-                    and (after.st_ino, after.st_mtime_ns, after.st_ctime_ns, after.st_size) ==
-                    (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)):
-                with _motion_cache_lock:
-                    _motion_cache.clear()
-                    _motion_cache[key] = data
-        if not isinstance(data, dict):
-            raise ValueError("motion must be an object")
-        state = data.get("state")
-        if state not in ("moving", "stationary", "unavailable"):
-            raise ValueError("unknown motor state")
-        stamp = data.get("timestamp")
-        if not finite_number(stamp):
-            raise ValueError("invalid timestamp")
-        age = (time.time() if now is None else now) - stamp
-        if not 0 <= age <= timeout:
-            return Motion(state, reason="stale/future motion timestamp", timestamp=stamp)
-        if state == "unavailable":
-            return Motion(state, reason="motor unavailable", timestamp=stamp)
-        angles = data.get("angles")
-        if not isinstance(angles, dict):
-            raise ValueError("missing angles object")
-        position = (angles.get("pan"), angles.get("tilt"))
-        if not all(finite_number(v) for v in position):
-            raise ValueError("pan/tilt must be finite numbers")
-        return Motion(state, position, timestamp=stamp)
-    except (OSError, UnicodeError, ValueError, TypeError, OverflowError) as exc:
-        with _motion_cache_lock:
-            _motion_cache.clear()
-        return Motion(reason=f"motion read error: {exc}")
 
 
 @dataclass(frozen=True)
 class PreviewState:
+    """한 프레임에 표시할 원본·보정 구역과 지령 상태."""
     motion: Motion
     zones: ZoneResult
     source: str
@@ -122,6 +54,7 @@ class PreviewState:
 
 
 class PreviewModel:
+    """지령각과 설치 보정값이 같은 동안 표시용 도형을 재사용한다."""
     def __init__(self, interpolator):
         self.interpolator = interpolator
         self.last_angles = None
@@ -147,31 +80,8 @@ class PreviewModel:
         return PreviewState(motion, self.cached, source, self.adjusted, self.settings)
 
 
-def clip_polygon(points, width=640, height=480):
-    """Sutherland-Hodgman at rendering only; do not clamp individual vertices."""
-    polygon = list(points)
-    for axis, bound, lower in ((0, 0, True), (0, width-1, False),
-                               (1, 0, True), (1, height-1, False)):
-        output = []
-        if not polygon:
-            break
-        previous = polygon[-1]
-        prev_in = previous[axis] >= bound if lower else previous[axis] <= bound
-        for current in polygon:
-            inside = current[axis] >= bound if lower else current[axis] <= bound
-            if inside != prev_in:
-                weight = (bound - previous[axis]) / (current[axis] - previous[axis])
-                output.append(tuple(previous[j] + weight * (current[j]-previous[j])
-                                    for j in (0, 1)))
-            if inside:
-                output.append(current)
-            previous, prev_in = current, inside
-        polygon = output
-    return polygon
-
-
 def draw_zones(frame, state):
-    """Independent red inner and yellow middle strip; moving is outline-only."""
+    """이동 중에는 경계를 점선으로 표시하고 내부를 채우지 않는다."""
     if frame.shape[:2] != (480, 640):
         raise ValueError("expected original 640x480 frame; resizing is not allowed")
     vis = frame.copy()
@@ -313,7 +223,14 @@ class PreviewServer:
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=(
+            "Read-only angle-zone preview. Run: python3 -m "
+            "hand.tools.angle_zone_preview. No motor/MQTT imports, writes, "
+            "detection or safety decisions. RGB888 Picamera2 arrays use the same "
+            "OpenCV byte ordering as the existing integrated camera."
+        ),
+    )
     parser.add_argument("--motion-file", type=Path, default=MOTION_FILE)
     parser.add_argument("--calibration", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--host", default="0.0.0.0")

@@ -1,3 +1,5 @@
+"""보관 실험. 손 감지 영상 입력과 처리 단계의 속도를 측정한다."""
+
 import argparse
 import time
 from pathlib import Path

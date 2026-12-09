@@ -1,8 +1,8 @@
-"""하드웨어/외부 패키지 없는 독립 테스트.
+"""보정 JSON, 각도 보간 및 설치 보정의 기하 조건을 검증한다.
 
-저장소 루트에서: python -m unittest hand.tests.test_angle_zones -v
-직접 실행: python hand/tests/test_angle_zones.py -v
-두께 통계는 공유 직선에서 경고 띠 외측 두 끝점까지의 수직 거리(px)이다.
+저장소 루트에서 python -m unittest hand.tests.test_angle_zones -v 또는
+python hand/tests/test_angle_zones.py -v로 실행한다.
+두께는 공유 직선에서 경고 띠 외측 두 끝점까지의 수직 거리(px)다.
 """
 
 import copy

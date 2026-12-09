@@ -1,6 +1,6 @@
-"""카메라·GPIO·MQTT 없이 정지 후 재확정 생략 실험을 검증한다.
+"""테이프 기반 구역의 이동 중 추적과 정지 후 유지 실험을 검증한다.
 
-레포 루트: py -m unittest hand.tests.test_retained_zones -v
+저장소 루트에서 py -m unittest hand.tests.test_retained_zones -v로 실행한다.
 """
 import unittest
 from unittest.mock import Mock, patch

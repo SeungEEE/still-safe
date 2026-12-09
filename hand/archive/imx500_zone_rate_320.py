@@ -1,3 +1,5 @@
+"""보관 실험. V4 모델의 추론 수신과 고정 구역 교차 처리율을 집계한다."""
+
 import time
 import cv2
 import numpy as np

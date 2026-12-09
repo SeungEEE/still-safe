@@ -1,3 +1,5 @@
+"""보관 실험. V4 추론과 고정 구역 판정을 MQTT와 MJPEG로 전달한다."""
+
 import time
 from hand.runtime.hand_mqtt_runtime import HandMQTT
 import cv2

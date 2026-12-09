@@ -1,4 +1,7 @@
-"""IMX500 손 마스크 + 모터 연동 테이프 구역 + MQTT + 원본/관제 스트림."""
+"""IMX500 손 마스크 + 모터 연동 테이프 구역 + MQTT + 원본/관제 스트림.
+
+테이프 검출을 사용하는 호환 경로이며 각도 보정 실행기와 구역 생성 방식이 다르다.
+"""
 import argparse
 import copy
 import threading
@@ -348,7 +351,11 @@ def make_jpeg_source(get_frame, label):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=(
+            "IMX500 손 마스크 + 모터 연동 테이프 구역 + MQTT + 원본/관제 스트림."
+        ),
+    )
     parser.add_argument(
         "--retain-locked-zones", action="store_true",
         help="비교 실험 전용: 최초 LOCKED 후 이동 중 구역 갱신, 정지 후 재확정 생략 (롤러·모터 비가동 시험용)",

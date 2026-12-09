@@ -41,8 +41,8 @@ SAVE_DIR = (
 )
 
 
-def capture_image():
-    """MJPEG 스트림에서 JPEG 이미지 추출."""
+def capture_image() -> bytes:
+    """원본 MJPEG 스트림에서 첫 번째 완성 JPEG의 바이트를 반환한다."""
     buffer = bytearray()
     deadline = time.monotonic() + 10
 
@@ -76,6 +76,7 @@ def capture_image():
 
 
 def main():
+    """장비를 움직여 9개 자세의 원본 JPEG와 보정 초안 JSON을 저장한다."""
     # 각도 제한 확인
     for pan, tilt in ANGLE_GRID:
         if not LIMITS["pan"][0] <= pan <= LIMITS["pan"][1]:

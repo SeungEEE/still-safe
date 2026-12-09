@@ -1,3 +1,5 @@
+"""보관 실험. V4 추론의 손 마스크와 고정 구역을 그려 MQTT·영상 송신을 검증한다."""
+
 import time
 from hand.runtime.hand_mqtt_runtime import HandMQTT
 import cv2

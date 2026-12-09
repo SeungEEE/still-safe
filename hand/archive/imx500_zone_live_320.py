@@ -1,3 +1,5 @@
+"""보관 실험. V4 320×320 손 마스크와 고정 구역의 교차를 실시간으로 확인한다."""
+
 import time
 import cv2
 import numpy as np

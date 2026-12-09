@@ -1,3 +1,5 @@
+"""보관 실험. IMX500 모델의 출력과 수신 처리 속도를 측정한다."""
+
 import sys
 import numpy as np
 from picamera2 import Picamera2

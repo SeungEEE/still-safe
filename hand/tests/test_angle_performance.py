@@ -1,4 +1,4 @@
-"""Stage-3 pixel equivalence, snapshot lifetime and demand/caching contracts."""
+"""마스크 복원과 관제·JPEG 작업의 재사용 및 성능 계측을 검증한다."""
 import copy
 import itertools
 from concurrent.futures import ThreadPoolExecutor

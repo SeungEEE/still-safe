@@ -1,3 +1,5 @@
+"""보관 실험. V4 모델 출력과 고정 구역의 교차를 단일 촬영으로 확인한다."""
+
 from pathlib import Path
 import time
 import cv2

@@ -1,3 +1,5 @@
+"""보관 실험. 저장된 이미지에 ONNX 손 세그멘테이션을 적용한다."""
+
 from pathlib import Path
 
 import cv2

@@ -1,3 +1,5 @@
+"""보관 실험. 영상 기반 손 판정 결과를 예전 MQTT 송신 경로로 전달한다."""
+
 import argparse
 import json
 import os

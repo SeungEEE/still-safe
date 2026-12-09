@@ -1,4 +1,4 @@
-"""Windows/Pi offline tests; never import motor control or MQTT."""
+"""실측 보정 좌표와 미리보기 렌더링, 영상 제공과 자원 정리를 검증한다."""
 import hashlib
 import json
 from pathlib import Path
