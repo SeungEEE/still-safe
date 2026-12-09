@@ -2,7 +2,9 @@
 
 StillSafe Pi A는 **YOLO11n-seg 손 세그멘테이션**으로 얻은 마스크를 위험구역과 비교해 손 관측 상태를 중앙 장치에 전달한다. 운영 모델은 **V5, 320×320, INT8, Sony IMX500**이다. 이 폴더는 EgoHands 기준 모델부터 실제 환경 적응, 장갑 데이터 보강, 양자화 전후 평가까지의 Colab 기록을 담고 있다.
 
-모델 간 비교는 **[29번 공통 평가](29_v1_v3_v4_v5_common_evaluation_320_640.ipynb)**, 배포 후보의 양자화 전후 비교는 **[30번 최종 비교](30_v5_int8_final_comparison_evaluation_320.ipynb)**에 있다. 운영에서 모델을 읽는 경로와 마스크 처리 방식은 [Pi A 운영 README](../../hand/README.md)에서 확인할 수 있다.
+저장된 320 입력 공통 평가에서 V5의 시뮬레이션 장갑 mask mAP50–95는 79.87%로 비교한 네 모델 중 가장 높았다. CPU에서 수행한 별도 양자화 전후 비교에서 V5 INT8의 mask mAP50–95는 실제 83.94%, EgoHands 57.19%, 시뮬레이션 장갑 81.46%였다.
+
+[26번 장갑·Replay 데이터](26_simulation_glove_preprocessing_replay_dataset_preparation.ipynb) · [27번 V5 학습·변환](27_v5_glove_replay_training_imx500_quantization_320.ipynb) · [29번 공통 평가](29_v1_v3_v4_v5_common_evaluation_320_640.ipynb) · [30번 최종 비교](30_v5_int8_final_comparison_evaluation_320.ipynb) · [Pi A 운영 README](../../hand/README.md)
 
 ## 전체 학습 파이프라인
 
@@ -96,11 +98,11 @@ flowchart TD
 
 Δ는 반올림 전 `INT8 − PT`로 구했다. 28번은 실제와 시뮬레이션의 앞선 짝 비교 기록이다. 30번 결과에는 EgoHands가 포함되며, 29번의 GPU batch 8 표와 함께 읽을 때 프로토콜을 구분해야 한다. Colab CPU에서 측정한 ONNX 추론 시간은 Pi의 IMX500 지연 시간과 별개다. [28번 1차 비교](28_v5_imx500_quantization_evaluation_real_glove_320.ipynb) · [30번 최종 비교](30_v5_int8_final_comparison_evaluation_320.ipynb)
 
-320 V5는 공통 평가에서 시뮬레이션 장갑 mask mAP50–95가 79.87%로 네 모델 중 가장 높았다. INT8 이후 실제 mask mAP50–95는 83.94%, 장갑은 81.46%였으며, Pi A의 320 모델 경로에 맞는 `packerOut.zip`이 확보됐다. 실제 box mAP50–95가 4.12%p 하락했고 EgoHands mask recall도 2.58%p 하락했다. 이 수치를 함께 고려해 320 INT8 산출물을 운영 후보로 해석한다. [27번 변환](27_v5_glove_replay_training_imx500_quantization_320.ipynb) · [29번 공통 평가](29_v1_v3_v4_v5_common_evaluation_320_640.ipynb) · [30번 최종 비교](30_v5_int8_final_comparison_evaluation_320.ipynb) · [Pi A 운영 README](../../hand/README.md)
+30번에서 실제 box mAP50–95는 4.12%p, EgoHands mask recall은 2.58%p 하락했다. 27번에는 카메라 패키징 입력인 `packerOut.zip`의 복구 기록이 있다. [27번 변환](27_v5_glove_replay_training_imx500_quantization_320.ipynb) · [30번 최종 비교](30_v5_int8_final_comparison_evaluation_320.ipynb)
 
 ## 전체 노트북 목록
 
-GitHub와 Colab의 기존 직접 링크를 유지하기 위해 파일은 `training/hand/`에 둔다. 아래의 분류는 문서상의 묶음이다.
+아래 링크는 `training/hand/`의 현재 파일명을 기준으로 한다.
 
 | 분류 | 번호 | 역할 |
 | --- | --- | --- |
@@ -149,8 +151,10 @@ GitHub와 Colab의 기존 직접 링크를 유지하기 위해 파일은 `traini
 
 ### 준비물과 경로
 
-- 데이터는 원본 EgoHands ZIP, 실제 촬영 COCO/YOLO 또는 15번 전달 ZIP, V4 Replay 패키지, 시뮬레이션 장갑 COCO/YOLO, 세 테스트셋의 이미지·라벨 및 분할 manifest를 준비한다. GlovEgo 합성 ZIP은 V2 기록을 재현할 때 사용한다.
-- 가중치는 V1 `best.pt`, V3 40 epoch 최종 ZIP의 `last.pt`, V4 40 epoch `last.pt`, V5 `best.pt`를 목적별로 준비한다. V5 양자화 비교에는 27번에서 복구한 `model_imx.onnx`가 필요하다. 가중치 파일은 노트북에 저장된 SHA-256으로 확인한다.
+- **EgoHands.** 원본 전처리에는 이미지와 `metadata.mat`가 든 `EgoHands.zip`, V1 학습에는 `yolo11n-seg.pt`가 필요하다. 변환본은 `MyDrive/hand_seg_project/egohands_yolo_backup.zip`과 29번이 참조하는 `MyDrive/StillSafe_Hand/01_Datasets/EgoHands/EgoHands_YOLO_데이터셋.zip`에서 찾는다. Test600의 이미지·YOLO 라벨 및 `V1_최초학습_데이터분할_20261122/split_manifest.json`을 함께 확인한다.
+- **실제 촬영.** 원본 전처리에는 `MyDrive/stillsafe/backups/real_hand_887_coco_original_20261128_185449.zip`과 14번의 `MyDrive/stillsafe/datasets/real_hand_additional_coco_20261128_220425_b08578/`이 필요하다. 학습·평가에는 `MyDrive/StillSafe_Hand/01_Datasets/Real_Hand/최종_1113장_Development943_Test170/`의 YOLO 이미지·라벨과 `split_manifest.json`, 또는 `MyDrive/stillsafe/transfer_packages/real_hand_kaggle_20261128_231706_69e584.zip`을 찾는다. 교차검증에는 16번의 `fold_plan.json`, Fold별 목록·YAML과 전달 ZIP의 `starting_weights/egohands_best.pt`가 필요하다.
+- **장갑·Replay.** 장갑 COCO 원본의 기록 경로는 `MyDrive/stillsafe/datasets/hand_gloves_coco_20261204_055955_75dba3/`이다. 26·27번이 참조한 변환본과 혼합본은 `MyDrive/StillSafe_Hand/01_Datasets/Real_Hand/시뮬환경_장갑/`의 `hand_gloves_yolo_20261204_061024_798722/`, `hand_mixed_new213_real142_ego71_20261203_212229_935236/`이며, 이미지·라벨·`data.yaml`·분할 및 혼합 manifest를 함께 찾는다. 30번은 날짜 접미사가 없는 `hand_mixed_new213_real142_ego71/`를 읽으므로 실행 환경에서 해당 경로에 Test46 자료를 배치한다. 혼합 데이터 준비에는 같은 `01_Datasets`의 `Final_Dataset/Packages/V4_Real943_Ego472_640_Epoch40_Training_Package.zip`이 필요하다. 동일 보정 세트로 V5를 다시 변환하려면 27번의 `calibration/`과 `calibration_manifest.json`도 확보한다. V2 실험에는 별도로 `GlovEgo_Synth_only.zip`과 07번이 찾지 못한 `MyDrive/stillsafe/backups/v2_training_data_20261126_153225.zip`이 필요하다.
+- **가중치.** 29번 공통 평가는 V1 `best.pt`, V3 40 epoch 최종 ZIP의 `last.pt`, V4 40 epoch `last.pt`, V5 `best.pt`를 사용한다. V5 재학습의 시작점은 V4 `last.pt`다. 29번과 30번에는 평가에 사용한 가중치의 SHA-256 확인 기록이 있다.
 - Colab의 `drive.mount('/content/drive')` 이후 초기 기록의 `MyDrive/hand_seg_project`, 중간 실험의 `MyDrive/stillsafe`, 최종 실험의 `MyDrive/StillSafe_Hand`를 셀 설정과 대조한다. 공통·최종 평가 결과는 `MyDrive/StillSafe_Reevaluation`을 사용한다. 이름이 바뀐 자료는 실제 경로와 manifest를 함께 확인하고, `/content`에서 이전 실행의 임시 폴더를 참조하는 셀은 대응 ZIP을 먼저 복원한다.
 - V1·교차검증·Replay·V5 학습에는 Colab GPU(Tesla T4 기록)가 필요하다. Fold 1·2의 원래 Kaggle 재현은 별도 GPU 세션의 학습 코드와 Kaggle 입력 경로가 필요하다. 15번 ZIP은 데이터 전달에, 16번 목록·YAML은 영상 분할을 확인하는 데 사용한다.
 - 주요 기록 버전은 V1 학습 Ultralytics 8.4.216, V2 8.4.219, Fold 3–5·V4 8.4.220, V5 학습과 29·30 평가 8.4.226이다. 저장된 GPU 학습에서 Python 3.13과 PyTorch 2.14.1+cu130을 확인할 수 있다. 27번의 독립 변환 환경은 Python 3.11, Ultralytics 8.4.226, PyTorch 2.10.0+cu128, NumPy 2.3.5, MCT 2.5.1, IMX500 Converter 3.19.2와 Java를 확인한다. 27번에는 다른 변환 시도의 패키지 목록도 있으므로 각 실행의 버전 확인 셀을 함께 읽는다. 28·30번 CPU 평가는 ONNX Runtime과 IMX 모델 로딩에 필요한 MCT·edge-mdt 도구를 사용한다.
@@ -162,12 +166,21 @@ GitHub와 Colab의 기존 직접 링크를 유지하기 위해 파일은 `traini
 | 기본 가중치와 실제 데이터 준비 | V1 학습과 EgoHands 백업은 [01번](01_v1_egohands_preprocessing_training_640.ipynb). 실제 원본은 [13번](13_real_hand_preprocessing_split_conversion.ipynb) → [14번](14_real_hand_additional_data_merge_yolo_conversion.ipynb). 교차검증 재현에는 [15번](15_real_hand_kaggle_dataset_weights_packaging.ipynb) → [16번](16_real_hand_5fold_split_config_preparation.ipynb) 후 Fold 3–5는 [17번](17_real_hand_cv_fold3_fold4_training_640.ipynb)·[18번](18_real_hand_cv_fold5_training_640.ipynb), Fold 1·2는 외부 Kaggle 학습 소스가 필요하다 |
 | 실제 적응 및 V4 Replay 학습 | V3는 기존 `development943_640_ep40.zip`의 40 epoch run을 사용한다. [19번](19_real_hand_cv_5fold_results_audit.ipynb)의 Fold 기록을 근거로 한 V3 설정은 [21번](21_v4_replay_ab_experiments_final_training_640.ipynb)에 보존돼 있다. [21번](21_v4_replay_ab_experiments_final_training_640.ipynb)의 최종 V4 경로는 V1 시작 가중치, 실제 development, EgoHands train/val과 패키지 준비 셀이 필요하다. V3 ZIP은 기준 자료 확인 및 비교에 사용한다 |
 | 최종 V5 학습과 INT8 산출물 | 보존된 V4 `last.pt`와 학습 데이터가 있으면 [26번](26_simulation_glove_preprocessing_replay_dataset_preparation.ipynb)에서 혼합 데이터를 만들고 [27번](27_v5_glove_replay_training_imx500_quantization_320.ipynb)의 320 학습·보정·변환·복구 단계를 사용한다 |
-| 저장된 모델로 평가 | 원본 공통 비교는 [29번](29_v1_v3_v4_v5_common_evaluation_320_640.ipynb). INT8의 실제·장갑 짝 비교는 [28번](28_v5_imx500_quantization_evaluation_real_glove_320.ipynb). [30번](30_v5_int8_final_comparison_evaluation_320.ipynb)의 최종 통합에는 29번 CSV와 기존 실제·EgoHands JSON 및 프로토콜이 필요하다. 30번 처음부터의 실행에는 외부 `v5_quantization_final.py`가 필요하다 |
+| 저장된 모델로 평가 | 원본 공통 비교는 [29번](29_v1_v3_v4_v5_common_evaluation_320_640.ipynb). INT8의 실제·장갑 짝 비교는 [28번](28_v5_imx500_quantization_evaluation_real_glove_320.ipynb). [30번](30_v5_int8_final_comparison_evaluation_320.ipynb)의 마지막 코드 셀은 `MyDrive/StillSafe_Reevaluation/20261206_164911_065202/New_Test46_*/all_datasets_results.csv`, `V5_INT8_Final_20261206_172035_383963/`의 `v5_quantization_results.json`과 `protocol.json`, V5 PT·INT8 ONNX, 장갑 Test46 이미지·라벨을 읽는다. 처음부터 실행할 때는 아래의 외부 스크립트도 필요하다 |
 | 독립 비교와 진단 | 02–12의 Grad-CAM·V1/V2 비교, 20의 어려운 Fold 분석, 22–25의 V4 예측·양자화·손 유형별 평가는 목적별 기록이다 |
 
 ### IMX500 배포 산출물
 
-27번의 복구된 산출물에서 `model_imx.onnx`는 Colab 평가에, `packerOut.zip`은 카메라 패키징에 사용한다. 보존된 ZIP의 무결성과 출처를 확인한 뒤 Raspberry Pi OS의 `imx500-tools` 환경에서 패키징하면 출력 디렉터리에 `network.rpk`가 생성된다. [Raspberry Pi AI Camera 패키징 문서](https://www.raspberrypi.com/documentation/accessories/ai-camera.html#packaging)
+아래 네 파일은 저장소 외부 산출물이다. 제출 범위에 해당하는 파일을 평가자에게 읽기 권한이 있는 Drive 폴더나 별도 제출 첨부로 제공하고, 파일별 SHA-256과 원본 경로를 함께 기록한다. 저장된 결과만 검토할 때는 노트북 출력과 README 표를 열람할 수 있다.
+
+| 파일 | 필요한 작업 | 노트북이 기록한 경로 또는 제공 방법 |
+| --- | --- | --- |
+| V5 `best.pt` | 원본 PT 평가 및 INT8 변환 입력 | `MyDrive/StillSafe_Hand/02_Training/Models/V5_GloveReplay320_20261204_063033/weights/best.pt` |
+| `model_imx.onnx` | Colab에서 INT8 정확도 평가 | `MyDrive/StillSafe_Hand/04_Deployment/IMX500/V5_imx320_mse64_noRefine_20261204_075352_720307/recovered_export_20261204_001801_985087/` |
+| `packerOut.zip` | Raspberry Pi에서 카메라용 RPK 생성 | ONNX와 같은 복구 폴더로 기록돼 있다. 27번에는 원본 `partial_export/` 및 ZIP 검사 기록도 있다 |
+| `network.rpk` | Pi A 카메라 추론 | Pi의 `/home/linux/models/imx500/v5_320/packaged/network.rpk`에서 확보하거나 아래 명령으로 생성한 파일을 해당 경로에 배치한다 |
+
+보존한 ZIP의 무결성과 출처를 확인한 뒤 Raspberry Pi OS의 `imx500-tools`에서 패키징하면 출력 디렉터리에 `network.rpk`가 생성된다. [Raspberry Pi AI Camera 패키징 문서](https://www.raspberrypi.com/documentation/accessories/ai-camera.html#packaging)
 
 ```bash
 imx500-package -i /path/to/packerOut.zip -o /path/to/packaged
@@ -179,13 +192,14 @@ imx500-package -i /path/to/packerOut.zip -o /path/to/packaged
 
 ## 남은 자료와 해석 범위
 
-| 항목 | 확인된 위치와 필요한 자료 |
-| --- | --- |
-| V3 최종 학습 소스 | 21번의 기존 ZIP 조회 출력에 `args.yaml`과 `training_protocol.json` 및 40 epoch 선택 근거가 남아 있다. 29번은 Drive 모델 아카이브의 `development943_640_ep40_20261129_013758/weights/last.pt`를 사용했다. 현재 30개 노트북에는 development 943장으로 V3 최종 가중치를 만든 학습 셀이 없다 |
-| Kaggle Fold 1·2 | 15번은 전달용 ZIP 생성, 16번은 분할·설정, 19번은 체크포인트·CSV 기반 집계다. 원래 Kaggle 학습 노트북 또는 스크립트는 현재 저장소에서 확인되지 않았다 |
-| V2 재개 | 06번에 부분 학습 로그와 V1 시작 체크포인트 경로가 있다. 07번은 필요한 데이터 백업 ZIP을 찾지 못했다. 완료 모델·독립 test 결과는 현재 기록에 없다 |
-| V5 최종 비교 스크립트와 바이너리 | 30번의 4조건 실행 스크립트 `v5_quantization_final.py`와 원본 증빙 ZIP은 외부 자료다. 저장 셀에는 `MyDrive/StillSafe_Reevaluation/v5_quantization_final_20261206.py`로 복사한 경로가 남아 있다. 27번에 변환·복구 및 패커 출력 기록이 있고, 운영용 `network.rpk`는 Pi 또는 별도 제출 자료에서 확보해야 한다 |
-| 외부 자료 접근 | 가중치·전체 데이터·CSV/ZIP는 Drive나 Kaggle에 저장된 경로를 참조한다. 제출 전 평가자 권한과 실제 파일명을 대조한다 |
+| 항목 | 저장소에서 확인된 사실 | 외부에서 찾을 파일과 예상 위치 |
+| --- | --- | --- |
+| V3 최종 학습 소스 | 21번의 `MyDrive/development943_640_ep40.zip` 조회 출력에 `args.yaml`, `planned_train_args.yaml`, `development_all.yaml`, `training_protocol.json`과 체크포인트가 남아 있다. 29번은 `MyDrive/StillSafe_Hand/02_Training/Models/V3_Development943_Ego472_640_Epoch40.zip` 안의 `development943_640_ep40_20261129_013758/weights/last.pt`를 사용했다. development 943장 최종 학습 셀은 현재 30개에 없다 | 원본 Colab `.ipynb` 또는 실행 `.py`의 이름·위치는 미확인이다. Drive의 `MyDrive/Colab Notebooks/`와 21번의 저장 경로 `MyDrive/stillsafe/final_training_runs/development943_640_ep40_20261129_013758/`를 run 이름으로 검색한다 |
+| Kaggle Fold 1·2 | 15번은 전달 ZIP 생성, 16번은 분할·설정, 19번은 `MyDrive/stillsafe/cross_validation_results/stillsafe_fold1_2_results.zip`의 가중치·CSV·설정 집계다. 원본 Kaggle 학습 코드는 현재 저장소에서 확인되지 않았다 | Kaggle의 해당 실행 버전에서 원본 `.ipynb` 또는 `.py`와 연결된 Input 버전·경로를 찾는다. 19번에 기록된 검색 단서는 `fold1_egohands_640_seed42_20261129_002351_ca5673`, `fold2_egohands_640_seed42_20261129_003215_69435f`다. Kaggle 노트북 이름과 링크는 미확인이다 |
+| V2 재개 | 06번에 부분 학습 로그와 V1 시작 체크포인트 경로가 있다. 07번은 필요한 데이터 백업 ZIP을 찾지 못했다 | 데이터 백업의 현재 위치, 완료 모델, 독립 test 결과는 미확인이다 |
+| V5 최종 비교 스크립트 | 30번 두 번째 코드 셀은 `/content/v5_quantization_final.py`를 읽어 Drive에 복사한 뒤 실행한다. 저장 출력은 320 입력에서 PT·INT8 × 실제 Test170·EgoHands Test600의 4조건 평가다. 세 번째 코드 셀은 스크립트를 `executed_evaluation.py`로 복사해 증빙 ZIP에 포함한다 | Drive의 `MyDrive/StillSafe_Reevaluation/v5_quantization_final_20261206.py` 또는 저장해 둔 `StillSafe_V5_Executed_Evidence.zip` 안의 `executed_evaluation.py`를 찾는다. 확보한 원본을 Colab의 `/content/v5_quantization_final.py`로 배치한다. 변환은 27번에서 수행했다 |
+
+위 Drive·Kaggle 경로는 코드와 저장 출력에 근거한다. 외부 파일의 현재 존재, 내용과 평가자 접근 권한, Pi의 실제 `network.rpk` 및 동작은 미확인이다.
 
 - 29번에서 접근 가능한 원본을 SHA-256으로 대조했을 때 정확히 일치하는 중복은 0건이었다. EgoHands manifest의 일부는 수동 확인 항목이 남았고, 재인코딩·근접 프레임·사람 단위 중복의 확인 범위는 제한적이다. 이전 시험 점수를 V4 탐색에 참고한 이력이 있으므로 공통 평가를 동일 조건의 재현 비교로 읽는다.
 - 실제 배경 오탐 확인은 25번의 14장과 confidence 0.5 조건에 한정된다. 촬영 환경·작업복·장갑 종류를 늘린 일반화 검증과 Pi A 운영 임계값에서의 오탐·미탐, 카메라 추론 및 장치 전체 지연의 추가 확인이 남아 있다.
