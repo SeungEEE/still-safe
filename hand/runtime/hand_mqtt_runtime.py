@@ -27,7 +27,7 @@ class TrialMQTTClient:
 
 
 class HandMQTT:
-    """연결 여부와 판정 유효성을 분리해 신선한 판정 전에는 offline을 유지한다."""
+    """연결 상태를 유지하고 판정 불가 시 기존 inner 신호로 안전 정지한다."""
     HOST = "192.168.10.10"
     CLIENT_ID = "stillsafe-hand-ycw2644"
     DATA_TOPIC = "stillsafe/hand"
@@ -84,7 +84,6 @@ class HandMQTT:
             self.last_zone = None
             self.last_signal = None
             self.last_sent = 0.0
-            self._publish_status("offline", client)
             self.connected.set()
         self.wake.set()
 
@@ -126,12 +125,6 @@ class HandMQTT:
         with self.lock:
             self.latest = None
             self.validity_check = None
-            if self.online and self.connected.is_set():
-                info = self._publish_status("offline")
-                # Keep retrying offline in the worker if enqueue failed.
-                if info.rc == mqtt.MQTT_ERR_SUCCESS:
-                    self.online = False
-            self.last_zone = self.last_signal = None
         self.wake.set()
 
     def _publish_status(self, status, client=None):
@@ -163,18 +156,16 @@ class HandMQTT:
                 if not fresh:
                     self.latest = None
                     self.validity_check = None
-                    if self.online:
-                        info = self._publish_status("offline")
-                        if info.rc == mqtt.MQTT_ERR_SUCCESS:
-                            self.online = False
-                        self.last_zone = self.last_signal = None
-                        print(
-                            "[MQTT] 추론 출력 2초 중단 — offline",
-                            flush=True,
-                        )
-                    continue
-
-                _, data = self.latest
+                    # No old SAFE may survive expiry, pose changes or reconnect.
+                    # Pi C already blocks restart on signal.inner, independently
+                    # of zone. No new wire fields or decision states are needed.
+                    data = {
+                        "v": 1, "ts": time.time(), "zone": "inner",
+                        "signal": {"inner": True, "middle": False},
+                        "hands": 0, "danger_pixels": 0, "warning_pixels": 0,
+                    }
+                else:
+                    _, data = self.latest
                 changed = (data["zone"] != self.last_zone
                            or data["signal"] != self.last_signal)
                 if not changed and now - self.last_sent < self.HEARTBEAT_SEC:

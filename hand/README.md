@@ -2,7 +2,7 @@
 
 Pi A는 IMX500 AI 카메라의 손 세그멘테이션 결과와 카메라 지령각에 대응하는 위험구역을 비교하고 원본·관제 영상을 제공한다. 기존 운영 경로에서는 Pi C에 MQTT로 상태를 전달하며 롤러 제어와 최종 대응은 중앙 장치 담당이다.
 
-운영 대상은 `imx500_angle_integrated_320.py`다. 기존 `--operational`을 유지하며, Pi A는 현재 손 관측·구역 판정·MQTT 송신을 담당한다. 재가동 승인과 정지 잠금은 Pi C/MCU 책임이다. 정상 손 미검출도 none으로 송신하고 online을 유지한다. 이동·추론 만료 등 판정 불가 상태는 기존 규격의 offline 차단을 유지한다. [ANGLE_OPERATION.md](docs/ANGLE_OPERATION.md)에 최종 동작, Pi C 연동 제약과 전원 자동 실행 확인 절차를 정리했다.
+운영 대상은 `imx500_angle_integrated_320.py`다. 기존 `--operational`을 유지하며, Pi A는 현재 손 관측·구역 판정·MQTT 송신을 담당한다. 재가동 승인과 정지 잠금은 Pi C/MCU 책임이다. 정상 손 미검출도 none으로 송신하고 online을 유지한다. 이동·추론 만료 등 판정 불가 상태에서도 연결과 heartbeat를 유지하며 기존 `signal.inner=true`로 안전 정지한다. [ANGLE_OPERATION.md](docs/ANGLE_OPERATION.md)에 최종 동작, Pi C 연동 제약과 전원 자동 실행 확인 절차를 정리했다.
 
 ## 시스템 구조
 

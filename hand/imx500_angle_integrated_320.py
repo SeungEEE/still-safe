@@ -174,7 +174,7 @@ def restore_hand_mask(outputs, shape, conf=CONF):
 
 def preview_zone(tracker, motion, received_at, now):
     """Image-only overlap status, independent of motor restart control."""
-    if (motion.state != "stationary" or motion.reason
+    if (motion.state not in ("stationary", "moving") or motion.reason
             or not tracker.zones.valid or tracker.candidate is None
             or not 0 <= now - received_at < AngleDecisionRuntime.SOURCE_TIMEOUT):
         return None
@@ -532,7 +532,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             motion = read_motion(motion_file)
             if motion.state != "stationary" or motion.reason:
                 decisions.invalidate("MOTION UNAVAILABLE OR MOVING")
-                sender.invalidate()
+                if motion.state != "moving" or motion.reason:
+                    sender.invalidate()
             motion_end = time.perf_counter()
             tracker.update(frame, motion, now)
             zone_timings = [(tracker.geometry_ms, tracker.mask_ms)]
@@ -561,8 +562,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             overlap_end = time.perf_counter()
             if motion_changed:
                 decisions.invalidate("MOTION CHANGED DURING POSTPROCESS")
-                # Candidate from a previous camera pose is not evidence.
-                tracker.candidate = None
+                # Keep current-angle overlap for telemetry/display, never as
+                # evidence to release the safety stop.
                 result = None
             else:
                 if test_mode:
@@ -575,7 +576,18 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                     tracker.mode += " / " + decisions.reason
             classify_end = time.perf_counter()
 
-            if result is None:
+            moving_zone = (preview_zone(tracker, current_motion, received_at, now)
+                           if current_motion.state == "moving" else None)
+            if result is None and moving_zone is not None and not test_mode:
+                zone, danger_pixels, warning_pixels = tracker.candidate
+                sender.update(
+                    zone, len(keep), danger_pixels, warning_pixels,
+                    signal={"inner": True, "middle": warning_pixels > 0},
+                    observed_at=received_at,
+                    # Command angles cannot certify physical alignment while
+                    # moving. The stop signal stays true even between updates.
+                )
+            elif result is None:
                 sender.invalidate()
             else:
                 zone, danger_pixels, warning_pixels = result
@@ -614,9 +626,9 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             stage_times["MQTT 갱신 요청"].append(
                 (post_end - classify_end) * 1000
             )
-            # Preview and MQTT use the same valid observation generation.
+            # Display current overlap; MQTT independently enforces the stop.
             display_zone = (decisions.observation[0]
-                            if decisions.observation_valid else None)
+                            if decisions.observation_valid else moving_zone)
             preview.submit(frame, mask, boxes, keep, tracker, display_zone)
             ended = time.perf_counter()
             perf_post.append((post_end - started) * 1000)
