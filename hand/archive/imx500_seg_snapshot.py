@@ -1,3 +1,5 @@
+"""IMX500 손 세그멘테이션 결과를 한 프레임에 그려 저장하는 초기 실험이다."""
+
 from pathlib import Path
 import time
 import cv2

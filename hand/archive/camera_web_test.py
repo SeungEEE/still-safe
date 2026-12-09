@@ -1,3 +1,5 @@
+"""Picamera2 촬영과 브라우저 MJPEG 출력을 확인하는 초기 카메라 실험이다."""
+
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -25,6 +27,7 @@ latest = {"jpeg": None, "seq": 0}
 
 
 def capture_loop(camera):
+    """카메라의 최신 프레임을 JPEG로 만들어 HTTP 요청 처리부와 공유한다."""
     try:
         while not stop.is_set():
             frame = camera.capture_array("main")
@@ -46,6 +49,7 @@ def capture_loop(camera):
 
 
 class Handler(BaseHTTPRequestHandler):
+    """브라우저의 미리보기 페이지와 MJPEG 스트림 요청에 응답한다."""
     def log_message(self, *args):
         pass
 

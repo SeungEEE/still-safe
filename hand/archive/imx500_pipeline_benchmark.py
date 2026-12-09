@@ -1,3 +1,5 @@
+"""IMX500 V4의 수신, 후처리와 판정 시간을 측정해 CSV를 남기는 실험이다."""
+
 import sys
 import time
 import csv

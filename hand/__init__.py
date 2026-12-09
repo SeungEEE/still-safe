@@ -1,8 +1,7 @@
-"""Pi A runtime package with compatibility for earlier tool/test module names.
+"""Pi A 패키지와 이전 도구·테스트 모듈의 호환 검색 경로를 제공한다.
 
-Keep ``python -m hand.<old_name>`` working without importing hardware or tests.
-New commands should use hand.tools and hand.tests explicitly.
-"""
+기존 python -m hand.<이름> 호출을 유지한다. 새 명령에는 hand.tools 또는
+hand.tests 경로를 사용한다."""
 from pathlib import Path
 
 __path__.extend(str(Path(__file__).resolve().parent / name)

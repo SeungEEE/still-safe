@@ -1,7 +1,7 @@
-"""Hardware-free stage benchmark, not a Pi end-to-end FPS measurement.
+"""합성 입력으로 각도 판정과 관제의 단계별 실행 시간을 비교한다.
 
 python3 -m hand.tools.benchmark_angle_runtime --iterations 300
-Legacy reference reproduces the pre-stage-3 mask/overlay and drawing paths.
+비교용 함수는 최적화 전 구역 마스크와 관제 그리기 경로를 재현한다.
 """
 import argparse
 import platform
@@ -19,6 +19,7 @@ from hand.imx500_angle_integrated_320 import (
 
 
 def legacy_masks(frame, zones):
+    """기존 방식으로 위험·경고 마스크와 관제 오버레이를 한꺼번에 계산해 반환한다."""
     masks = []
     for quad in (zones.inner, zones.middle):
         clipped = clip_polygon(quad, 640, 480)
@@ -39,7 +40,7 @@ def legacy_masks(frame, zones):
 
 
 def legacy_draw(frame, tracker):
-    """Pre-stage-3 blend with the current text-free zone presentation."""
+    """상태 문구를 제외한 최적화 전 구역 표시의 기준 영상을 반환한다."""
     vis = frame.copy()
     if tracker.danger is not None:
         blended = cv2.addWeighted(frame, .8, tracker.overlay, .2, 0)
@@ -48,6 +49,7 @@ def legacy_draw(frame, tracker):
 
 
 def synthetic_outputs(hands):
+    """손 수에 맞춰 재현 가능한 박스와 분할 출력 텐서를 만든다."""
     rng = np.random.default_rng(20261207)
     return [np.tile([20.25, 30.5, 280.75, 300.25], (hands, 1)),
             np.full(hands, .9), np.zeros(hands, int),
@@ -56,6 +58,7 @@ def synthetic_outputs(hands):
 
 
 def measure(label, operation, iterations):
+    """워밍업 뒤 지정 횟수를 측정하고 평균과 P95를 밀리초로 출력한다."""
     for _ in range(20):
         operation()
     samples = []
@@ -68,7 +71,11 @@ def measure(label, operation, iterations):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=(
+        "Hardware-free stage benchmark, not a Pi end-to-end FPS measurement.\n\n"
+        "python3 -m hand.tools.benchmark_angle_runtime --iterations 300\n"
+        "Legacy reference reproduces the pre-stage-3 mask/overlay and drawing paths.\n"
+    ))
     parser.add_argument("--iterations", type=int, default=300)
     parser.add_argument("--opencv-threads", type=int)
     args = parser.parse_args()

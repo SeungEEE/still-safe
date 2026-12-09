@@ -1,3 +1,5 @@
+"""저장 영상의 ONNX 손 마스크와 고정 구역을 웹에서 확인하는 초기 실행기다."""
+
 import argparse
 import json
 import math
@@ -75,6 +77,7 @@ update();
 
 
 class Segmenter:
+    """ONNX Runtime으로 손 인스턴스를 찾고 원본 영상의 마스크를 복원한다."""
     def __init__(self, model_path):
         options = ort.SessionOptions()
         options.intra_op_num_threads = 3

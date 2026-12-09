@@ -1,3 +1,5 @@
+"""저장 영상의 초기 ONNX 손 추론 및 후처리 시간을 측정하는 벤치마크다."""
+
 import argparse
 import time
 from pathlib import Path
@@ -12,6 +14,7 @@ else:
 
 
 def resize_frame(frame):
+    """종횡비를 유지하며 긴 변이 640px를 넘는 영상만 축소한다."""
     h, w = frame.shape[:2]
     scale = min(1.0, 640 / max(h, w))
     if scale < 1:
@@ -23,6 +26,7 @@ def resize_frame(frame):
 
 
 def report(name, values):
+    """측정값의 분포를 밀리초 단위로 콘솔에 출력한다."""
     values = np.asarray(values, dtype=float)
     print(f"\n{name}")
     print(f"  Average: {values.mean():.2f} ms")

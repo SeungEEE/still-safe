@@ -1,3 +1,5 @@
+"""320×320 IMX500 출력과 고정 구역의 교차 결과를 이미지로 남기는 실험이다."""
+
 from pathlib import Path
 import time
 import cv2

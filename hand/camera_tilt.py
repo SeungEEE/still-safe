@@ -1,19 +1,9 @@
-# ===================================================
-#  Pi A 카메라 마운트 - 꾹 누르면 부드럽게 회전
-#  GPIO12 (32번 핀) = 좌우,  GPIO13 (33번 핀) = 위아래
-#
-#  ※ 하드웨어 PWM 버전 (config.txt에 pwm-2chan 설정 필요)
-#  사용법: python3 -m hand.camera_tilt   (레포 루트에서, Enter 필요 없음)
-#    ← → 또는 a d : 좌우      ↑ ↓ 또는 w s : 위아래
-#    꾹 누르고 있으면 계속 부드럽게 돌고, 떼면 멈춤
-#    + / - : 속도 조절      c : 가운데      q : 종료
-#
-#  웹 버튼 (MQTT, stillsafe/mount/cmd): 키보드와 같이 쓸 수 있다
-#    브로커: 환경 변수 MQTT_HOST (기본 192.168.10.10). 연결이 안 돼도 키보드는 그대로 된다
-#    {"x": -1|0|1, "y": -1|0|1} 누르고 있는 방향 (x: -1 왼쪽 1 오른쪽, y: -1 위 1 아래)
-#    {"home": true}             c 키와 같음 (가운데)
-#    웹은 누르는 동안 0.15초마다 보낸다. WEB_HOLD(0.5초) 넘게 안 오면 멈춘다
-# ===================================================
+"""키보드·웹 방향 명령으로 Pi A 카메라 마운트를 움직인다.
+
+저장소 루트에서 python3 -m hand.camera_tilt로 실행한다. Pi 4 하드웨어
+PWM은 GPIO12(핀 32, pan), GPIO13(핀 33, tilt)와 pwm-2chan 설정을 쓴다.
+지령각과 이동 상태를 camera_motion.json에 기록해 손 판정과 공유한다.
+"""
 import json
 import os
 import select
@@ -28,25 +18,27 @@ from pathlib import Path
 from rpi_hardware_pwm import HardwarePWM
 
 # ------------- 튜닝 값 -------------
-MIN_PULSE, MAX_PULSE = 0.65, 2.35                   # ms (0° ~ 180° 기준 펄스 폭)
-LIMITS = {"pan": (5, 65), "tilt": (120, 150)}        # 축별 (최소각, 최대각) 제한
+MIN_PULSE, MAX_PULSE = 0.65, 2.35  # 0~180°에 대응하는 PWM 펄스 폭(ms)
+LIMITS = {"pan": (5, 65), "tilt": (120, 150)}  # 축별 지령각 범위(°)
+CENTER_ANG = {"pan": 30, "tilt": 135.0}  # 시작·홈 지령각(°)
+PAN_INVERT = False
+TILT_INVERT = True
+TICK = 0.03  # 제어 루프 간격(초)
+SLOW_DPS = 30  # 기본 최대 속도(°/초)
+PAN_MIN_STEP = 0.15  # pan에서 출력을 갱신할 최소 변화(°)
 
-CENTER_ANG = {"pan": 30, "tilt": 135.0}           # c 키 / 시작 기준 중앙 각도
-PAN_INVERT = False                                   # 좌우 키 방향 반전 여부
-TILT_INVERT = True                               # 위아래 키 방향 반전 여부
-TICK = 0.03                                         # 0.03초마다 각도 갱신
-SLOW_DPS = 30                                      # 기본 최고 속도 (도/초)
-PAN_MIN_STEP = 0.15                                 # pan 미세 각도 갱신 임계값
-
-HOLD_TIME = 1.5
-HOLD_ON = True
+HOLD_TIME = 1.5  # 시작 위치 명령 후 대기(초)
+HOLD_ON = True  # 정지 중 PWM 유지
 # -----------------------------------
 
 STATE_FILE = Path(__file__).resolve().parent / "camera_motion.json"
 
 
 def publish_motion(state, mount=None):
-    """고유한 임시 파일에 저장한 뒤 완성된 JSON으로 교체한다."""
+    """상태, Unix 초, 선택적 지령각(°)을 JSON으로 원자 교체한다.
+
+    같은 디렉터리의 고유 임시 파일을 사용해 읽는 쪽에 미완성 JSON이 노출되지 않게 한다.
+    """
     data = {
         "state": state,
         "timestamp": time.time(),
@@ -91,8 +83,7 @@ def center_and_report(mount):
 
 
 class HWServo:
-    """하드웨어 PWM으로 서보 구동 (소프트웨어 PWM보다 떨림이 적음)
-    Pi 4: 채널 0 = GPIO12, 채널 1 = GPIO13"""
+    """Pi 4 PWM 50Hz에서 지령각을 듀티비(%)로 바꿔 서보를 구동한다."""
 
     def __init__(self, channel):
         self.pwm = HardwarePWM(pwm_channel=channel, hz=50, chip=0)
@@ -128,9 +119,8 @@ class Mount:
         self.since = {"pan": 0.0, "tilt": 0.0}                # 움직이기 시작한 시각
         self.last_move = {"pan": 0.0, "tilt": 0.0}
         self.attached = {"pan": False, "tilt": False}
-        self.speed = float(SLOW_DPS)      
-        self.reset_to_start()                    
-        
+        self.speed = float(SLOW_DPS)
+        self.reset_to_start()
 
     def reset_to_start(self):
         for name in ("pan", "tilt"):
@@ -179,9 +169,9 @@ class Mount:
                 self.last_move[name] = now
 
     def center(self, report_motion=True, target_angles=None):
+        """기준각 또는 축별 지정 각도(°)로 복귀하고 이동 상태를 선택적으로 기록한다."""
         if target_angles is None:
             target_angles = CENTER_ANG
-        """가운데로 복귀하면서 모터 상태와 현재 각도를 계속 기록한다."""
         last_report = float("-inf")
 
         def report():
@@ -255,6 +245,7 @@ REPEAT_WAIT = 0.18  # 키 반복 중에 이 시간 동안 입력 없으면 뗀 �
 
 
 def read_key(fd):
+    """터미널의 문자·방향키를 폴링하고 입력이 없으면 None을 반환한다."""
     if not select.select([fd], [], [], 0)[0]:
         return None
     ch = os.read(fd, 1).decode(errors="ignore")
@@ -289,7 +280,7 @@ def parse_web(payload):
 
 
 class WebControl:
-    """MQTT 로 웹 버튼 명령을 받아 commands 에 (받은 시각, 명령)으로 쌓는다. 실제로 움직이는 건 main 루프."""
+    """MQTT 콜백에서 수신 시각과 명령을 큐에 넣고 실제 PWM 갱신은 main에 맡긴다."""
 
     def __init__(self):
         self.commands = deque()
@@ -325,6 +316,7 @@ class WebControl:
 
 
 def main():
+    """키보드와 MQTT를 처리하며 약 100ms마다 지령 자세를 게시한다."""
     publish_motion("moving")
     mount = Mount()
     web = WebControl()
@@ -408,6 +400,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        # 웹 연결을 닫고 판정 쪽에 사용 불가를 알린 뒤 터미널과 PWM을 정리한다.
         web.close()
         publish_motion("unavailable", mount)
 

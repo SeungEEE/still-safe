@@ -1,3 +1,5 @@
+"""IMX500의 320·640 모델에서 카메라 요청과 추론 출력 수신 속도를 비교하는 실험이다."""
+
 import sys
 import numpy as np
 from picamera2 import Picamera2

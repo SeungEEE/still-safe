@@ -77,6 +77,7 @@ def capture_image():
 
 def main():
     # 각도 제한 확인
+    """Pan/Tilt 9개 자세에서 원본 JPEG와 편집용 JSON을 저장하고 기준각으로 복귀한다."""
     for pan, tilt in ANGLE_GRID:
         if not LIMITS["pan"][0] <= pan <= LIMITS["pan"][1]:
             raise ValueError(f"좌우 제한 초과: {pan}")

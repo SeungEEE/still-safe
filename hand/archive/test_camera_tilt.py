@@ -10,6 +10,7 @@ from collections import deque
 
 # 노트북에는 Pi 전용 모듈이 없으므로 가짜를 먼저 넣는다
 class FakePWM:
+    """서보를 시작하지 않고 마운트의 PWM 호출을 받아 주는 테스트 대역이다."""
     def __init__(self, pwm_channel, hz, chip):
         pass
 

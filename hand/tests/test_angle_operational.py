@@ -1,4 +1,4 @@
-"""No hardware/network: operational observations and real Pi C restart ownership."""
+"""장비 대역으로 운영·시험 실행기와 Pi C의 재가동 요청 규칙을 검증한다."""
 import json
 import sys
 import types

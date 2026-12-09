@@ -1,4 +1,4 @@
-"""Hardware-free integration tests: python3 -m unittest hand.tests.test_angle_integrated."""
+"""가짜 카메라 요청으로 손 마스크 복원, 관제 표시와 실행기 연결을 검증한다."""
 import json
 from pathlib import Path
 import tempfile

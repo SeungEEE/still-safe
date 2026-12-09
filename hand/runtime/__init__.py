@@ -1,1 +1,1 @@
-"""Hand zone geometry, decisions and MQTT transport."""
+"""Pi A 운영에서 사용하는 구역 보간, 위험 판정, MQTT 송신 모듈의 패키지다."""

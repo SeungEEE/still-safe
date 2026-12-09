@@ -1,3 +1,5 @@
+"""고정 구역과 손 마스크를 관제 영상에 그려 MQTT와 함께 확인한 V4 실험이다."""
+
 import time
 from hand.runtime.hand_mqtt_runtime import HandMQTT
 import cv2
@@ -18,6 +20,7 @@ ARUCO_DETECTOR = cv2.aruco.ArucoDetector(
 )
 
 class CameraWorker:
+    """카메라 수신과 판정을 분리해 최신 영상과 추론 결과를 공유한다."""
     def __init__(self, camera, device):
         self.camera = camera
         self.device = device

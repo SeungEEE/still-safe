@@ -1,113 +1,134 @@
-# Pi A — 손 감지 및 각도 기반 위험구역
+# StillSafe Pi A 손 끼임 감지
 
-Pi A는 IMX500 AI 카메라의 손 세그멘테이션 결과와 카메라 지령각에 대응하는 위험구역을 비교하고 원본·관제 영상을 제공한다. 기존 운영 경로에서는 Pi C에 MQTT로 상태를 전달하며 롤러 제어와 최종 대응은 중앙 장치 담당이다.
-
-운영 대상은 `imx500_angle_integrated_320.py`다. 기존 `--operational`을 유지하며, Pi A는 현재 손 관측·구역 판정·MQTT 송신을 담당한다. 재가동 승인과 정지 잠금은 Pi C/MCU 책임이다. 정상 손 미검출도 none으로 송신하고 online을 유지한다. 이동·추론 만료 등 판정 불가 상태에서도 연결과 heartbeat를 유지하며 기존 `signal.inner=true`로 안전 정지한다. [ANGLE_OPERATION.md](docs/ANGLE_OPERATION.md)에 최종 동작, Pi C 연동 제약과 전원 자동 실행 확인 절차를 정리했다.
-
-롤러 구동 전원을 물리적으로 차단한 상태에서 중앙까지 실제 교차 신호를 검증하려면 아래 별도 시험 옵션을 사용한다. 차단 확인 인자는 하드웨어 인터록이 아니며 중앙이 START/UNLOCK을 허용할 수 있으므로 시험 내내 전원 차단을 유지한다. `--operational` 또는 `--test-mode`와 병용할 수 없다.
-
-```bash
-python3 -m hand.imx500_angle_integrated_320 --isolated-mqtt-trial --confirm-roller-power-isolated --conf 0.75 --opencv-threads 1
-```
-
-기존 MQTT 규격·ONLINE/heartbeat·inner 2프레임 확정·오류 시 정지를 유지한다. 후처리/송신 사이 Motion 변경도 정지한다. [운영 문서 첫 절](docs/ANGLE_OPERATION.md)에 872df06의 모든 강제 위험 경로와 패킷·중앙 대조 절차를 정리했다. 운영 이동 정지는 유지하며 실제 각도/영상 동기화 검증 전 물리 구동을 허용하지 않는다.
+Pi A는 롤러 주변 작업자의 손을 분할하고 위험구역과의 교차를 감지한다. Raspberry Pi 4에서 Sony IMX500 AI Camera의 추론 결과를 처리하고, Pan/Tilt 카메라의 지령각에 맞춰 위험구역을 갱신한다. Pi C는 MQTT 관측을 받아 위험 단계와 롤러 제어를 결정한다. 브라우저에서는 Pi A의 원본과 관제 영상을 볼 수 있다.
 
 ## 시스템 구조
 
-```text
-camera_tilt.py → camera_motion.json ───────────────┐
-                                                v
-IMX500 → CameraWorker → 손 마스크 → AngleZoneTracker → AngleDecisionRuntime
-             │                         ↑                     │
-             │       보정 JSON + angle_zones.py               v
-             ├─ RAW JPEG → :8000                   HandMQTT(test_mode=선택)
-             └─ PreviewWorker → VIEW JPEG → :8001     시험: 로컬 / 운영: Pi C
+```mermaid
+flowchart LR
+    Keys["터미널 방향키"] --> Tilt
+    subgraph PiA["Pi A · Raspberry Pi 4"]
+        Cam["Sony IMX500<br/>V5 YOLO11n-seg"] --> Worker["Picamera2<br/>영상과 추론 출력 수신"]
+        Tilt["Pan/Tilt PWM 제어"] --> State["camera_motion.json"]
+        State --> Zones["지령각 기반 위험구역"]
+        Calibration["3×3 보정 JSON"] --> Zones
+        Worker --> Mask["손 마스크 복원"]
+        Mask --> Decision["손과 구역의 교차 · 연속 프레임 판정"]
+        Zones --> Decision
+        Worker --> Raw["원본 MJPEG :8000"]
+        Decision --> View["관제 MJPEG :8001"]
+    end
+    Decision -->|"MQTT :1883"| PiC["Pi C · 브로커와 중앙통제"]
+    PiC -->|"정지·재가동 제어"| MCU["MCU"]
+    Raw --> Web["브라우저 · Pi C 웹 :8080"]
+    View --> Web
+    PiC -->|"MQTT 웹소켓 :9001"| Web
+    Web -->|"카메라 방향·홈 명령"| PiC
+    PiC -->|"stillsafe/mount/cmd"| Tilt
 ```
 
-촬영·추론 수신, 후처리·판정, 관제 생성, 포트별 JPEG pump를 분리하고 최신 결과만 사용한다. 동일 각도·영상 크기·보정 설정의 위험구역 마스크를 캐싱한다. 손별 작은 마스크를 합친 후 원본 크기로 한 번만 확대한다. 관제 색상 마스크는 필요한 시점에 생성한다. 8001 시청자가 없으면 관제 제출·렌더링을 생략하며 같은 프레임의 JPEG bytes는 재사용하고 시청자끼리 공유한다.
+## 모델과 실행 환경
 
-## 주요 파일
+- 모델은 **V5 YOLO11n-seg**다. 입력은 **320×320**, 클래스는 **hand(0)** 하나이며, INT8 양자화 후 IMX500용 RPK로 배포한다. 운영 기본 신뢰도는 **0.75**, OpenCV 스레드는 **1개**다.
+- Pi A에는 Raspberry Pi OS의 카메라·IMX500 지원 환경, Python 3.10 이상, `Picamera2`, NumPy, OpenCV, Paho MQTT 2.x가 필요하다. 카메라 마운트는 `rpi_hardware_pwm`, `pwm-2chan` 설정, GPIO12/13의 Pan/Tilt 서보를 사용한다. `threadpoolctl`은 BLAS 스레드 정보 출력용 선택 의존성이다. [기존 패키지 목록](requirements-pi.txt)
+- `network.rpk`와 학습 가중치는 Git에 포함되어 있지 않다. 팀의 V5 배포본을 받아 Pi A의 **`/home/linux/models/imx500/v5_320/packaged/network.rpk`**에 배치한다. RPK를 다시 준비할 때는 팀 Drive의 `StillSafe_Hand/04_Deployment/IMX500/`에 기록된 V5 320 내보내기 결과의 `packerOut.zip`을 받아 기존 IMX500 패키징 환경에서 RPK를 생성한다. 런타임은 위 고정 경로를 읽는다. [V5 학습·양자화·내보내기 노트북](../training/hand/27_v5_glove_replay_training_imx500_quantization_320.ipynb)
 
-| 경로 | 역할 및 유지 이유 |
-| --- | --- |
-| `imx500_angle_integrated_320.py` | 각도 기반 실행, 손 마스크 복원, 관제·JPEG·성능 측정. 기본은 로컬 MQTT 시험 모드 |
-| `runtime/angle_zone_runtime.py` | 구역 마스크 캐싱, 교차 후보, 입력 유효성·정지 안정화·연속 검출 확정. 물리 정합은 검증하지 않음 |
-| `runtime/angle_zones.py` | JSON 검증, 비균등 격자 보간, 설치 보정 |
-| `config/angle_zones_calibrated.json` | 기존 9개 보정점과 원본 좌표·확인 메타데이터 |
-| `tools/angle_zone_preview.py` | 독립 미리보기와 런타임 공용 Motion·상태 읽기·클리핑. 런타임은 이 모듈을 명시적으로 import |
-| `runtime/hand_mqtt_runtime.py` | 운영 MQTT 계약 및 네트워크 없는 시험 클라이언트 |
-| `camera_tilt.py` | GPIO12/13 PWM 마운트, 키보드·웹 방향 제어, 상태 파일 발행 |
-| `legacy/imx500_tape_integrated_320.py`, `legacy/tape_zones.py` | 기존 테이프 구현. 최상위 `imx500_tape_integrated_320.py`는 기존 모듈 명령을 연결하는 호환 실행 파일 |
-| `requirements-pi.txt` | 기존 의존성 목록 보존 |
-| `tools/` | 독립 미리보기, 좌표 수집, HTML 캘리브레이션, 벤치마크 |
-| `tests/` | 기존 단위·통합·픽셀 회귀 테스트 |
-| `20261207_095929/` | 사진 회귀 시험에 필요한 원본 JPEG 9장과 촬영 manifest. 현재 작업 공간에는 없음 |
-| `archive/` | 이전 ONNX·IMX500·테이프 실험 21개 파일. 외부 사용이 불확실하여 보존 |
-| `__init__.py` | 이전 hand.test_* 및 도구 모듈 명령 호환 검색 경로 |
+## 설치 및 실행
 
-이전 문서에 있던 저장소 루트의 별도 각도 모듈·JSON·`test_angle_zones.py`는 현재 작업 공간에 없다. 현재 보간 검증은 `hand/tests/test_angle_zones.py`에서 수행한다.
+기존 Pi Python 환경에서 아래 명령으로 의존성과 모델을 확인한다. 명령은 저장소 루트 기준이다. 새 Python 환경을 준비할 때는 카메라·IMX500 시스템 환경과 PWM 구성을 먼저 갖추고, Pi에서 사용한 호환 Python에 `python3 -m pip install -r hand/requirements-pi.txt`로 목록을 설치한다. `Picamera2`와 `rpi_hardware_pwm`은 이 목록에 따로 포함되어 있지 않으므로 위 환경에서 가져올 수 있어야 한다. Pi C의 MQTT 브로커 기본 주소는 `192.168.10.10:1883`이다.
 
-## 경로와 호환 실행
+```bash
+python3 -c "import cv2, numpy, paho.mqtt.client, rpi_hardware_pwm; from picamera2.devices import IMX500"
+test -r /home/linux/models/imx500/v5_320/packaged/network.rpk
+```
 
-저장소 루트에서 다음 기존 명령을 그대로 사용한다.
+수동 운영은 별도 터미널에서 마운트와 감지를 하나씩 실행한다. 같은 카메라나 PWM을 쓰는 기존 서비스와 수동 실행의 중복 여부를 먼저 확인한다.
 
 ```bash
 python3 -m hand.camera_tilt
 python3 -m hand.imx500_angle_integrated_320 --operational --conf 0.75 --opencv-threads 1
-python3 -m hand.imx500_tape_integrated_320
 ```
 
-위 명령은 각 실행 경로를 보여 주며, 각도 실행기와 테이프 실행기를 동시에 실행하지 않는다. 각도 실행기의 `--operational`을 생략하거나 `--test-mode`를 지정하면 실제 MQTT 접속 없이 이동·정지 모두 교차 판정과 inner 2프레임 확정을 로컬에서 확인한다. 롤러 구동 전원을 물리적으로 차단한 시험 환경에서만 사용한다. 카메라는 여전히 사용하므로 PC 검증에는 아래 회귀 테스트를 사용한다. [운영 문서](docs/ANGLE_OPERATION.md)의 첫 절에 시험 명령, 강제 inner 경로, 현장 검증 및 운영 정책 전환 조건을 정리했다. 기존 운영 MQTT 안전 정지와 systemd 실행 명령은 유지한다.
+`--operational`을 생략하거나 `--test-mode`를 쓰면 판정 결과를 로컬 MQTT 대역에 기록한다. 이 모드에서도 카메라와 영상 서버를 사용한다. 실제 Pi C까지 연결하는 전원 차단 시험과 PC 회귀 절차는 운영 문서에 있다. 마운트의 웹 명령 구독에만 `MQTT_HOST`를 지정할 수 있다. 손 판정 송신 주소는 `HandMQTT.HOST`에 고정되어 있다. 웹의 브로커·영상 주소는 `VITE_MQTT_URL`, `VITE_CAM_A_LAN`, `VITE_CAM_A_WIFI` 또는 URL 설정을 따른다. [운영·시험 절차](docs/ANGLE_OPERATION.md) · [웹 설정](../web/src/config.ts)
 
-보정 JSON 기본값은 `hand/config/angle_zones_calibrated.json`이다. `camera_tilt`는 기존처럼 `hand/camera_motion.json`을 원자적으로 저장하며, 각도 실행기·독립 미리보기·테이프 실행기가 모두 같은 파일을 읽는다. 기본 경로는 작업 디렉터리와 무관하게 소스 위치에서 계산한다. 각도 실행기와 미리보기의 `--calibration`, `--motion-file`로 별도 파일을 지정할 수 있다.
+자동 실행은 Pi A에 설치된 `stillsafe-hand`, `stillsafe-tilt` 유닛을 확인한다. 저장소의 [deploy](../deploy/)에는 이 두 유닛의 원본이 없다. 설치 유닛의 `WorkingDirectory`와 `ExecStart`를 위 명령과 대조하고 `is-enabled`로 부팅 시 실행 설정을 확인한다. [systemd 확인·자동 실행 절차](docs/ANGLE_OPERATION.md#systemd)
 
-실제 구현은 `hand/runtime/`, `hand/tools/`, `hand/legacy/`에서 import한다. 미리보기는 `python3 -m hand.tools.angle_zone_preview`를 권장하며 기존 `python3 -m hand.angle_zone_preview`도 유지한다. `common/mjpeg.py`와 `common/messages.py`는 저장소 루트의 공용 패키지로 유지한다.
+```bash
+systemctl cat stillsafe-hand stillsafe-tilt
+systemctl is-enabled stillsafe-hand stillsafe-tilt
+```
 
-## PC 회귀 검증
+## 판정과 보정
 
-저장소 루트에서 실행한다. `archive/`의 장비 실험 스크립트는 테스트 탐색 대상에 포함하지 않는다.
+1. 카메라의 영상 crop과 추론 ROI를 같은 센서 영역으로 맞춘다. 모델 마스크를 박스로 잘라 손 전체의 합집합을 구한 뒤 원본 **640×480**으로 확대한다.
+2. **Pan 5~65°**, **Tilt 120~150°**, 홈 **(30°, 135°)**를 사용한다. [보정 JSON](config/angle_zones_calibrated.json)은 Pan **5·30·65°** × Tilt **120·135·150°**의 원본 픽셀 좌표를 담는다. 각도 사이에서는 주변 격자점의 대응 꼭짓점을 실제 각도 간격으로 이중선형 보간한다. 각 축의 변화가 중간 자세에도 이어지며 Pan의 25°·35° 구간을 각각 반영한다.
+3. 설치 보정 후 다각형을 이미지 경계에 맞춰 마스크로 만든다. 손 합집합과 겹치는 픽셀을 두 구역에서 각각 세고 **inner → middle → visible → none** 순으로 대표 구역을 정한다. 공유 경계 픽셀은 inner에 속한다.
+4. 운영에서는 같은 정지 자세에서 **1초와 새 추론 5프레임**이 모두 필요하다. 유효 관측에서 inner는 **연속 2프레임**으로 확정하며 middle은 현재 교차를 반영한다. 이동 중에는 유효한 교차를 표시하거나 전송할 수 있으며 운영 정지 신호 `signal.inner=true`를 유지한다. 자세 오류와 추론 만료에도 정지 신호를 보낸다.
+
+마운트는 `camera_motion.json`에 `state`, Unix 초 `timestamp`, `angles.pan/tilt`를 기록한다. 지령각은 실측 자세와 차이가 날 수 있다. JSON 필드, 9개 자세 촬영, 꼭짓점 지정과 재보정 검증은 [각도 보정·미리보기](docs/ANGLE_ZONE_PREVIEW.md)를 따른다.
+
+## MQTT와 웹 관제
+
+| 토픽 | 내용 |
+| --- | --- |
+| `stillsafe/hand` | 손 관측 JSON. 구역·신호 변경 시 또는 1초 하트비트로 송신한다. QoS 0, 비보존 |
+| `stillsafe/status/hand` | 문자열 `online` / `offline`. QoS 1, 보존. 비정상 연결 종료 유언은 `offline` |
+| `stillsafe/mount/cmd` | 마운트가 구독하는 웹 방향 `{"x":-1,"y":0}` 또는 홈 `{"home":true}` |
+
+```json
+{"v":1,"seq":42,"ts":1796860800.125,"zone":"inner","signal":{"inner":false,"middle":true},"hands":2,"danger_pixels":18,"warning_pixels":7}
+```
+
+`v`는 규격 버전, `seq`는 발행 순번, `ts`는 메시지 생성 시각(Unix 초), `hands`는 유효 검출 수다. `danger_pixels`와 `warning_pixels`는 각 구역과 겹친 원본 영상의 픽셀 수다. `zone`은 현재 교차 관측이며 `signal`은 Pi C가 사용하는 경고·정지 신호다. 예시는 inner에 닿은 첫 유효 프레임이면서 middle에도 손이 닿은 경우다. 정지 잠금과 재가동 승인은 Pi C와 MCU가 맡는다. [공통 MQTT 스키마](../common/messages.py) · [Pi C 연동](../central/README.md)
+
+| `zone` | Pi A 관제 배너 | 뜻 |
+| --- | --- | --- |
+| `none` | `NO HAZARD DETECTED` (SAFE에 해당) | 유효 추론에서 손 미검출 |
+| `visible` | `NO HAZARD DETECTED` (SAFE에 해당) | 손 검출, 두 구역과 교차 없음 |
+| `middle` | `WARNING` | 경고 띠 교차 |
+| `inner` | `DANGER` | 위험구역 교차 |
+| 표시할 관측 없음 | `UNAVAILABLE` | 초기 안정화, 유효하지 않은 자세 또는 추론 등 |
+
+- 원본은 `http://<Pi-A-IP>:8000/`, 관제는 `http://<Pi-A-IP>:8001/`에서 본다. 스트림 주소는 각 포트의 `/stream.mjpg`다. Pi C 웹은 `http://<Pi-C-IP>:8080/`이고 브라우저가 Pi A에서 직접 영상을 받는다.
+- Pi A 터미널에서 방향키 또는 `W A S D`로 움직이고, `C`로 홈, `Q`로 종료한다. Pi C 웹에서 `?admin=1`을 붙이면 방향 버튼·방향키·WASD·C를 쓸 수 있다. 웹 명령이 0.5초 동안 끊기면 방향 제어를 멈춘다. [웹 조작](../web/README.md#카메라-방향-버튼-관리자만-admin1)
+- 관제는 교차 구역을, 중앙은 MQTT 신호를 표시한다. 이동 중 관제가 무위험 색이어도 중앙은 정지 상태를 표시할 수 있다.
+
+## 폴더와 읽는 순서
+
+```text
+hand/
+├── README.md, requirements-pi.txt, __init__.py
+├── imx500_angle_integrated_320.py   # 각도 기반 운영 진입점
+├── camera_tilt.py                  # PWM 마운트·상태 파일
+├── angle_zones.py                  # 이전 보간 import 경로
+├── imx500_tape_integrated_320.py    # 테이프 실행 호환 경로
+├── runtime/                       # 보간, 교차·안정화, MQTT
+├── config/                        # 확정된 3×3 보정 JSON
+├── tools/                         # 보정 촬영·편집·미리보기, 벤치마크
+├── tests/                         # PC 회귀
+├── legacy/                        # 테이프 실행기·구역 판정
+├── archive/                       # 초기 ONNX·IMX500·테이프·ArUco 실험
+└── docs/                          # 운영·보정·파일 목록
+```
+
+[운영 진입점](imx500_angle_integrated_320.py)에서 영상·추론이 어떻게 흘러가는지 보고, [판정 런타임](runtime/angle_zone_runtime.py), [보간](runtime/angle_zones.py), [MQTT 송신기](runtime/hand_mqtt_runtime.py) 순으로 읽으면 된다. 전체 파일과 호환 경로는 [파일 목록](docs/FILE_INVENTORY.md)에 있다.
+
+이전 테이프 구현의 호환 실행 명령은 `python3 -m hand.imx500_tape_integrated_320`이다. 테이프 시험은 같은 카메라와 포트를 쓰는 각도 실행기와 분리해 실행한다.
+
+## 개발 과정과 검증
+
+EgoHands로 초기 손 분할 모델을 학습하고 실제 작업환경 손 데이터로 학습 범위를 넓혔다. V4는 실제 환경 데이터에 EgoHands 표본을 다시 섞는 Replay를 사용했다. V5는 장갑 데이터를 추가하고 실제 환경·EgoHands Replay를 함께 사용했다. 640/320 입력과 IMX500 변환을 비교한 뒤 최종 운영에는 320 입력의 V5 INT8과 각도 기반 구역을 적용했다. 위험구역은 ArUco 표식 실험에서 테이프 검출로, 이후 3×3 지령각 보간 방식으로 발전했다. 최종 방식은 테이프가 손에 가려져도 보정과 지령각으로 구역을 복원한다. [초기 학습](../training/hand/01_v1_egohands_preprocessing_training_640.ipynb) · [V4 Replay](../training/hand/21_v4_replay_ab_experiments_final_training_640.ipynb) · [V5 학습](../training/hand/27_v5_glove_replay_training_imx500_quantization_320.ipynb)
+
+V5 320 INT8 변환 모델의 노트북 평가에서 Mask mAP50 / mAP50–95는 **Real_Test170 99.00% / 83.94%**, **New_Test46 95.82% / 81.46%**였다. 초기 Pi 4의 저장 영상 100프레임 ONNX 실측은 **1.56 FPS**였다. 최종 각도 운영 경로의 Pi 실측 로그는 확인하지 못했다. 카메라 설정값은 30 FPS다. 측정 조건과 PC 테스트 범위는 운영 문서에 있다. [V5 평가 기록](../training/hand/28_v5_imx500_quantization_evaluation_real_glove_320.ipynb) · [성능과 검증](docs/ANGLE_OPERATION.md#성능과-검증)
 
 ```bash
 python3 -m unittest discover -s hand/tests -t .
-git diff --check
 ```
 
-현재 원본 사진 폴더 `hand/20261207_095929/`가 없어 사진 회귀 메서드에서 9개 하위 테스트 오류가 발생한다. 실제 원본 JPEG 9장 복원이 필요하며, 합성 사진이나 검증 조건 완화로 대체하지 않는다. 장비·브로커는 테스트 대역을 사용하므로 이 결과는 실제 Pi 처리 속도나 구동 검증을 의미하지 않는다.
+## 문제 해결과 한계
 
-## 의존성과 보존 후보
+- **카메라를 열 수 없음** → 각도 실행기, 테이프 실행기, 실시간 독립 미리보기와 서비스 중복 실행을 확인한다.
+- **관측이 오지 않음** → Pi A와 Pi C의 브로커 주소·네트워크·토픽을 확인한다. 로컬 시험의 MQTT 결과는 프로세스 안에만 기록된다.
+- **구역이 표시되지 않음** → 모델 읽기 권한, `--calibration` 경로, 9개 자세의 확정 데이터, `camera_motion.json`의 갱신과 지령각 범위를 확인한다. [운영 문제 해결](docs/ANGLE_OPERATION.md#문제-해결)
 
-- 실행기 → `runtime/` → 보정 JSON 및 `tools/angle_zone_preview.py`의 Motion·클리핑 공용 함수. `runtime`과 `tools` 사이 순환 import는 없다. 공용 함수를 별도 파일로 옮기는 작업은 후속 개선 후보로 남긴다.
-- `tools/benchmark_angle_runtime.py`는 실행기와 런타임을 사용한다. 비교 기준인 `legacy_masks`, `legacy_draw`는 회귀·벤치마크용이므로 중복처럼 보여도 유지한다.
-- `tools/capture_angle_grid.py`는 `camera_tilt.py`를 사용하며 실제 모터를 움직인다. `tools/angle_calibration.html`은 브라우저에서 여는 독립 좌표 편집 도구다.
-- `legacy/`는 공용 MQTT·MJPEG를 사용하고, `tests/`는 현재 런타임과 legacy를 함께 검증한다. 최상위 테이프 실행 파일과 `__init__.py`의 도구·테스트 검색 경로는 호환성에 필요하다.
-- `hand/angle_zones.py`는 `runtime/angle_zones.py`와 기본 JSON 경로만 다른 중복 구현이다. 전자는 현재 없는 `hand/angle_zones_calibrated.json`을 기본으로 찾는다. 내부 운영 경로는 `runtime`을 사용하지만 외부 호출 여부가 불명확하므로 삭제·통합 후보로만 기록한다.
-- `archive/`의 21개 실험 파일과 `legacy/`는 보존한다. 일부 archive 파일도 현재 마운트·MQTT·MJPEG를 참조하므로 미사용으로 단정해 삭제하지 않는다.
-
-## 모델 및 환경
-
-- V5 YOLO11n-seg INT8, 입력 320×320, 손 클래스 0. confidence 0.75, OpenCV threads 1.
-- 기존 모델: `/home/linux/models/imx500/v5_320/packaged/network.rpk`.
-- 원본: 640×480 RGB888, 설정 30 FPS, `buffer_count=4`.
-- 센서 crop·추론 ROI: `(0, 0, 4056, 3040)` 유지.
-- Pi에는 기존 Picamera2·IMX500 지원 환경, NumPy, OpenCV, paho-mqtt가 필요하다. 마운트에는 `rpi_hardware_pwm`와 기존 PWM 설정·배선이 필요하다.
-- PC 시험은 NumPy·OpenCV를 사용하며 Pi 하드웨어와 브로커는 대체한다. `threadpoolctl` 설치 시 실제 BLAS pool 정보도 확인할 수 있다.
-
-`requirements-pi.txt`는 기존 목록이며 Picamera2·PWM 시스템 의존성 전체를 설치하는 스크립트가 아니다. 기존 Pi 환경과 대조하고, 제출 정리를 위해 패키지 재설치나 모델 재변환을 하지 않는다.
-
-## 위험구역 생성
-
-JSON은 원본 640×480 픽셀 좌표의 pan `(5, 30, 65)` × tilt `(120, 135, 150)` 9개 조합을 저장한다. 실제 각도 간격에 따른 쌍선형 보간을 적용하며 범위 밖 외삽은 거부한다. inner는 위험구역, middle은 바깥 한쪽의 독립 경고 띠다.
-
-물리 꼭짓점 번호와 공유 경계를 일관되게 유지해야 한다. 로딩 시 유한 좌표·꼭짓점 순서·볼록성·공유 경계·확인 메타데이터를 검사하고 보간·보정 후에도 도형을 검증한다. 원본 좌표는 보존하고 렌더링에서 화면 경계와 교차 클리핑한다. 공유 경계 픽셀은 inner에 우선 귀속한다.
-
-설치 보정은 `runtime/angle_zones.py`에 유지한다: `ZONE_Y_OFFSET=-35`, `INNER_BACK_EXTRA=100`, `INNER_LEFT_EXTRA=30`, `INNER_RIGHT_EXTRA=0`, `MIDDLE_FRONT_EXTRA=10`, `BOUNDARY_LEFT_OFFSET=-25`, `BOUNDARY_RIGHT_OFFSET=0`. 이번 정리에서 JSON 및 보정값을 변경하지 않았다.
-
-## 판정과 역할 분담
-
-손 마스크와 구역 교차로 inner → middle → visible → none 순서로 현재 관측을 정한다. 각도·구역과 신선한 정지 Motion, 2초 미만 추론이 필요하며, 같은 자세에서 1초와 새로운 추론 5프레임을 모두 충족해야 판정이 유효하다. inner는 연속 2프레임으로 확정한다. 정지 후 기존 좌표 보간 구역을 그대로 복원한다.
-
-MQTT zone은 현재 관측, signal은 현재 교차와 연속 검출의 확정값이다. 손 제거·미탐은 none 및 false 신호로 복귀하고 장치 offline으로 취급하지 않는다. Pi A의 정렬/인터록 승인 콜백과 위험 해제 래치는 제거했다. signal=false는 재가동 승인이 아니다.
-
-Pi C/MCU의 기존 정지·잠금·재가동 요청 로직은 변경하지 않았다. 기존 Pi C는 inner 뒤 none 관측에 단계 0으로 내려가고 새 재가동 요청을 허용할 수 있으므로, 실제 구동 재연결 전에 중앙의 위험 잠금/리셋 책임을 검증해야 한다. 연결/판정 무효 상태를 Pi C 화면에서 완전히 분리하려면 계약 확장이 필요하다. 상세한 담당자 전달 사항은 운영 문서를 참조한다.
-
-관측/통신 실기 검증은 롤러 구동 전원과 제어 연결을 물리적으로 분리한 상태에서 진행한다. 기존 systemd 서비스와 --operational을 유지하며 별도 시험 브로커나 실행 파일을 추가하지 않는다.
+PC 테스트는 합성 입력·장비 대역으로 코드를 검증한다. 설치 위치, 서보 지령과 실제 촬영 자세의 차이, 장갑·가림·조명에 따른 오탐·미탐, 실제 장치 정지 지연은 현장 검증이 필요하다. StillSafe Pi A는 산업용 안전 인증을 받지 않은 프로젝트 프로토타입이다.

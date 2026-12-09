@@ -435,6 +435,7 @@ class TapeZoneTracker:
 
 
 def draw_zones(frame, tracker):
+    """최신 테이프 구역과 상태를 그린 영상 복사본을 반환한다."""
     vis = frame.copy()
     height, width = vis.shape[:2]
     if tracker.available:

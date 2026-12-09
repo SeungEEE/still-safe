@@ -1,7 +1,7 @@
-"""Read-only angle-zone preview. Run: python3 -m hand.tools.angle_zone_preview.
+"""영상이나 640×480 사진에 지령각의 위험구역을 그리는 읽기 전용 도구다.
 
-No motor/MQTT imports, writes, detection or safety decisions. RGB888 Picamera2
-arrays use the same OpenCV byte ordering as the existing integrated camera.
+운영 런타임도 이 파일의 상태 읽기와 폴리곤 클리핑을 공유한다.
+미리보기 자체는 손 추론이나 MQTT 발행 없이 예상 구역만 표시한다.
 """
 
 import argparse
@@ -39,18 +39,25 @@ def finite_number(value):
 
 @dataclass(frozen=True)
 class Motion:
+    """파일 상태, (pan, tilt) 지령각(°), 읽기 오류와 Unix 초를 담는다."""
+
     state: str = "unavailable"
     angles: tuple | None = None
     reason: str = ""
+    # 같은 상태와 지령각으로 재발행한 heartbeat는 자세 변경으로 보지 않는다.
     timestamp: float | None = field(default=None, compare=False, repr=False)
 
 
-_motion_cache = {}  # one latest atomic file generation; no polling delay
+_motion_cache = {}  # 가장 최근에 확인한 파일 버전 하나만 보관한다.
 _motion_cache_lock = threading.Lock()
 
 
 def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
-    """Stat every call; parse only changed files, check timestamp on every call."""
+    """상태 JSON을 읽고 유효한 지령각 또는 오류 사유가 담긴 Motion을 반환한다.
+
+    파일 식별 정보가 같으면 파싱 결과를 재사용한다. 매 호출에서 Unix 시각을
+    비교하고 미래 기록 또는 timeout초를 넘은 기록을 무효화한다.
+    """
     try:
         path = Path(path)
         stat = path.stat()
@@ -66,9 +73,9 @@ def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
             if ((opened.st_mtime_ns, opened.st_ctime_ns, opened.st_size) !=
                     (finished.st_mtime_ns, finished.st_ctime_ns, finished.st_size)):
                 raise ValueError("motion changed while reading")
-            # A concurrent atomic replacement must be observed by the next call.
+            # 읽는 동안 파일이 교체되면 해당 결과를 다음 호출에 재사용하지 않는다.
             after = path.stat()
-            # Windows stat/fstat report ctime differently; compare like with like.
+            # Windows의 stat과 fstat은 ctime 표기가 달라 같은 호출끼리 비교한다.
             if ((opened.st_ino, opened.st_mtime_ns, opened.st_size) ==
                     (stat.st_ino, stat.st_mtime_ns, stat.st_size)
                     and (after.st_ino, after.st_mtime_ns, after.st_ctime_ns, after.st_size) ==
@@ -112,16 +119,18 @@ class PreviewState:
 
     @property
     def stationary_candidate(self):
-        """Geometry/state prerequisite only; physical alignment remains unverified."""
+        """정지 상태이며 예상 도형이 유효한지 반환한다."""
         return self.motion.state == "stationary" and self.zones.valid
 
     @property
     def decision_zones(self):
-        # Command angles provide no evidence of actual physical position.
+        # 미리보기는 지령각만 읽으므로 운영 판정용 구역을 반환하지 않는다.
         return None
 
 
 class PreviewModel:
+    """지령각과 설치 보정으로 예상 구역을 계산해 미리보기 상태로 묶는다."""
+
     def __init__(self, interpolator):
         self.interpolator = interpolator
         self.last_angles = None
@@ -148,7 +157,10 @@ class PreviewModel:
 
 
 def clip_polygon(points, width=640, height=480):
-    """Sutherland-Hodgman at rendering only; do not clamp individual vertices."""
+    """Sutherland–Hodgman 방식으로 픽셀 범위 내 교차 폴리곤을 반환한다.
+
+    영상 경계마다 선분의 교점을 구해 화면 밖 꼭짓점이 있는 도형의 모양을 보존한다.
+    """
     polygon = list(points)
     for axis, bound, lower in ((0, 0, True), (0, width-1, False),
                                (1, 0, True), (1, height-1, False)):
@@ -171,7 +183,7 @@ def clip_polygon(points, width=640, height=480):
 
 
 def draw_zones(frame, state):
-    """Independent red inner and yellow middle strip; moving is outline-only."""
+    """원본 복사본에 위험·경고 구역을 그리고, 이동 중에는 점선 외곽만 그린다."""
     if frame.shape[:2] != (480, 640):
         raise ValueError("expected original 640x480 frame; resizing is not allowed")
     vis = frame.copy()
@@ -198,7 +210,7 @@ def draw_zones(frame, state):
             layer = vis.copy()
             cv2.fillPoly(layer, [polygon], color)
             vis = cv2.addWeighted(layer, .18, vis, .82, 0)
-        # Draw original edges only: viewport clipping must not invent zone edges.
+        # 영상에 들어오는 원래 변만 그려 화면 가장자리가 구역 경계로 보이지 않게 한다.
         for a, b in zip(original, original[1:] + original[:1]):
             ok, start, end = cv2.clipLine((0, 0, 640, 480),
                                          tuple(round(v) for v in a),
@@ -227,6 +239,7 @@ def draw_zones(frame, state):
 
 
 def render(frame, state, fps):
+    """원본 프레임에 예상 구역과 지령각, 상태, 처리 속도를 그려 반환한다."""
     vis = draw_zones(frame, state)
     angles = state.motion.angles
     angle_text = "Pan/Tilt: unavailable" if angles is None else f"Pan {angles[0]:.2f}  Tilt {angles[1]:.2f} (command)"
@@ -237,7 +250,7 @@ def render(frame, state, fps):
              mode, "Decision: UNAVAILABLE | physical position unverified",
              "RED danger | YELLOW warning strip | dot=calib cross=interp"]
     if state.zones.reason:
-        # Wrap so file errors and range errors remain visible on a 640px frame.
+        # 오류 메시지를 나눠 640px 영상 안에 표시한다.
         reason = state.zones.reason.encode("ascii", "replace").decode()
         lines.extend(reason[i:i+78] for i in range(0, min(len(reason), 234), 78))
     cv2.rectangle(vis, (0, 0), (639, 20*len(lines)+8), (15, 15, 15), -1)
@@ -248,7 +261,7 @@ def render(frame, state, fps):
 
 
 class PreviewServer:
-    """One encoded latest JPEG shared by all viewers; bounded client writes."""
+    """최신 JPEG 한 장을 모든 MJPEG 시청자에게 공유하며 쓰기에는 제한 시간이 있다."""
     def __init__(self, host, port):
         self.condition = threading.Condition()
         self.jpeg = None
@@ -313,7 +326,11 @@ class PreviewServer:
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=(
+        "Read-only angle-zone preview. Run: python3 -m hand.tools.angle_zone_preview.\n\n"
+        "No motor/MQTT imports, writes, detection or safety decisions. RGB888 Picamera2\n"
+        "arrays use the same OpenCV byte ordering as the existing integrated camera.\n"
+    ))
     parser.add_argument("--motion-file", type=Path, default=MOTION_FILE)
     parser.add_argument("--calibration", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--host", default="0.0.0.0")
@@ -331,6 +348,7 @@ def parse_args(argv=None):
 
 
 def run(args):
+    """카메라 또는 저장 사진을 선택하고 종료 시 HTTP와 카메라를 정리한다."""
     model = PreviewModel(AngleZones(args.calibration))
     camera = server = None
     stopped = threading.Event()
@@ -343,7 +361,7 @@ def run(args):
             image = cv2.imread(str(args.image))
             if image is None or image.shape[:2] != (480, 640):
                 raise ValueError("offline image must be readable original 640x480")
-        # Bind first, so a port conflict cannot leave a camera running.
+        # 포트 충돌은 카메라를 열기 전에 확인한다.
         server = PreviewServer(args.host, args.port)
         if image is None:
             from picamera2 import Picamera2

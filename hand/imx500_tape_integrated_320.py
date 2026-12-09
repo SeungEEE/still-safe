@@ -1,4 +1,4 @@
-"""Compatibility entry point for the tape runner now kept in hand.legacy."""
+"""이전 테이프 실행·import 경로를 hand.legacy 구현으로 연결한다."""
 import sys
 
 from hand.legacy import imx500_tape_integrated_320 as _runner

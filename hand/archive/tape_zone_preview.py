@@ -1,3 +1,5 @@
+"""빨강·노랑 테이프 경계와 마운트 움직임을 관제 화면에서 검토한 실험이다."""
+
 import time
 import threading
 
@@ -72,6 +74,7 @@ def find_line(mask, output_width, output_height):
 
 
 def detect_tapes(frame):
+    """축소 영상의 색상 마스크에서 두 테이프 선을 찾아 원본 좌표로 반환한다."""
     height, width = frame.shape[:2]
     small_height = round(height * DETECT_WIDTH / width)
 

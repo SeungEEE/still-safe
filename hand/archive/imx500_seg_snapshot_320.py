@@ -1,3 +1,5 @@
+"""320×320 IMX500 손 모델의 분할 결과를 한 프레임에서 검토하는 실험이다."""
+
 from pathlib import Path
 import time
 import cv2

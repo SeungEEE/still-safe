@@ -1,5 +1,8 @@
 """640x480 보정 좌표를 서보 목표 각도로 보간한다 (하드웨어 접근 없음).
 
+이전 import 경로를 보존한다. 운영 기본 JSON은 runtime.angle_zones에서
+찾는다. 이 모듈의 get_zones는 같은 폴더에 별도 보정 파일이 있는 환경용이다.
+
 사용 예::
 
     result = get_zones(30, 135)

@@ -1,3 +1,5 @@
+"""320×320 IMX500 고정 구역 판정의 단계별 속도와 빈도를 기록한 실험이다."""
+
 import time
 import cv2
 import numpy as np
@@ -34,6 +36,7 @@ stats_start = None
 
 
 def report(force=False):
+    """집계 구간의 추론·판정 통계를 콘솔에 출력한다."""
     global stats_start
     if stats_start is None:
         return

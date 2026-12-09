@@ -1,4 +1,4 @@
-"""Stage-3 pixel equivalence, snapshot lifetime and demand/caching contracts."""
+"""합성 영상으로 구역 픽셀, 관제 스냅샷, 캐시와 JPEG 재사용 계약을 검증한다."""
 import copy
 import itertools
 from concurrent.futures import ThreadPoolExecutor

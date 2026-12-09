@@ -1,1 +1,1 @@
-"""Preserved tape-based hand detection implementation."""
+"""테이프 경계에 기반한 이전 손 판정 구현을 보존한다."""

@@ -23,6 +23,7 @@ from pathlib import Path
 
 
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "config" / "angle_zones_calibrated.json"
+# 지령각은 도 단위다. pan 격자 폭은 25°와 35°로 서로 다르다.
 PANS = (5, 30, 65)
 TILTS = (120, 135, 150)
 REFERENCE_ANGLES = (30, 135)
@@ -38,14 +39,16 @@ class CalibrationError(ValueError):
 
 @dataclass(frozen=True)
 class ZoneResult:
+    """원본 이미지의 (x, y) 꼭짓점 두 묶음 또는 무효 사유를 담는다."""
+
     valid: bool
     inner: Quad | None = None
     middle: Quad | None = None
     reason: str = ""
 
 
-# All installation tuning lives here; JSON remains original image coordinates.
-# Boundary offsets move only the shared endpoint in Y (negative = upward).
+# 설치 보정값은 모두 원본 이미지 픽셀 단위다. x는 오른쪽, y는 아래로 증가한다.
+# 공유 경계 보정값은 양 끝점의 y에 각각 적용한다. 음수는 위쪽이다.
 ZONE_Y_OFFSET = -35
 INNER_BACK_EXTRA = 100
 INNER_LEFT_EXTRA = 30
@@ -56,18 +59,17 @@ BOUNDARY_RIGHT_OFFSET = 0
 
 
 def correction_settings():
-    """Immutable cache key, refreshed on each update to detect tuning changes."""
+    """현재 설치 보정값을 캐시 키로 쓸 수 있는 튜플로 반환한다."""
     return (ZONE_Y_OFFSET, INNER_BACK_EXTRA, INNER_LEFT_EXTRA,
             INNER_RIGHT_EXTRA, MIDDLE_FRONT_EXTRA,
             BOUNDARY_LEFT_OFFSET, BOUNDARY_RIGHT_OFFSET)
 
 
 def adjust_zone_polygons(inner, middle, settings=None):
-    """Transform raw coordinates once, preserving the exact shared boundary.
+    """보간 직후의 두 사각형에 설치 보정을 적용한 새 좌표를 반환한다.
 
-    Keep the local tuning order: translation, back/side expansion, front
-    expansion; then shift the shared endpoints independently in image Y.
-    No vertex clamping or input mutation is performed.
+    전체를 위아래로 옮긴 후 위험구역 뒤·좌우와 경고구역 앞을 확장한다.
+    마지막 단계에서 경계 양 끝점을 두 사각형에 같이 써 공유 변을 유지한다.
     """
     y, back, left, right, front, boundary_left, boundary_right = (
         correction_settings() if settings is None else settings)
@@ -104,7 +106,7 @@ def adjust_zone_polygons(inner, middle, settings=None):
 
 
 def corrected_zones(result, settings):
-    """Validate both sides of the transform; callers pass RAW ZoneResult only."""
+    """원본 ZoneResult를 받아 보정 전후 도형을 검증하고 결과를 반환한다."""
     if not result.valid:
         return result
     issue = zones_error(result.inner, result.middle)
@@ -269,6 +271,7 @@ class AngleZones:
 
     @staticmethod
     def _bracket(values, angle):
+        """인접 기준각 두 개와 실제 각도 간격에서의 상대 위치(0~1)를 반환한다."""
         index = bisect_left(values, angle)
         if values[index] == angle:
             return values[index], values[index], 0.0
@@ -276,7 +279,12 @@ class AngleZones:
         return low, high, (angle - low) / (high - low)
 
     def interpolate(self, pan, tilt):
-        """유효하지 않은 입력/도형은 좌표 없이 ZoneResult(False, reason=...) 반환."""
+        """각도(°)를 감싸는 격자점에서 대응 꼭짓점의 좌표를 이중선형 보간한다.
+
+        x와 y를 각각 두 tilt 행에서 pan 방향으로 보간한 뒤 tilt 방향으로
+        보간한다. 해당 격자 간격을 나눗셈에 사용해 25°와 35° 구간을 구별한다.
+        격자점에서는 원본 값을 반환하고, 범위 밖 각도나 무효 도형은 사유를 담는다.
+        """
         if not (_number(pan) and _number(tilt)):
             return ZoneResult(False, reason="pan/tilt must be finite numbers")
         if not (PANS[0] <= pan <= PANS[-1] and TILTS[0] <= tilt <= TILTS[-1]):

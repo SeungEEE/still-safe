@@ -1,4 +1,8 @@
-"""IMX500 V5 angle decisions: offline trial by default, explicit operation."""
+"""IMX500의 V5 손 분할 결과로 Pi A의 위험구역을 판정하고 영상을 제공한다.
+
+기본 실행은 로컬 MQTT 시험이며, --operational로 Pi C에 관측을 보낸다.
+카메라 수신, 판정, 관제 렌더링과 포트별 JPEG 압축은 최신 프레임을 공유한다.
+"""
 import argparse
 import copy
 import os
@@ -20,13 +24,17 @@ from hand.runtime.angle_zone_runtime import (
 from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH, PANS, TILTS, correction_settings
 from hand.tools.angle_zone_preview import MOTION_FILE, read_motion
 
-SIZE = 320
-CONF = 0.75
+SIZE = 320  # 정사각형 모델 입력의 한 변 길이(px)
+CONF = 0.75  # 손 검출 신뢰도 하한(0~1, 경계값 포함)
 MODEL = "/home/linux/models/imx500/v5_320/packaged/network.rpk"
 
 
 class CameraWorker:
-    """촬영 요청은 반드시 해제하고, 추론 결과는 최신 한 건만 공유한다."""
+    """Picamera2 요청에서 영상과 IMX500 메타데이터 출력을 함께 읽는다.
+
+    요청 해제 후에도 사용할 수 있도록 배열을 복사한다. 원본 스트림은
+    모든 영상 요청을 사용하고, 판정은 출력이 포함된 최신 요청만 소비한다.
+    """
     def __init__(self, camera, device, *, motion_file=None):
         self.camera = camera
         self.device = device
@@ -74,7 +82,7 @@ class CameraWorker:
                         if received_at is None:
                             self.packet = (outputs, frame, time.monotonic())
                         else:
-                            # Keep the receipt-time command sample with this output.
+                            # 전원 차단 MQTT 시험은 수신 직후의 지령각을 영상과 묶는다.
                             self.packet = (outputs, frame, received_at, motion, motion_sampled_at)
                         self.version += 1
                     self.condition.notify_all()
@@ -141,10 +149,14 @@ class CameraWorker:
 
 
 def restore_hand_mask(outputs, shape, conf=CONF):
-    """320×320 모델 좌표에서 합친 마스크를 원본 (높이, 너비)로 확장한다.
+    """V5 출력 5개를 받아 원본 크기의 bool 마스크, 박스, 검출 인덱스를 반환한다.
 
-    손 클래스 0·지정 신뢰도 이상만 쓰며, logit > 0과 박스의 반열린
-    범위를 적용한다. 겹친 손도 구역 판정에서는 하나의 합집합으로 취급한다.
+    boxes는 (N, 4)의 모델 픽셀 xyxy, scores/classes는 (N,), coeffs는
+    (N, K), proto는 (K, Hm, Wm)이다. 클래스 0과 신뢰도로 검출을 고른다.
+    각 검출의 계수와 공통 프로토타입을 곱해 로짓 맵을 복원하고 320×320으로
+    보간한다. 로짓 > 0이고 반열린 박스 [x1, x2)×[y1, y2) 안인 픽셀을 합친다.
+    겹친 손의 픽셀은 한 번만 집계한다. shape은 원본 (높이, 너비)이며,
+    모델 마스크를 축별로 최근접 확대해 원본 영상과 같은 좌표계에 놓는다.
     """
     boxes, scores, classes, coeffs, proto = outputs
     keep = np.flatnonzero(
@@ -182,7 +194,7 @@ def restore_hand_mask(outputs, shape, conf=CONF):
 
 
 def preview_zone(tracker, motion, received_at, now):
-    """Image-only overlap status, independent of motor restart control."""
+    """유효한 자세·구역·추론의 교차 구역을 반환하며, 없으면 None을 반환한다."""
     if (motion.state not in ("stationary", "moving") or motion.reason
             or not tracker.zones.valid or tracker.candidate is None
             or not 0 <= now - received_at < AngleDecisionRuntime.SOURCE_TIMEOUT):
@@ -191,6 +203,7 @@ def preview_zone(tracker, motion, received_at, now):
 
 
 def trial_motion_problem(motion):
+    """시험에 쓰는 지령각 상태의 오류 사유 또는 None을 반환한다."""
     if motion.reason:
         return motion.reason
     if motion.state not in ("moving", "stationary") or motion.angles is None:
@@ -202,7 +215,7 @@ def trial_motion_problem(motion):
 
 
 def trial_publish_check(motion_file, settings):
-    """Return literal True for acceptance or the reason for a rejected observation."""
+    """시험 송신 직전 Motion과 보정 설정을 확인해 True 또는 오류 사유를 반환한다."""
     actual = read_motion(motion_file)
     if problem := trial_motion_problem(actual):
         return f"motion_invalid ({problem}) actual={actual!r}"
@@ -223,6 +236,7 @@ def draw_preview(frame, mask, boxes, keep, tracker, display_zone):
     contours, _ = cv2.findContours(mask.astype(np.uint8),
                                    cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(vis, contours, -1, color, 1)
+    # 박스는 모델 좌표에 남아 있어 x/y를 원본 너비/높이에 각각 맞춘다.
     for detection_index in keep:
         x1, y1, x2, y2 = np.clip(boxes[detection_index], 0, SIZE)
         p1 = (int(np.clip(round(x1 * width / SIZE), 0, width - 1)),
@@ -363,7 +377,7 @@ def make_jpeg_source(get_frame, label):
     lock = threading.Lock()
 
     def get_jpeg():
-        # The shared pump is the usual caller; serialize for other callers too.
+        # 포트별 JPEG 스레드와 다른 호출자가 캐시를 동시에 갱신하지 않게 한다.
         with lock:
             return encode_latest()
 
@@ -384,8 +398,8 @@ def make_jpeg_source(get_frame, label):
             samples.clear()
             reused = 0
             last_log = now
-        # CameraWorker and PreviewWorker publish new arrays, never mutate them.
-        # Keep the array reference as well as bytes (id alone can be recycled).
+        # 두 영상 스레드는 프레임을 새 배열로 교체한다. 객체 참조와 JPEG를
+        # 함께 보관하면 같은 프레임 재압축과 재사용된 객체 ID 혼동을 피한다.
         if frame is last_frame:
             reused += 1
             return last_jpeg
@@ -413,7 +427,7 @@ def make_jpeg_source(get_frame, label):
 
 
 def confidence(value):
-    """Reject invalid thresholds before opening Pi hardware."""
+    """0~1의 유한한 신뢰도 값을 float로 반환한다."""
     value = float(value)
     if not np.isfinite(value) or not 0 <= value <= 1:
         raise ValueError("confidence must be finite and between 0 and 1")
@@ -421,7 +435,7 @@ def confidence(value):
 
 
 def report_threads(opencv_threads=None):
-    """Keep defaults unless an explicit experiment requests a thread limit."""
+    """요청 시 OpenCV 스레드 수를 지정하고 OpenCV·BLAS 설정을 출력한다."""
     if opencv_threads is not None:
         if opencv_threads < 1:
             raise ValueError("opencv_threads must be >= 1")
@@ -439,7 +453,9 @@ def report_threads(opencv_threads=None):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="IMX500 V5 angle decisions: offline trial by default, explicit operation."
+    )
     parser.add_argument("--calibration", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--motion-file", type=Path, default=MOTION_FILE)
     parser.add_argument("--conf", type=confidence, default=CONF,
@@ -468,6 +484,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
          conf=CONF, opencv_threads=1,
          thread_info=False, isolated_mqtt_trial=False,
          confirm_roller_power_isolated=False):
+    """보정·상태 파일을 읽어 카메라, 판정, MQTT, MJPEG의 수명 주기를 관리한다."""
     if type(test_mode) is not bool:
         raise ValueError("test_mode must be a bool")
     if (type(isolated_mqtt_trial) is not bool
@@ -498,6 +515,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
           "[OPERATIONAL] Current hand observations to Pi C; restart authorization: Pi C/MCU",
           flush=True)
     try:
+        # IMX500에 RPK를 지정하고 모듈의 카메라 번호로 Picamera2를 연다.
         imx500 = IMX500(MODEL)
         picam2 = Picamera2(imx500.camera_num)
         config = picam2.create_preview_configuration(
@@ -505,6 +523,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             controls={"FrameRate": 30}, buffer_count=4,
         )
         picam2.configure(config)
+        # 추론 ROI와 영상 crop을 같은 센서 영역(x, y, 너비, 높이)으로 맞춘다.
         full_sensor = (0, 0, 4056, 3040)
         imx500.set_inference_roi_abs(full_sensor)
         picam2.set_controls({"ScalerCrop": full_sensor})
@@ -519,6 +538,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
         worker.start()
         preview = PreviewWorker(worker, fps=30)
         preview.start()
+        # 공용 MJPEG 서버는 같은 카메라의 원본과 관제 영상을 포트별로 내보낸다.
         raw_source = make_jpeg_source(worker.get_frame, "RAW")
         view_source = make_jpeg_source(worker.get_view, "VIEW")
 
@@ -557,8 +577,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             packet = worker.next_result()
             now = time.monotonic()
             if packet is None:
-                # A wait timeout is not inference expiry. The MQTT worker still
-                # checks the original observation age and current Motion.
+                # 1초 대기와 2초 추론 만료를 구분한다. MQTT 쪽도 관측 나이와
+                # 송신 조건을 확인하고 이 대기에서 관측 시각을 연장하지 않는다.
                 if test_mode and not isolated_mqtt_trial and now - last_output < decisions.SOURCE_TIMEOUT:
                     continue
                 expired = now - last_output >= decisions.SOURCE_TIMEOUT
@@ -621,8 +641,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             motion_recheck_end = time.perf_counter()
             motion_changed = current_motion != motion
             if motion_changed and not isolated_mqtt_trial:
-                # Display newest expected geometry instead of flashing blank.
-                # This frame's hand mask cannot certify a changed camera pose.
+                # 새 지령각의 예상 구역을 표시한다. 운영 판정은 아래에서 무효화한다.
                 tracker.update(frame, current_motion, now)
                 zone_timings.append((tracker.geometry_ms, tracker.mask_ms))
                 tracker.mode += " / MOTION CHANGED DURING POSTPROCESS"
@@ -640,14 +659,12 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 decisions.invalidate(trial_reason)
                 result = None
             elif test_mode:
-                # Local and physically isolated MQTT trials share overlap and
-                # confirmation; operational gates stay below.
+                # 두 시험 모드는 공통 교차·확정 조건을 사용한다.
                 result = decisions.evaluate_trial(tracker, observation_motion,
                                                   received_at, now)
             elif motion_changed:
                 decisions.invalidate("MOTION CHANGED DURING POSTPROCESS")
-                # Keep current-angle overlap for telemetry/display, never as
-                # evidence to release the safety stop.
+                # 최신 각도의 교차 결과는 이동 관측과 관제 표시에 사용한다.
                 result = None
             else:
                 result = decisions.evaluate(tracker, frame, current_motion,
@@ -670,8 +687,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                     zone, len(keep), danger_pixels, warning_pixels,
                     signal={"inner": True, "middle": warning_pixels > 0},
                     observed_at=received_at,
-                    # Command angles cannot certify physical alignment while
-                    # moving. The stop signal stays true even between updates.
+                    # 지령각과 실제 촬영 자세의 차이를 고려해 이동 중 정지를 유지한다.
                 )
             elif result is None:
                 if isolated_mqtt_trial:
@@ -730,7 +746,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             stage_times["MQTT 갱신 요청"].append(
                 (post_end - classify_end) * 1000
             )
-            # Display current overlap; MQTT independently enforces the stop.
+            # 관제는 교차 구역을 표시한다. MQTT 정지 신호는 별도로 결정한다.
             display_zone = (decisions.observation[0]
                             if decisions.observation_valid else
                             None if test_mode else moving_zone)
@@ -807,7 +823,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             print(f"[HAND] invalidated={shutdown_reason}", flush=True)
         raise
     finally:
-        # 정리 과정에서도 기존 판정을 재전송하지 않는다.
+        # MQTT 관측을 무효화하고 종료 상태를 보낸 뒤 HTTP·작업 스레드·카메라를 닫는다.
         if sender is not None:
             if isolated_mqtt_trial:
                 sender.invalidate(reason=shutdown_reason)

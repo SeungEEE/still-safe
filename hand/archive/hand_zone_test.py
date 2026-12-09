@@ -1,3 +1,5 @@
+"""원본 이미지에 고정 사각형을 두고 손 마스크 교차를 확인하는 초기 실험이다."""
+
 from pathlib import Path
 import cv2
 import numpy as np

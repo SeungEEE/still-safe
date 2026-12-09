@@ -1,3 +1,5 @@
+"""V4 손 구역 판정, MQTT와 MJPEG 영상 스트림을 연결한 이전 실험이다."""
+
 import time
 from hand.runtime.hand_mqtt_runtime import HandMQTT
 import cv2
@@ -11,6 +13,7 @@ from common.mjpeg import start_mjpeg_server
 
 
 class CameraWorker:
+    """IMX500 추론 메타데이터와 화면용 최신 프레임을 읽는다."""
     def __init__(self, camera, device):
         self.camera = camera
         self.device = device

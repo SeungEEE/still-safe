@@ -1,3 +1,5 @@
+"""320×320 IMX500 모델과 고정 사각형으로 실시간 구역 교차를 확인한 실험이다."""
+
 import time
 import cv2
 import numpy as np
@@ -23,6 +25,7 @@ yy, xx = np.ogrid[:SIZE, :SIZE]
 
 
 def overlap_pixels(mask, rect):
+    """슬라이스 범위가 x1, y1, x2, y2인 사각형의 손 픽셀 수를 반환한다."""
     x1, y1, x2, y2 = rect
     return int(np.count_nonzero(mask[y1:y2, x1:x2]))
 

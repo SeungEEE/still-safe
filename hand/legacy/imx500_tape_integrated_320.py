@@ -128,7 +128,7 @@ class CameraWorker:
 def restore_hand_mask(outputs, shape):
     """320×320 모델 좌표에서 합친 마스크를 원본 (높이, 너비)로 확장한다.
 
-    손 클래스 0·신뢰도 0.5 이상만 쓰며, logit > 0과 박스의 반열린
+    손 클래스 0·신뢰도 CONF(0.7) 이상만 쓰며, logit > 0과 박스의 반열린
     범위를 적용한다. 겹친 손도 구역 판정에서는 하나의 합집합으로 취급한다.
     """
     boxes, scores, classes, coeffs, proto = outputs
@@ -358,6 +358,7 @@ def parse_args(argv=None):
 
 def main(*, retain_locked_zones=False):
     # 장비 전용 모듈은 실행할 때만 불러와 PC에서도 로직 검증이 가능하다.
+    """테이프 구역 판정과 V5 손 추론을 연결해 MQTT 및 원본·관제 영상을 제공한다."""
     from picamera2 import Picamera2
     from picamera2.devices import IMX500
     from hand.runtime.hand_mqtt_runtime import HandMQTT

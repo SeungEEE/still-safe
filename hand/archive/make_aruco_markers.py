@@ -1,3 +1,5 @@
+"""위험구역 표식 실험에 쓰던 ArUco 마커 PNG를 생성하는 도구다."""
+
 from pathlib import Path
 
 import cv2
@@ -5,6 +7,7 @@ import cv2
 
 def main():
     # 이 파일이 있는 위치에 출력 폴더 생성
+    """DICT_4X4_50 마커를 로컬 출력 폴더에 저장한다."""
     output_dir = Path(__file__).resolve().parent / "aruco_markers"
     output_dir.mkdir(parents=True, exist_ok=True)
 

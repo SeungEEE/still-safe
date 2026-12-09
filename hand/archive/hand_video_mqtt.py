@@ -1,3 +1,5 @@
+"""초기 저장 영상 손 판정과 MQTT 신호 송신을 검증한 실험이다."""
+
 import argparse
 import json
 import os
@@ -26,6 +28,7 @@ def resize_frame(frame):
 
 
 def main():
+    """저장 영상을 분석하고 픽셀 교차와 연속 검출에 따라 MQTT 신호를 발행한다."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--frames", type=int, default=100)
     args = parser.parse_args()

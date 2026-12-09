@@ -1,3 +1,5 @@
+"""기존 MJPEG에서 빨간 테이프 선을 찾아 영상에 표시하는 실험이다."""
+
 import time
 import threading
 import urllib.request
@@ -19,6 +21,7 @@ MAX_LINE_ANGLE = 60        # 수평선으로부터 허용하는 기울기
 
 
 class FrameStore:
+    """수신·검출·표시 스레드가 공유할 최신 프레임과 선 정보를 보관한다."""
     def __init__(self):
         self.lock = threading.Lock()
         self.raw = None

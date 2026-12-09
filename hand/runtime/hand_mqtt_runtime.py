@@ -1,4 +1,8 @@
-"""최신 판정만 보관하고, 구역 변경·하트비트 시 별도 스레드에서 발행한다."""
+"""최신 관측을 공통 MQTT 스키마로 검증하고 별도 스레드에서 Pi C로 보낸다.
+
+구역·신호 변경과 하트비트를 발행한다. 로컬 시험은 같은 송신 로직의 결과를
+메모리에 기록한다.
+"""
 
 import json
 import threading
@@ -10,7 +14,7 @@ from common.messages import SCHEMA, check
 
 
 class TrialMQTTClient:
-    """Bounded local recording only: no broker connection or network loop."""
+    """브로커 접속 없이 최근 발행 내역 최대 100건을 메모리에 기록한다."""
     def __init__(self):
         self.messages = []
 
@@ -32,8 +36,8 @@ class HandMQTT:
     CLIENT_ID = "stillsafe-hand-ycw2644"
     DATA_TOPIC = "stillsafe/hand"
     STATUS_TOPIC = "stillsafe/status/hand"
-    HEARTBEAT_SEC = 1.0
-    STALE_SEC = 2.0
+    HEARTBEAT_SEC = 1.0  # 값이 그대로일 때 데이터 재발행 간격(초)
+    STALE_SEC = 2.0  # 관측 유효기간(초, 경계 제외)
 
     def __init__(self, *, test_mode=False, trace_validity=False):
         self.lock = threading.Lock()
@@ -80,7 +84,7 @@ class HandMQTT:
         if reason_code != 0:
             return
         with self.lock:
-            # Require new inference after reconnect, even if old data is young.
+            # 재접속 전에 받은 관측을 폐기하고 새로운 추론을 기다린다.
             self.latest = None
             self.validity_check = None
             self.decision_valid = False
@@ -106,7 +110,11 @@ class HandMQTT:
 
     def update(self, zone, hands, danger_pixels, warning_pixels, *, signal=None,
                validity_check=None, observed_at=None):
-        """벽시계는 메시지 시각에, 단조 시계는 내부 유효기간 판정에 쓴다."""
+        """구역명, 손 수, 교차 픽셀 수와 신호로 발행할 최신 관측을 갱신한다.
+
+        ts는 메시지 생성 시각(Unix 초), observed_at은 추론 수신 시각(단조
+        시계 초)이다. validity_check는 송신 전에 호출하며 True일 때 유효하다.
+        """
         if zone == "outer":
             zone = "visible"
         data = {
@@ -131,8 +139,7 @@ class HandMQTT:
     def invalidate(self, *, reason="pipeline_invalidate"):
         """구역 미확정·추론 중단 시 과거의 SAFE를 다시 전송하지 않게 한다."""
         with self.lock:
-            # Keep young observation fields for display, never their permission
-            # to clear a stop. Only update() can restore decision validity.
+            # 최근 구역·픽셀 정보는 화면을 위해 남긴다. 새 update만 유효성을 복원한다.
             self.decision_valid = False
             self.validity_check = None
             self.invalid_reason = reason
@@ -145,6 +152,7 @@ class HandMQTT:
         return client.publish(self.STATUS_TOPIC, status, qos=1, retain=True)
 
     def _run(self):
+        """시간과 유효성 검사에 맞춰 정지 신호를 적용하고 발행 순번을 관리한다."""
         while not self.stop_event.is_set():
             self.wake.wait(0.05)
             self.wake.clear()
@@ -186,9 +194,7 @@ class HandMQTT:
                     self.latest = None
                     self.validity_check = None
                     self.decision_valid = False
-                    # No old SAFE may survive expiry, pose changes or reconnect.
-                    # Pi C already blocks restart on signal.inner, independently
-                    # of zone. No new wire fields or decision states are needed.
+                    # 관측이 없거나 만료됐으면 기존 형식의 대체 정지 패킷을 만든다.
                     data = {
                         "v": 1, "ts": time.time(), "zone": "inner",
                         "signal": {"inner": True, "middle": False},
@@ -199,8 +205,7 @@ class HandMQTT:
                     if self.trace_validity:
                         observed_inner = data["signal"].get("inner")
                     if not self.decision_valid:
-                        # Invalid control does not imply an observed inner hand.
-                        # Preserve the original age/zone/counts; force only stop.
+                        # 최근 관측과 시각은 보존하고 inner 정지 신호만 강제한다.
                         data = {**data, "signal": {**data["signal"], "inner": True}}
                 changed = (data["zone"] != self.last_zone
                            or data["signal"] != self.last_signal)
@@ -249,6 +254,7 @@ class HandMQTT:
                 )
 
     def close(self):
+        """송신 스레드를 정리하고 연결 중이면 offline 발행 후 연결을 닫는다."""
         self.stop_event.set()
         self.wake.set()
         self.worker.join(timeout=2)

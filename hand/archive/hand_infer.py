@@ -1,3 +1,5 @@
+"""저장 이미지에 초기 ONNX 손 모델을 적용하고 검출 마스크를 확인하는 실험이다."""
+
 from pathlib import Path
 
 import cv2

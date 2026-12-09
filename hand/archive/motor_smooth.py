@@ -1,3 +1,5 @@
+"""키보드로 PWM 마운트를 제어하고 각도를 저장하던 초기 실험이다."""
+
 # ===================================================
 #  Pi A 카메라 마운트 - 꾹 누르면 부드럽게 회전
 #  GPIO12 (32번 핀) = 좌우,  GPIO13 (33번 핀) = 위아래
@@ -56,6 +58,7 @@ STATE_FILE = Path(__file__).resolve().parents[1] / "camera_motion.json"
 
 
 def publish_motion(state):
+    """현재 모터 상태와 Unix 시각을 이전 상태 파일 형식으로 기록한다."""
     data = {
         "state": state,
         "timestamp": time.time(),

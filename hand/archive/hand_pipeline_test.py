@@ -1,3 +1,5 @@
+"""저장 사진 손 추론과 구역 판정 스크립트를 MQTT 송신으로 이어 본 초기 시험이다."""
+
 from pathlib import Path
 import json
 import os
