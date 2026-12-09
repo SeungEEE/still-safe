@@ -525,7 +525,7 @@ export function L293dAndMotors({ position, motorRunning, latched, selected = fal
       <CanvasLabel
         position={[0.1, 1.5, 0]}
         title="TT 모터 · 롤러"
-        subtitle={motorRunning ? '도는 중 (PWM 153)' : '브레이크로 멈춤'}
+        subtitle={motorRunning ? '도는 중 (PWM 255)' : '브레이크로 멈춤'}
         badge={motorRunning ? '돌아감' : '멈춤'}
         accent={accent}
         scale={[3.0, 0.84]}
@@ -536,40 +536,52 @@ export function L293dAndMotors({ position, motorRunning, latched, selected = fal
 }
 
 /**
- * 현장 경보 패널: LED ×3 (GPIO 4/17/16) + 능동 부저 (GPIO 18) + 시작 토글 스위치 ×2 (GPIO 32/33)
+ * 현장 경보 패널: RGB LED 1개 (R 16 / G 4 / B 17) + 능동 부저 (GPIO 18)
  */
+const RGB_COLOR = {
+  green: '#03b26c',
+  yellow: '#ffb020', // 빨강 + 약한 초록 (YELLOW_G)
+  red: '#f04452',
+  blue: '#3182f6',
+};
+
 export function SafetyIoBoard({ position, scenario, selected = false, onSelect }) {
   const [hovered, setHovered] = useState(false);
-  const ledGRef = useRef();
-  const ledYRef = useRef();
-  const ledRRef = useRef();
+  const ledRef = useRef();
   const wave1Ref = useRef();
   const wave2Ref = useRef();
 
-  // 실제 esp32_controller.ino updateOutputs() 타이밍 재현
+  // 실제 esp32_controller.ino updateOutputs() 타이밍 재현 (LED 하나가 색을 바꿈)
   useFrame(({ clock }) => {
     const ms = clock.getElapsedTime() * 1000;
-    let g = false;
-    let y = false;
-    let r = false;
+    let color = RGB_COLOR.green;
+    let on = true;
     let bz = false;
 
     if (scenario.ledMode === 'red_fast') {
-      r = Math.floor(ms / 100) % 2 === 0;
+      color = RGB_COLOR.red;
+      on = Math.floor(ms / 100) % 2 === 0;
       bz = scenario.buzzerMode === 'continuous';
     } else if (scenario.ledMode === 'yellow_blink') {
-      y = Math.floor(ms / 500) % 2 === 0;
-      bz = y;
+      color = RGB_COLOR.yellow;
+      on = Math.floor(ms / 500) % 2 === 0;
+      bz = on;
     } else if (scenario.ledMode === 'yellow_solid') {
-      y = true;
+      color = RGB_COLOR.yellow;
       bz = (ms % 3200) < 500; // 1회 비프 주기적 시연
-    } else {
-      g = true;
+    } else if (scenario.ledMode === 'blue_blink') {
+      color = RGB_COLOR.blue;
+      on = Math.floor(ms / 500) % 2 === 0;
+    } else if (scenario.ledMode === 'blue_solid') {
+      color = RGB_COLOR.blue;
     }
 
-    if (ledGRef.current) ledGRef.current.material.emissiveIntensity = g ? 3.2 : 0.08;
-    if (ledYRef.current) ledYRef.current.material.emissiveIntensity = y ? 3.2 : 0.08;
-    if (ledRRef.current) ledRRef.current.material.emissiveIntensity = r ? 3.6 : 0.08;
+    const led = ledRef.current;
+    if (led) {
+      led.material.color.set(on ? color : '#e2e8f0');
+      led.material.emissive.set(color);
+      led.material.emissiveIntensity = on ? 3.4 : 0.0;
+    }
 
     // 부저 음파 링 애니메이션
     [wave1Ref.current, wave2Ref.current].forEach((ring, idx) => {
@@ -606,35 +618,29 @@ export function SafetyIoBoard({ position, scenario, selected = false, onSelect }
     >
       {/* 패널 하우징 */}
       <mesh position={[0, 0.1, 0]} castShadow receiveShadow>
-        <boxGeometry args={[3.6, 0.2, 1.3]} />
+        <boxGeometry args={[2.6, 0.2, 1.3]} />
         <meshStandardMaterial color="#dce3ec" roughness={0.45} metalness={0.22} />
       </mesh>
 
-      {/* LED ×3 (초록 GPIO4 / 노랑 GPIO17 / 빨강 GPIO16) */}
-      {[
-        { x: -1.3, color: '#03b26c', ref: ledGRef },
-        { x: -0.82, color: '#fe9800', ref: ledYRef },
-        { x: -0.34, color: '#f04452', ref: ledRRef },
-      ].map((led, i) => (
-        <group key={i} position={[led.x, 0.28, 0]}>
-          <mesh position={[0, -0.06, 0]}>
-            <cylinderGeometry args={[0.14, 0.16, 0.1, 16]} />
-            <meshStandardMaterial color="#334155" metalness={0.7} roughness={0.3} />
-          </mesh>
-          <mesh ref={led.ref} position={[0, 0.08, 0]}>
-            <sphereGeometry args={[0.14, 16, 16]} />
-            <meshStandardMaterial
-              color={led.color}
-              emissive={led.color}
-              emissiveIntensity={0.2}
-              roughness={0.2}
-            />
-          </mesh>
-        </group>
-      ))}
+      {/* RGB LED 1개 (빨강 GPIO16 / 초록 GPIO4 / 파랑 GPIO17): 색으로 단계 표시 */}
+      <group position={[-0.55, 0.28, 0]}>
+        <mesh position={[0, -0.06, 0]}>
+          <cylinderGeometry args={[0.2, 0.22, 0.1, 16]} />
+          <meshStandardMaterial color="#334155" metalness={0.7} roughness={0.3} />
+        </mesh>
+        <mesh ref={ledRef} position={[0, 0.1, 0]}>
+          <sphereGeometry args={[0.2, 20, 20]} />
+          <meshStandardMaterial
+            color={RGB_COLOR.green}
+            emissive={RGB_COLOR.green}
+            emissiveIntensity={0.2}
+            roughness={0.2}
+          />
+        </mesh>
+      </group>
 
       {/* 능동 부저 (GPIO 18) + 음파 링 */}
-      <group position={[0.38, 0.28, 0]}>
+      <group position={[0.55, 0.28, 0]}>
         <mesh castShadow>
           <cylinderGeometry args={[0.24, 0.24, 0.26, 20]} />
           <meshStandardMaterial color="#0f172a" roughness={0.4} metalness={0.3} />
@@ -653,25 +659,11 @@ export function SafetyIoBoard({ position, scenario, selected = false, onSelect }
         </mesh>
       </group>
 
-      {/* 2인 동시 시작 토글 스위치 A(GPIO32), B(GPIO33) */}
-      {[1.05, 1.48].map((sx, idx) => (
-        <group key={idx} position={[sx, 0.24, 0]}>
-          <mesh>
-            <boxGeometry args={[0.28, 0.14, 0.44]} />
-            <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.5} />
-          </mesh>
-          <mesh position={[0, 0.15, 0]} rotation={[scenario.motor ? -0.35 : 0.35, 0, 0]}>
-            <cylinderGeometry args={[0.035, 0.045, 0.28, 10]} />
-            <meshStandardMaterial color="#e2e8f0" metalness={0.9} roughness={0.15} />
-          </mesh>
-        </group>
-      ))}
-
-      <SelectionPad width={3.6} depth={1.3} color={accent} selected={selected} hovered={hovered} />
+      <SelectionPad width={2.6} depth={1.3} color={accent} selected={selected} hovered={hovered} />
 
       <CanvasLabel
         position={[0, 1.15, 0]}
-        title="LED · 부저 · 스위치"
+        title="RGB LED · 부저"
         subtitle={`LED ${LED_TEXT[scenario.ledMode]}`}
         badge={`부저 ${BUZZER_TEXT[scenario.buzzerMode]}`}
         accent={accent}
@@ -984,7 +976,7 @@ export function CommWire({
         />
       </mesh>
 
-      {/* 분기 케이블 (백업선 Pi C 분기 / MJPEG Pi A 합류 등) */}
+      {/* 분기 케이블 (MJPEG Pi A 합류 등) */}
       {branchGeo && (
         <mesh
           geometry={branchGeo}

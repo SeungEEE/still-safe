@@ -24,7 +24,7 @@ npm run dev
 ## 주요 기능
 
 - **화면 3개 (위쪽 탭 / 단축키 `1`, `2`, `3`, 시점 처음으로 `R`, 닫기 `Esc`)**
-  1. **전체 장치**: Pi A · Pi B · Pi C · ESP32 · L293D와 TT 모터 1개 · LED 3개 · 부저 · 시작 스위치 · 7인치 화면 · 스피커, 그리고 실제 연결(랜선 MQTT, USB 시리얼, 웹소켓, 카메라 영상)
+  1. **전체 장치**: Pi A · Pi B · Pi D(보조 쓰러짐 카메라) · Pi C · ESP32 · L293D와 TT 모터 1개 · RGB LED · 부저 · 7인치 화면 · 스피커, 그리고 실제 연결(랜선 MQTT, USB 시리얼, 웹소켓, 카메라 영상)
   2. **쓰러짐 판단 순서 (Pi B 안)**: 카메라 → 크기 맞추기 → 관절 찾기(YOLOv11n-pose INT8) → 사람마다 따라가기 → 자세 숫자 38개 → 최근 2초 → 2초 흐름 분류(ARFDNetLite) → 누움 5초 확정 → MQTT / 영상
   3. **코드 연결**: `common/`, `hand/`, `fall/`, `central/`, `recorder/`, `speaker/`, `firmware/`, `web/`, `tools/` 파일끼리의 import · 토픽 · 시리얼 연결
 - **오른쪽 설명**: 장치·선·판단 단계·코드 파일을 누르면 하는 일, 핀, 실제 코드와 메시지가 나온다. 평소에는 접혀 있다 (오른쪽 위 "도움말").
@@ -36,7 +36,8 @@ npm run dev
 
 내용은 거의 다 `src/data/systemData.js` 한 파일에 있다. 각 항목의 `files`에 근거 파일을 적어 두었으니, 코드의 숫자(초, 핀 번호, 토픽)를 바꾸면 여기도 같이 고친다.
 
-- Pi끼리는 **랜선 MQTT로만** 연결된다. GPIO 직통 백업선은 쓰지 않는다 (ESP32 `USE_BACKUP=false`, Pi B의 GPIO17 출력 코드는 남아 있지만 선 없음).
+- Pi끼리는 **랜선 MQTT로만** 연결된다. GPIO 직통 백업선은 없다 (Pi B의 GPIO17 출력 코드는 남아 있지만 선 없음).
+- Pi D는 Pi C가 아니라 **Pi B로** 보낸다 (`stillsafe/fall_sub`). Pi B가 두 카메라를 합쳐 `stillsafe/fall`로 보낸다.
 - 기계(모터)는 **ESP32만** 움직인다. Pi C가 `LEVEL:3`을 보내거나 PING이 0.5초 넘게 끊기면 ESP32가 멈추고 잠근다.
 
 ## Windows에서 `npm run dev`가 바로 꺼질 때

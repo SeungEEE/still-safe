@@ -63,7 +63,7 @@ function centralState(level, reason, motor, latched, devices = DEVICES_OK) {
 const ESP_STOP = {
   tx: 'LEVEL:3 · PING (0.2초마다)',
   rx: 'MOTOR:0 · LATCH:1 · ERR:danger',
-  note: 'LEVEL:3을 받으면 바로 멈춰요. IN1·IN2를 둘 다 HIGH로 0.3초 브레이크 → 전원 끔 → 잠금(LATCH:1). 빨강 LED가 빠르게 깜빡이고, 돌다가 잠겼으니 부저가 잠금이 풀릴 때까지 울려요. 다시 돌리려면 0단계로 돌아온 뒤 화면의 재가동 버튼.',
+  note: 'LEVEL:3을 받으면 바로 멈춰요. IN1·IN2를 둘 다 HIGH로 0.3초 브레이크 → 전원 끔 → 잠금(LATCH:1). RGB LED가 빨강으로 빠르게 깜빡이고, 돌다가 잠겼으니 부저가 잠금이 풀릴 때까지 울려요. 다시 돌리려면 0단계로 돌아온 뒤 화면의 재가동 버튼.',
 };
 
 export const SCENARIOS = [
@@ -79,7 +79,7 @@ export const SCENARIOS = [
     latched: false,
     latchQuiet: false,
     buzzerMode: 'off', // off | once | blink | continuous
-    ledMode: 'green',  // green | yellow_solid | yellow_blink | red_fast
+    ledMode: 'green',  // green | yellow_solid | yellow_blink | red_fast | blue_solid | blue_blink (RGB LED 하나)
     speakerAlert: null,
     mqttAlive: ALL_ALIVE,
     watchdogAlive: true,
@@ -89,7 +89,7 @@ export const SCENARIOS = [
     esp32Serial: {
       tx: 'LEVEL:0 · PING (0.2초마다)',
       rx: 'PONG · MOTOR:1 · LATCH:0',
-      note: '모터는 처음 0.3초 PWM 255(100%)로 힘차게 출발한 뒤 153(60%)으로 돌아요. 초록 LED 켜짐, 부저 없음.',
+      note: '모터는 PWM 255(100%)로 돌아요. RGB LED 초록, 부저 없음.',
     },
     aiPipeline: AI_NORMAL,
   },
@@ -115,7 +115,7 @@ export const SCENARIOS = [
     esp32Serial: {
       tx: 'LEVEL:1 · PING (0.2초마다)',
       rx: 'PONG · MOTOR:1 · LATCH:0',
-      note: '노랑 LED 켜짐, 부저 0.5초 한 번. 모터는 계속 돌아요. 2명이 되면 2초(HOLD_SEC) 뒤 0단계로 내려가요.',
+      note: 'RGB LED 노랑 켜짐, 부저 0.5초 한 번. 모터는 계속 돌아요. 2명이 되면 2초(HOLD_SEC) 뒤 0단계로 내려가요.',
     },
     aiPipeline: { ...AI_NORMAL, people: 1, torsoDeg: 11.2, probs: [0.94, 0.04, 0.02] },
   },
@@ -141,7 +141,7 @@ export const SCENARIOS = [
     esp32Serial: {
       tx: 'LEVEL:2 · PING (0.2초마다)',
       rx: 'PONG · MOTOR:1 · LATCH:0',
-      note: '노랑 LED가 0.5초 간격으로 깜빡이고 부저도 같이 울려요. 모터는 아직 돌아요. 손이 더 들어가 위험 구역(inner)이 되면 3단계로 멈춰요.',
+      note: 'RGB LED가 노랑으로 0.5초 간격으로 깜빡이고 부저도 같이 울려요. 모터는 아직 돌아요. 손이 더 들어가 위험 구역(inner)이 되면 3단계로 멈춰요.',
     },
     aiPipeline: { ...AI_NORMAL, torsoDeg: 14.5 },
   },
@@ -263,19 +263,22 @@ export const HARDWARE_NODES = {
     badge: '손 감지',
     color: '#3182f6',
     files: [
-      'hand/imx500_tape_integrated_320.py',
+      'hand/imx500_angle_integrated_320.py',
+      'hand/runtime/angle_zone_runtime.py',
+      'hand/runtime/angle_zones.py',
+      'hand/config/angle_zones_calibrated.json',
       'hand/runtime/hand_mqtt_runtime.py',
-      'hand/legacy/tape_zones.py',
       'hand/camera_tilt.py',
       'common/messages.py',
       'common/mjpeg.py',
     ],
     classesAndFuncs: [
-      'AI 카메라가 손 모양(마스크)을 찾음 → 테이프로 표시한 구역과 비교',
-      'TapeZoneTracker: 손이 어느 구역인지 (inner / middle / visible / none)',
+      'AI 카메라가 손 모양(마스크)을 찾음 → 지금 카메라 방향에 맞는 구역과 비교',
+      'AngleZones.interpolate(pan, tilt): 미리 보정해 둔 각도들 사이를 이어 그 방향의 구역 만들기',
+      'AngleZoneTracker · AngleDecisionRuntime: 손이 어느 구역인지 (inner / middle / visible / none), 이어서 확인된 값만 확정',
       'MQTT 보냄: stillsafe/hand · 끊기면 Last Will stillsafe/status/hand = offline',
       'start_mjpeg_server: 원본 :8000 · 구역 그린 영상 :8001',
-      'camera_tilt.py: 서보로 카메라 방향 조절 (움직이는 동안은 구역 판단 보류)',
+      'camera_tilt.py: 서보로 카메라 방향 조절 → 그 각도에 맞춰 구역도 따라감 (움직이는 동안은 판단 보류)',
     ],
     pinout: [
       { pin: 'CSI', role: 'AI 카메라 (IMX500)', spec: '롤러 위에서 손을 내려다봄. 손 찾기를 카메라 안에서 함' },
@@ -284,7 +287,7 @@ export const HARDWARE_NODES = {
     ],
     ioSpec: '입력: AI 카메라 → 출력: MQTT stillsafe/hand, 영상 :8000 / :8001',
     summary:
-      '롤러 근처 작업자의 손이 어느 구역에 있는지 봐요. 구역은 4가지예요: inner(위험, 롤러 바로 앞) · middle(경고) · visible(보이지만 안전) · none(손 없음). 한 프레임만 보고 바로 정하지 않고, 이어서 확인된 값만 signal.inner / signal.middle로 보내요. Pi C와는 랜선 MQTT로만 연결돼요 (직접 연결된 신호선 없음).',
+      '롤러 근처 작업자의 손이 어느 구역에 있는지 봐요. 카메라 방향을 바꿔도 구역이 따라오도록 각도별 구역을 미리 보정해 두었어요 (hand/config/angle_zones_calibrated.json). 구역은 4가지예요: inner(위험, 롤러 바로 앞) · middle(경고) · visible(보이지만 안전) · none(손 없음). 한 프레임만 보고 바로 정하지 않고, 이어서 확인된 값만 signal.inner / signal.middle로 보내요. Pi C와는 랜선 MQTT로만 연결돼요 (직접 연결된 신호선 없음).',
     codeSample: `# stillsafe/hand (common/messages.py SCHEMA)
 {
   "v": 1, "seq": 1492, "ts": 1764134408.5,
@@ -317,24 +320,60 @@ export const HARDWARE_NODES = {
       'MultiPersonFallManager.update(): 사람마다 따로 추적, 작업 구역 안 인원 세기',
       'FallStateTracker.update(): 누운 시간 재기, 5초면 쓰러짐 확정',
       'FallMqttClient.publish_frame(): stillsafe/fall 초당 10번 + Last Will',
+      'SubCameraReceiver: 보조 카메라 Pi D 결과 받기 → 쓰러짐은 둘 중 하나만 봐도 인정, 인원은 Pi B 것만',
     ],
     pinout: [
       { pin: 'CSI', role: '작업장 전체 카메라', spec: '640×480, 초당 10번 판단 (한 번에 약 94ms)' },
       { pin: 'LAN', role: 'MQTT · 영상', spec: 'MQTT 1883 → Pi C · MJPEG :8000 원본 / :8001 표시 영상' },
-      { pin: 'GPIO 17', role: '(쓰지 않음) 예전 백업선 출력', spec: '코드는 남아 있지만 선을 꽂지 않음. ESP32도 USE_BACKUP=false' },
+      { pin: 'LAN', role: 'Pi D 결과 받기', spec: 'Pi B 안의 Mosquitto (127.0.0.1:1883) · stillsafe/fall_sub, 1.5초 없으면 Pi B 혼자 판단' },
     ],
-    ioSpec: '입력: 카메라 640×480 → 사람 관절 찾기 → 사람마다 2초 흐름 분류 → 출력: MQTT stillsafe/fall, 영상 :8000 / :8001',
+    ioSpec: '입력: 카메라 640×480 + Pi D 결과 → 사람 관절 찾기 → 사람마다 2초 흐름 분류 → 두 카메라 합치기 → 출력: MQTT stillsafe/fall, 영상 :8000 / :8001',
     summary:
-      '두 가지를 봐요. ① 작업 구역 안에 몇 명 있는지(people): 2인 1조 확인용. ② 쓰러졌는지: 사람마다 최근 2초(20프레임) 자세 변화를 모델이 보고, 누운 자세가 5초(FALL_CONFIRM_SEC) 이어지면 signal.fall=true로 보내요. Pi C와는 랜선 MQTT로만 연결돼요.',
+      '두 가지를 봐요. ① 작업 구역 안에 몇 명 있는지(people): 2인 1조 확인용. ② 쓰러졌는지: 사람마다 최근 2초(20프레임) 자세 변화를 모델이 보고, 누운 자세가 5초(FALL_CONFIRM_SEC) 이어지면 signal.fall=true로 보내요. 보조 카메라 Pi D의 결과도 받아 합쳐요 (쓰러짐은 둘 중 하나만 봐도 인정). Pi C와는 랜선 MQTT로만 연결돼요.',
     codeSample: `# stillsafe/fall (common/messages.py SCHEMA)
 {
   "v": 1, "seq": 2982, "ts": 1764134416.81,
-  "people": 2,          # 0 → 바로 3단계, 1이 10초 → 1단계
+  "people": 2,          # 0 → 바로 1단계·5초면 3단계, 1이 10초 → 1단계·15초면 3단계
   "lying": true,
   "lying_sec": 5.4,
   "signal": { "fall": true },   # true → 3단계 (fall)
   "conf": 0.95, "infer_ms": 94  # 선택 값 (판단에 안 씀)
 }`,
+  },
+
+  pi_d: {
+    id: 'pi_d',
+    category: 'board',
+    name: 'Pi D · 보조 쓰러짐 카메라',
+    subtitle: 'Raspberry Pi + 카메라 · Pi B와 같은 프로그램 (--role sub)',
+    badge: '보조 카메라',
+    color: '#0d9488',
+    files: [
+      'fall/deploy/main.py',
+      'fall/deploy/mqtt_client.py',
+      'fall/core/multi_tracker.py',
+      'fall/configs/config.py',
+    ],
+    classesAndFuncs: [
+      'FallDetectionSystem(role="sub"): Pi B와 같은 관절 찾기 · 쓰러짐 판단',
+      'FallMqttClient: 결과를 Pi B 브로커로 보냄 (stillsafe/fall_sub) + Last Will stillsafe/status/fall_sub',
+      'Pi C와는 직접 연결 없음 (중앙은 Pi D를 따로 모름)',
+    ],
+    pinout: [
+      { pin: 'CSI', role: '작업장 보조 카메라', spec: 'Pi B와 다른 각도에서 봄. 640×480, 초당 10번 판단' },
+      { pin: 'LAN', role: 'MQTT → Pi B', spec: 'Pi B 안의 Mosquitto :1883 · stillsafe/fall_sub' },
+    ],
+    ioSpec: '입력: 카메라 640×480 → 사람 관절 찾기 → 쓰러짐 판단 → 출력: MQTT stillsafe/fall_sub (Pi B로)',
+    summary:
+      'Pi B 카메라에서 가려지는 곳을 다른 각도에서 보는 두 번째 쓰러짐 카메라예요. Pi B와 같은 프로그램을 sub 역할로 돌리고, 결과는 Pi C가 아니라 Pi B로 보내요. Pi B는 두 결과를 합쳐서 둘 중 하나만 쓰러짐을 봐도 쓰러짐으로 보고 Pi C에 보내요. 인원수는 같은 사람을 두 번 세지 않도록 Pi B 카메라 것만 써요. Pi D 메시지가 1.5초 넘게 안 오면 Pi B는 Pi D를 빼고 혼자 판단해요. 중앙은 Pi D를 따로 모르기 때문에 Pi D가 꺼져도 경보는 없고, Pi B 로그에 PiD=OFF로 나와요.',
+    codeSample: `# fall/deploy/main.py (Pi B, role=main): 두 카메라 합치기
+if sub_alive:                        # Pi D 소식이 1.5초 안에 있었으면
+    people    = res["people"]        # 인원은 Pi B 카메라만 (두 번 세기 방지)
+    lying     = res["lying"] or sub["lying"]
+    lying_sec = max(res["lying_sec"], sub["lying_sec"])
+    fall      = res["fall_confirmed"] or sub["fall_confirmed"]
+else:                                # Pi D 없음 → Pi B 혼자
+    people, lying, lying_sec, fall = res[...]`,
   },
 
   pi_c: {
@@ -400,19 +439,17 @@ def decide_level(hand, fall, all_ok, short_sec, empty_sec):
       'tools/fake_esp32.py',
     ],
     classesAndFuncs: [
-      'loop(): 시리얼 읽기 → 워치독 → 스위치 → 브레이크 → LED·부저 → 보고',
+      'loop(): 시리얼 읽기 → 워치독 → 브레이크 → LED·부저 → 보고',
       'setLevel(n): 3이면 stopAndLatch("danger")',
       'checkWatchdog(): PING이 0.5초 넘게 없으면 정지 + 잠금',
       'unlock() / startMotor(): 재가동 (0단계일 때만)',
     ],
     pinout: [
-      { pin: 'GPIO 23 / 22 / 21', role: 'L293D EN(PWM) / IN1 / IN2', spec: '출발 0.3초 255 → 이후 153 (60%). 멈출 때 IN1·IN2 HIGH로 0.3초 브레이크' },
-      { pin: 'GPIO 4 / 17 / 16', role: 'LED 초록 / 노랑 / 빨강', spec: '0 초록 · 1 노랑 · 2 노랑 깜빡 · 3·잠금 빨강 빠르게 깜빡' },
+      { pin: 'GPIO 23 / 22 / 21', role: 'L293D EN(PWM) / IN1 / IN2', spec: 'PWM 255 (100%)로 돎. 멈출 때 IN1·IN2 HIGH로 0.3초 브레이크' },
+      { pin: 'GPIO 16 / 4 / 17', role: 'RGB LED 빨강 / 초록 / 파랑', spec: '0 초록 · 1 노랑 · 2 노랑 깜빡 · 3 빨강 빠르게 깜빡 · 잠긴 뒤 파랑' },
       { pin: 'GPIO 18', role: '부저', spec: '모터가 돌 때(또는 돌다가 잠겼을 때)만 울림' },
-      { pin: 'GPIO 32 / 33', role: '시작 스위치 A / B', spec: '지금은 SWITCH_COUNT=0 (시험용: 스위치 없이 START 명령으로 시작)' },
-      { pin: 'GPIO 25 / 26', role: '(쓰지 않음) 백업선 자리', spec: 'USE_BACKUP=false. Pi A·B와 직접 연결된 선 없음' },
     ],
-    ioSpec: 'Pi C와 USB 시리얼(115200) 한 줄에 명령 하나 → 모터 · LED 3개 · 부저',
+    ioSpec: 'Pi C와 USB 시리얼(115200) 한 줄에 명령 하나 → 모터 · RGB LED · 부저',
     summary:
       '모터를 직접 켜고 끄는 건 ESP32뿐이에요. 전원을 켜면 잠긴 상태로 시작하고, Pi C가 LEVEL:3을 보내거나 PING이 0.5초 넘게 끊기면(Pi C가 죽거나 USB가 빠짐) 스스로 멈추고 잠가요. 잠금은 Pi C가 0단계를 먼저 알린 뒤 UNLOCK → START로만 풀려요.',
     codeSample: `// esp32_controller.ino
@@ -435,12 +472,12 @@ void setLevel(int n) {
     color: '#ea580c',
     files: ['firmware/esp32_controller/esp32_controller.ino'],
     classesAndFuncs: [
-      'motorStart(): IN1=HIGH, IN2=LOW, 0.3초 PWM 255 → 153',
+      'motorStart(): IN1=HIGH, IN2=LOW, PWM 255',
       'motorStop(): IN1=HIGH, IN2=HIGH (브레이크)',
       'updateBrake(): 0.3초 뒤 EN=0, IN1·IN2=LOW (전원 끔)',
     ],
     pinout: [
-      { pin: 'EN', role: 'ESP32 GPIO 23', spec: 'PWM 1kHz 8비트 (START_SPEED 255 → SPEED 153)' },
+      { pin: 'EN', role: 'ESP32 GPIO 23', spec: 'PWM 1kHz 8비트 (START_SPEED 255 · SPEED 255)' },
       { pin: 'IN1', role: 'ESP32 GPIO 22', spec: '돌 때 HIGH / 브레이크 HIGH' },
       { pin: 'IN2', role: 'ESP32 GPIO 21', spec: '돌 때 LOW / 브레이크 HIGH' },
       { pin: 'OUT1 / OUT2', role: 'TT 모터 1개', spec: '작업대 롤러 역할' },
@@ -459,26 +496,28 @@ void setLevel(int n) {
   safety_io: {
     id: 'safety_io',
     category: 'actuator',
-    name: '현장 경보 (LED 3개 · 부저 · 시작 스위치)',
-    subtitle: 'GPIO 4/17/16 LED · 18 부저 · 32/33 스위치',
+    name: '현장 경보 (RGB LED · 부저)',
+    subtitle: 'GPIO 16/4/17 RGB LED · 18 부저',
     badge: '경보',
     color: '#f04452',
     files: ['firmware/esp32_controller/esp32_controller.ino', 'firmware/esp32_controller/README.md'],
     classesAndFuncs: [
-      'updateOutputs(): 단계별 LED, 모터가 돌 때만 부저',
-      'readSwitches(): 30ms 떨림 무시, 0.5초 안에 함께 올려야 시작',
+      'updateOutputs(): 단계별 LED 색, 모터가 돌 때만 부저',
+      'writeColor(r, g, b): RGB LED 하나로 색 만들기 (노랑 = 빨강 + 약한 초록)',
     ],
     pinout: [
-      { pin: 'GPIO 4 / 17 / 16', role: '초록 / 노랑 / 빨강 LED', spec: '안전 초록 · 주의 노랑 · 경고 노랑 깜빡 · 위험·잠금 빨강 빠르게 깜빡' },
+      { pin: 'GPIO 16 / 4 / 17', role: 'RGB LED 빨강 / 초록 / 파랑', spec: '공통 캐소드 (COMMON_ANODE=false) · 노랑은 초록을 8%만 켜서 만듦 (YELLOW_G)' },
       { pin: 'GPIO 18', role: '부저', spec: '주의 0.5초 1번 · 경고 0.5초 간격 · 돌다가 잠기면 계속' },
-      { pin: 'GPIO 32 / 33', role: '시작 스위치 A / B', spec: '두 사람이 함께 올려야 시작 (지금은 SWITCH_COUNT=0, 꺼 둠)' },
     ],
-    ioSpec: 'ESP32에 바로 연결: LED 3개, 부저, 스위치 2개',
+    ioSpec: 'ESP32에 바로 연결: RGB LED 1개, 부저',
     summary:
-      '기계 옆의 경보예요. LED는 늘 지금 단계를 보여 주고, 부저는 모터가 돌고 있을 때만 울려요. 모터가 서 있을 때는 경보 없이 재가동만 막아요 (통신 약속 5장). 시작 스위치 2개는 두 사람이 0.5초 안에 함께 올려야 시작하는 방식인데, 지금은 시험용으로 꺼 두었어요.',
+      '기계 옆의 경보예요. RGB LED 하나가 색으로 단계를 보여 줘요: 안전 초록 · 주의 노랑 · 경고 노랑 깜빡 · 위험 빨강 빠르게 깜빡. 잠긴 뒤에는 아직 위험이면 빨강 깜빡, Pi C 신호(PING)가 끊기면 파랑 깜빡, 안전해져 재가동을 기다리면 파랑 켜짐이에요. 부저는 모터가 돌고 있을 때만 울리고, 모터가 서 있을 때는 경보 없이 재가동만 막아요. 시작 스위치는 없고, 재가동은 7인치 화면 버튼으로만 해요.',
     codeSample: `// esp32_controller.ino updateOutputs()
-if (latched)         { r = 빠르게 깜빡; bz = !latchQuiet; }  // 돌다 잠겼을 때만 울림
-else if (level == 3) { r = 빠르게 깜빡; bz = true; }
+if (latched) {
+  if (level == 3)    { r = 빠르게 깜빡; bz = !latchQuiet; }  // 아직 위험
+  else if (commLost) { b = 0.5초 깜빡; }                    // PING 끊김
+  else               { b = 켜짐; }                          // 재가동 대기
+}
 else if (level == 2) { y = 0.5초 깜빡; bz = y; }
 else if (level == 1) { y = 켜짐; bz = 처음 0.5초; }
 else                 { g = 켜짐; }
@@ -550,6 +589,7 @@ if (!latched && !motorOn) bz = false;   // 모터가 서 있으면 부저 없음
 "hand_inner":   "위험합니다. 손이 위험 구역에 들어와 기계를 멈춥니다."
 "fall":         "위험합니다. 쓰러진 사람이 있어 기계를 멈춥니다."
 "no_people":    "작업자가 아무도 없어 기계를 멈춥니다."
+"one_person":   "작업자가 한 명뿐이라 기계를 멈춥니다."
 "device_error": "장치 연결이 끊겨 기계를 멈춥니다."`,
   },
 };
@@ -625,7 +665,7 @@ export const COMM_WIRES = [
   "conf": 0.95, "infer_ms": 94
 }`,
     dualSafetyNote:
-      '인원 수(people), 누운 시간(lying_sec), 쓰러짐 확정(signal.fall)을 초당 10번 보내요. 끊기면 Pi A와 똑같이 3초 또는 Last Will로 장치 이상이 돼요.',
+      '인원 수(people), 누운 시간(lying_sec), 쓰러짐 확정(signal.fall)을 초당 10번 보내요. 쓰러짐은 Pi D 결과까지 합친 값이에요. 끊기면 Pi A와 똑같이 3초 또는 Last Will로 장치 이상이 돼요.',
     getDynamicState: (sc) => ({
       active: sc.mqttAlive.fall,
       danger: sc.fallMsg.signal.fall || sc.fallMsg.people === 0,
@@ -641,6 +681,39 @@ export const COMM_WIRES = [
         ? '끊김 (3초 넘게 없음 / offline)'
         : `${sc.fallMsg.people}명 · 누움 ${sc.fallMsg.lying_sec}초 · fall=${sc.fallMsg.signal.fall}`,
       packetSpeed: !sc.mqttAlive.fall ? 0 : 1.5,
+    }),
+  },
+  {
+    id: 'wire_pid_pib_mqtt',
+    label: 'Pi D → Pi B · MQTT stillsafe/fall_sub',
+    shortLabel: 'MQTT 보조 카메라',
+    protocol: 'MQTT TCP :1883 (Pi B 안의 브로커)',
+    category: 'mqtt',
+    fromNode: 'Pi D (fall/deploy/main.py --role sub)',
+    fromPin: '랜선 MQTT',
+    toNode: 'Pi B (SubCameraReceiver)',
+    toPin: 'Mosquitto 127.0.0.1:1883',
+    points: [
+      [-5.3, 0.6, 5.1],
+      [-4.7, 1.45, 4.3],
+      [-5.3, 0.6, 3.4],
+    ],
+    codeLang: 'json',
+    codeBlock: `// stillsafe/fall_sub (Pi D → Pi B), stillsafe/fall 과 같은 모양
+{
+  "people": 2, "lying": true, "lying_sec": 5.4,
+  "signal": { "fall": true }
+}
+// Pi B: 쓰러짐은 OR, 누운 시간은 큰 값, 인원은 Pi B 것만`,
+    dualSafetyNote:
+      'Pi D는 Pi C가 아니라 Pi B로 보내요. Pi B는 1.5초(SUB_STALE_SEC) 넘게 소식이 없으면 Pi D를 빼고 혼자 판단해서, Pi D가 꺼져도 옛 "쓰러짐"이 남지 않아요. 중앙은 Pi D를 모르기 때문에 Pi D가 꺼져도 기계는 멈추지 않아요.',
+    getDynamicState: (sc) => ({
+      active: sc.mqttAlive.fall,
+      danger: sc.fallMsg.signal.fall,
+      fault: false,
+      color: sc.fallMsg.signal.fall ? PROTOCOL_COLORS.DANGER : PROTOCOL_COLORS.MQTT,
+      statusText: `보조 카메라 · 누움 ${sc.fallMsg.lying_sec}초 · fall=${sc.fallMsg.signal.fall}`,
+      packetSpeed: sc.mqttAlive.fall ? 1.5 : 0,
     }),
   },
   {
@@ -778,38 +851,38 @@ ESP32 → Pi C
     ],
     codeLang: 'cpp',
     codeBlock: `const int MOTOR_EN = 23, MOTOR_IN1 = 22, MOTOR_IN2 = 21;
-// 시작: IN1=HIGH, IN2=LOW, 0.3초 255 → 이후 153 (60%)
+// 시작: IN1=HIGH, IN2=LOW, PWM 255 (100%)
 // 정지: IN1=HIGH, IN2=HIGH 0.3초 브레이크 → 전원 끔`,
     dualSafetyNote:
-      '모터를 움직이는 건 ESP32뿐이에요. LEVEL:3, PING 끊김(0.5초), 도는 중 스위치 내림 중 하나라도 생기면 브레이크로 멈춰요.',
+      '모터를 움직이는 건 ESP32뿐이에요. LEVEL:3이나 PING 끊김(0.5초) 중 하나라도 생기면 브레이크로 멈춰요.',
     getDynamicState: (sc) => ({
       active: sc.motor,
       danger: sc.latched,
       fault: false,
       color: sc.motor ? PROTOCOL_COLORS.POWER_MOTOR : PROTOCOL_COLORS.DANGER,
-      statusText: sc.motor ? '도는 중 (PWM 153)' : '브레이크로 멈춤 · 잠금 (LATCH:1)',
+      statusText: sc.motor ? '도는 중 (PWM 255)' : '브레이크로 멈춤 · 잠금 (LATCH:1)',
       packetSpeed: sc.motor ? 2.0 : 0,
     }),
   },
   {
     id: 'wire_esp32_io',
-    label: 'ESP32 → LED · 부저 · 시작 스위치',
-    shortLabel: 'LED · 부저 · 스위치',
+    label: 'ESP32 → RGB LED · 부저',
+    shortLabel: 'RGB LED · 부저',
     protocol: 'GPIO',
     category: 'actuator',
     fromNode: 'ESP32',
-    fromPin: 'GPIO 4, 17, 16, 18, 32, 33',
-    toNode: 'LED 3개 · 부저 · 스위치 2개',
-    toPin: 'LED_G/Y/R, BUZZER, SW_A/B',
+    fromPin: 'GPIO 16, 4, 17, 18',
+    toNode: 'RGB LED 1개 · 부저',
+    toPin: 'LED_R/G/B, BUZZER',
     points: [
       [3.4, 0.45, 3.3],
       [3.4, 0.52, 4.5],
       [3.4, 0.45, 5.4],
     ],
     codeLang: 'cpp',
-    codeBlock: `const int LED_G = 4, LED_Y = 17, LED_R = 16, BUZZER = 18;
-const int SW_A = 32, SW_B = 33;   // 내부 풀업, LOW = 올림
-const int SWITCH_COUNT = 0;       // 지금은 시험용으로 스위치 안 씀`,
+    codeBlock: `const int LED_R = 16, LED_G = 4, LED_B = 17, BUZZER = 18;
+const bool COMMON_ANODE = false;  // 공통 캐소드 RGB LED
+const int YELLOW_G = 8;           // 노랑 = 빨강 + 초록 8%`,
     dualSafetyNote:
       'LED와 부저는 ESP32에 바로 붙어 있어서 네트워크가 끊겨도 현장에서 단계를 볼 수 있어요.',
     getDynamicState: (sc) => ({
@@ -841,7 +914,7 @@ const int SWITCH_COUNT = 0;       // 지금은 시험용으로 스위치 안 씀
 safe         "안전 상태로 돌아왔어요."
 two_people   "2인 1조 인원이 부족해요."
 hand_middle  "손이 경고 구역에 들어왔어요. 손을 빼 주세요."
-hand_inner · fall · no_people · device_error → 멈춤 안내 (반복)`,
+hand_inner · fall · no_people · one_person · device_error → 멈춤 안내 (반복)`,
     dualSafetyNote:
       '부저는 "삐" 소리로 바로 알리고, 스피커는 왜 그런지 말로 알려요.',
     getDynamicState: (sc) => ({
@@ -860,6 +933,8 @@ export const LED_TEXT = {
   yellow_solid: '노랑 켜짐',
   yellow_blink: '노랑 깜빡',
   red_fast: '빨강 빠르게 깜빡',
+  blue_solid: '파랑 켜짐',
+  blue_blink: '파랑 깜빡',
 };
 
 export const BUZZER_TEXT = {
@@ -1087,10 +1162,10 @@ export const CODEBASE_NODES = [
   },
   // hand/
   {
-    id: 'mod_hand', cluster: 'hand', label: 'hand/ (Pi A 손 감지)', short: 'imx500_tape_integrated_320.py',
+    id: 'mod_hand', cluster: 'hand', label: 'hand/ (Pi A 손 감지)', short: 'imx500_angle_integrated_320.py',
     pos: [-6.5, 2.1, -3.5], color: '#38bdf8',
-    exports: ['MQTT stillsafe/hand', 'Last Will stillsafe/status/hand', 'MJPEG :8000 / :8001', 'camera_tilt.py (서보 GPIO 12/13)'],
-    summary: 'AI 카메라(IMX500)로 손이 어느 구역(inner / middle / visible / none)에 있는지 보고 Pi C로 MQTT를 보내는 Pi A 코드.',
+    exports: ['MQTT stillsafe/hand', 'Last Will stillsafe/status/hand', 'AngleZoneTracker (각도별 구역)', 'MJPEG :8000 / :8001', 'camera_tilt.py (서보 GPIO 12/13)'],
+    summary: 'AI 카메라(IMX500)로 손 모양을 찾고, 카메라 방향(서보 각도)에 맞춰 보정해 둔 구역과 비교해 손이 어느 구역(inner / middle / visible / none)인지 Pi C로 MQTT를 보내는 Pi A 코드 (--operational).',
   },
   // fall/
   {
@@ -1120,8 +1195,8 @@ export const CODEBASE_NODES = [
   {
     id: 'mod_fall_main', cluster: 'fall', label: 'fall/deploy/main.py', short: 'deploy/main.py',
     pos: [-3.5, 0.55, 2.4], color: '#10b981',
-    exports: ['FallDetectionSystem', 'MJPEG :8000 / :8001'],
-    summary: 'Pi B 시작 파일. 카메라·추론·MQTT·영상 스레드를 돌려요 (GPIO17 출력 코드는 남아 있지만 선을 꽂지 않음).',
+    exports: ['FallDetectionSystem', '--role main (Pi B) / sub (Pi D)', 'SubCameraReceiver (stillsafe/fall_sub)', 'MJPEG :8000 / :8001'],
+    summary: 'Pi B·Pi D 시작 파일. 카메라·추론·MQTT·영상 스레드를 돌리고, Pi B는 Pi D 결과를 받아 합쳐서 보내요 (GPIO17 출력 코드는 남아 있지만 선을 꽂지 않음).',
   },
   {
     id: 'mod_fall_mqtt', cluster: 'fall', label: 'fall/deploy/mqtt_client.py', short: 'mqtt_client.py',
@@ -1152,7 +1227,7 @@ export const CODEBASE_NODES = [
     id: 'mod_central_rules', cluster: 'central', label: 'central/rules.py', short: 'central/rules.py',
     pos: [-0.8, 0.55, -3.4], color: '#c084fc',
     exports: ['decide_level(hand, fall, all_ok, short_sec, empty_sec)', 'active_reasons()', 'restart_block()', 'TWO_PERSON_SEC=10', 'ONE_PERSON_SEC=15', 'NO_PEOPLE_SEC=5'],
-    summary: '단계(0~3)를 정하는 함수. 먼저 걸리는 순서: device_error > hand_inner > fall > no_people > hand_middle > two_people > safe.',
+    summary: '단계(0~3)를 정하는 함수. 먼저 걸리는 순서: device_error > hand_inner > fall > no_people > one_person > hand_middle > two_people > safe.',
   },
   {
     id: 'mod_central_esp32', cluster: 'central', label: 'central/esp32.py', short: 'central/esp32.py',
@@ -1164,7 +1239,7 @@ export const CODEBASE_NODES = [
   {
     id: 'mod_esp32_ino', cluster: 'firmware', label: 'firmware/esp32_controller/esp32_controller.ino', short: 'esp32_controller.ino',
     pos: [6.0, 0.55, 2.2], color: '#f59e0b',
-    exports: ['WATCHDOG_MS=500', 'L293D PWM / 브레이크', 'LED · 부저 · 스위치', 'USE_BACKUP=false'],
+    exports: ['WATCHDOG_MS=500', 'L293D PWM / 브레이크', 'RGB LED · 부저', 'PING · LEVEL · UNLOCK · START'],
     summary: 'ESP32 펌웨어. PING 끊김 감시(워치독), 브레이크, 정지 잠금(LATCH), LED·부저를 맡아요.',
   },
   {

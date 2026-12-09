@@ -15,7 +15,7 @@ import {
 } from './ScenePrimitives';
 
 /**
- * 화면 1: 전체 장치 (Pi A · Pi B · Pi C · ESP32 · 7인치 화면 · 스피커 · 모터)
+ * 화면 1: 전체 장치 (Pi A · Pi B · Pi D · Pi C · ESP32 · 7인치 화면 · 스피커 · 모터)
  */
 const ZONE_KO = { inner: '위험 구역', middle: '경고 구역', visible: '안전 (보임)', none: '없음' };
 
@@ -37,8 +37,8 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
       <gridHelper args={[21, 28, '#d1d6db', '#e5e8eb']} position={[0, 0.005, 0.3]} />
 
       {/* 3개 기능 구역 바닥 언더레이 (Edge AI / Central / Fail-Safe Actuators) */}
-      <mesh position={[-6.4, 0.012, -0.3]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[4.6, 10.2]} />
+      <mesh position={[-6.4, 0.012, 0.7]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[4.6, 12.2]} />
         <meshBasicMaterial color="#e8f3ff" transparent opacity={0.75} />
       </mesh>
       <mesh position={[1.5, 0.012, -3.5]} rotation={[-Math.PI / 2, 0, 0]}>
@@ -104,6 +104,21 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
         onSelect={() => onSelect({ type: 'node', id: 'pi_b', data: HARDWARE_NODES.pi_b })}
       />
 
+      {/* 2-1) Pi D: 보조 쓰러짐 카메라 (결과는 Pi B로) */}
+      <RaspberryPiBoard
+        position={[-6.4, 0.02, 5.9]}
+        name="Pi D · 보조 카메라"
+        role={`쓰러짐 보조 · 누움 ${scenario.fallMsg.lying_sec}초`}
+        badge={scenario.fallMsg.signal.fall ? '쓰러짐 봄' : '→ Pi B'}
+        pinsText="카메라 · MQTT → Pi B"
+        accent="#0d9488"
+        hasCamera
+        statusOk={scenario.mqttAlive.fall}
+        alertColor={scenario.fallMsg.signal.fall ? '#f04452' : null}
+        selected={isSel('node', 'pi_d')}
+        onSelect={() => onSelect({ type: 'node', id: 'pi_d', data: HARDWARE_NODES.pi_d })}
+      />
+
       {/* 3) Pi C: 중앙 판단 & 관제 노드 */}
       <RaspberryPiBoard
         position={[0.7, 0.02, -3.4]}
@@ -152,7 +167,7 @@ export function View1DigitalTwin({ scenario, selectedItem, onSelect, wireFilter 
         onSelect={() => onSelect({ type: 'node', id: 'motors', data: HARDWARE_NODES.motors })}
       />
 
-      {/* 8) LED ×3 · 부저 · 시작 토글 스위치 A/B 패널 */}
+      {/* 8) RGB LED · 부저 패널 */}
       <SafetyIoBoard
         position={[3.4, 0.02, 5.5]}
         scenario={scenario}
