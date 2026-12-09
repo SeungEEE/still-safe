@@ -32,7 +32,7 @@ MIN_PULSE, MAX_PULSE = 0.65, 2.35                   # ms (0° ~ 180° 기준 펄
 LIMITS = {"pan": (5, 65), "tilt": (120, 150)}        # 축별 (최소각, 최대각) 제한
 
 CENTER_ANG = {"pan": 30, "tilt": 135.0}           # c 키 / 시작 기준 중앙 각도
-PAN_INVERT = True                                   # 좌우 키 방향 반전 여부
+PAN_INVERT = False                                   # 좌우 키 방향 반전 여부
 TILT_INVERT = True                               # 위아래 키 방향 반전 여부
 TICK = 0.03                                         # 0.03초마다 각도 갱신
 SLOW_DPS = 30                                      # 기본 최고 속도 (도/초)
