@@ -17,7 +17,7 @@ from common.mjpeg import (
 from hand.runtime.angle_zone_runtime import (
     AngleDecisionRuntime, AngleZoneTracker, draw_zones,
 )
-from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH
+from hand.runtime.angle_zones import AngleZones, DEFAULT_PATH, correction_settings
 from hand.tools.angle_zone_preview import MOTION_FILE, read_motion
 
 SIZE = 320
@@ -418,19 +418,32 @@ def parse_args(argv=None):
                       help="offline trial (default); no real MQTT connection")
     mode.add_argument("--operational", dest="test_mode", action="store_false",
                       help="send current observations to Pi C; restart control belongs to Pi C/MCU")
+    mode.add_argument("--isolated-mqtt-trial", action="store_true",
+                      help="overlap trial via real MQTT; roller drive power MUST be physically isolated")
+    parser.add_argument("--confirm-roller-power-isolated", action="store_true",
+                        help="operator confirms physical roller drive power isolation for this trial")
     parser.set_defaults(test_mode=True)
     parser.add_argument("--opencv-threads", type=int, default=1,
                         help="OpenCV thread limit (default: 1)")
     parser.add_argument("--thread-info", action="store_true",
                         help="print thread configuration and exit without hardware")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.isolated_mqtt_trial != args.confirm_roller_power_isolated:
+        parser.error("--isolated-mqtt-trial requires --confirm-roller-power-isolated (and vice versa)")
+    return args
 
 
 def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
          conf=CONF, opencv_threads=1,
-         thread_info=False):
+         thread_info=False, isolated_mqtt_trial=False,
+         confirm_roller_power_isolated=False):
     if type(test_mode) is not bool:
         raise ValueError("test_mode must be a bool")
+    if (type(isolated_mqtt_trial) is not bool
+            or type(confirm_roller_power_isolated) is not bool
+            or isolated_mqtt_trial != confirm_roller_power_isolated
+            or (isolated_mqtt_trial and not test_mode)):
+        raise ValueError("isolated MQTT trial requires test mode and explicit physical power isolation confirmation")
     conf = confidence(conf)
     report_threads(opencv_threads)
     if thread_info:
@@ -445,7 +458,11 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
     tracker = AngleZoneTracker(AngleZones(calibration))
     decisions = AngleDecisionRuntime()
     tracker.operational = not test_mode
-    print("[TEST] MQTT local only; overlap decisions enabled; NO CONTROL" if test_mode else
+    if isolated_mqtt_trial:
+        print("[ISOLATED MQTT TRIAL] REAL Pi C connection; PHYSICALLY ISOLATED ROLLER POWER REQUIRED; "
+              "overlap signals can permit Pi C START/UNLOCK; alignment UNVERIFIED", flush=True)
+    print("[TEST] MQTT local only; overlap decisions enabled; NO CONTROL" if test_mode and not isolated_mqtt_trial else
+          "[TRIAL] MQTT network enabled; overlap decisions; NOT FOR POWERED ROLLERS" if isolated_mqtt_trial else
           "[OPERATIONAL] Current hand observations to Pi C; restart authorization: Pi C/MCU",
           flush=True)
     try:
@@ -463,7 +480,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
         picam2.start()
         print("준비 중 — 3초 후 시작합니다.", flush=True)
         time.sleep(3)
-        sender = HandMQTT(test_mode=test_mode)
+        sender = HandMQTT(test_mode=test_mode and not isolated_mqtt_trial)
         worker = CameraWorker(picam2, imx500)
         worker.start()
         preview = PreviewWorker(worker, fps=30)
@@ -508,14 +525,20 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             if packet is None:
                 # A wait timeout is not inference expiry. The MQTT worker still
                 # checks the original observation age and current Motion.
-                if test_mode and now - last_output < decisions.SOURCE_TIMEOUT:
+                if test_mode and not isolated_mqtt_trial and now - last_output < decisions.SOURCE_TIMEOUT:
                     continue
                 if now - last_output < decisions.SOURCE_TIMEOUT:
                     waiting_motion = read_motion(motion_file)
-                    if (waiting_motion.state == "stationary"
-                            and not waiting_motion.reason
-                            and (decisions.pose is None
-                                 or waiting_motion.angles == decisions.pose[0])):
+                    if isolated_mqtt_trial:
+                        # The MQTT worker checks this trial observation's Motion
+                        # and original inference age even during a short wait.
+                        if (decisions.observation_valid and waiting_motion == current_motion
+                                and not waiting_motion.reason):
+                            continue
+                    elif (waiting_motion.state == "stationary"
+                          and not waiting_motion.reason
+                          and (decisions.pose is None
+                               or waiting_motion.angles == decisions.pose[0])):
                         continue
                 decisions.invalidate("INFERENCE INTERRUPTED")
                 sender.invalidate()
@@ -562,9 +585,12 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             classify_started = time.perf_counter()
             tracker.classify(mask)
             overlap_end = time.perf_counter()
-            if test_mode:
-                # Experimental overlap only; HandMQTT(test_mode=True) never
-                # constructs a network client. Operational gates stay below.
+            if isolated_mqtt_trial and motion_changed:
+                decisions.invalidate("TRIAL / MOTION CHANGED DURING POSTPROCESS")
+                result = None
+            elif test_mode:
+                # Local and physically isolated MQTT trials share overlap and
+                # confirmation; operational gates stay below.
                 result = decisions.evaluate_trial(tracker, current_motion,
                                                   received_at, now)
             elif motion_changed:
@@ -583,8 +609,13 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                            if current_motion.state == "moving" else None)
             if test_mode and result is not None:
                 zone, danger_pixels, warning_pixels = result
+                guard = ({"validity_check": lambda expected=current_motion,
+                          settings=correction_settings(): (
+                              read_motion(motion_file) == expected
+                              and correction_settings() == settings
+                          )} if isolated_mqtt_trial else {})
                 sender.update(zone, len(keep), danger_pixels, warning_pixels,
-                              signal=decisions.signal, observed_at=received_at)
+                              signal=decisions.signal, observed_at=received_at, **guard)
             elif result is None and moving_zone is not None and not test_mode:
                 zone, danger_pixels, warning_pixels = tracker.candidate
                 sender.update(
@@ -647,7 +678,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 (mask_end - zone_end) * 1000)
             state = (tracker.mode, None if result is None else result[0])
             if test_mode or state != previous or now - last_log >= 1:
-                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()} | local_trial={test_mode} | motion={current_motion.state} | angles={current_motion.angles} | motion_changed={motion_changed} | received_at={received_at:.6f} | age_ms={(now - received_at) * 1000:.1f}",
+                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()} | local_trial={test_mode and not isolated_mqtt_trial} | isolated_mqtt_trial={isolated_mqtt_trial} | motion={current_motion.state} | angles={current_motion.angles} | motion_changed={motion_changed} | received_at={received_at:.6f} | age_ms={(now - received_at) * 1000:.1f}",
                       flush=True)
                 previous, last_log = state, now
             elapsed = ended - perf_start

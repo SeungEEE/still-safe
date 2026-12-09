@@ -17,7 +17,7 @@ from common.messages import SCHEMA, check
 
 
 class OperationalRunnerTests(unittest.TestCase):
-    def run_pipeline(self, *, test_mode=False, fault=None):
+    def run_pipeline(self, *, test_mode=False, fault=None, isolated_mqtt_trial=False):
         sender, worker, preview, camera, device = [Mock() for _ in range(5)]
         sender.connected = types.SimpleNamespace(is_set=lambda: True)
         clock = [10.]
@@ -36,7 +36,7 @@ class OperationalRunnerTests(unittest.TestCase):
         def read(*args):
             reads[0] += 1
             if clock[0] == 11.2:
-                if fault in ('moving', 'return_to_same_pose', 'wait_moving'):
+                if fault in ('moving', 'moving_clear', 'moving_visible', 'return_to_same_pose', 'wait_moving'):
                     return Motion('moving', (30, 135))
                 if fault == 'missing':
                     return Motion()
@@ -60,9 +60,21 @@ class OperationalRunnerTests(unittest.TestCase):
                     return None
             received = clock[0] - (3 if fault == 'stale' and clock[0] == 11.2 else 0)
             inference = outputs()
-            if fault == 'no_hands' or (fault == 'clear' and clock[0] == 11.2):
+            if fault == 'no_hands' or (fault in ('clear', 'moving_clear') and clock[0] == 11.2):
                 inference[1][:] = 0
             return inference, frame, received
+
+        options = dict(test_mode=test_mode)
+        if isolated_mqtt_trial:
+            options.update(isolated_mqtt_trial=True, confirm_roller_power_isolated=True)
+        original_restore = pipeline.restore_hand_mask
+        def restore(*args, **kwargs):
+            if fault == 'moving_visible' and clock[0] == 11.2:
+                tracker = pipeline.AngleZoneTracker()
+                tracker.update(frame, Motion('moving', (30, 135)))
+                mask = ~(tracker.danger | tracker.warning)
+                return mask, np.zeros((1, 4)), [0]
+            return original_restore(*args, **kwargs)
 
         worker.next_result.side_effect = next_result
         fake_camera = types.ModuleType('picamera2')
@@ -78,25 +90,76 @@ class OperationalRunnerTests(unittest.TestCase):
                 patch.object(pipeline, 'PreviewWorker', return_value=preview), \
                 patch.object(pipeline, 'start_mjpeg_server', return_value=Mock()) as start, \
                 patch.object(pipeline, 'make_jpeg_source'), \
+                patch.object(pipeline, 'restore_hand_mask', side_effect=restore), \
                 patch.object(pipeline, 'read_motion', side_effect=read), \
                 patch.object(pipeline.time, 'monotonic', side_effect=lambda: clock[0]), \
                 patch.object(pipeline.time, 'sleep'), patch('builtins.print') as log:
             if fault == 'exception':
                 with self.assertRaisesRegex(RuntimeError, 'camera failed'):
-                    pipeline.main(test_mode=test_mode)
+                    pipeline.main(**options)
             else:
                 try:
-                    pipeline.main(test_mode=test_mode)
+                    pipeline.main(**options)
                 except CalibrationError:
                     fake_mqtt.HandMQTT.assert_not_called()
                     camera.create_preview_configuration.assert_not_called()
                     raise
-        fake_mqtt.HandMQTT.assert_called_once_with(test_mode=test_mode)
+        fake_mqtt.HandMQTT.assert_called_once_with(test_mode=test_mode and not isolated_mqtt_trial)
         self.assertEqual([c.kwargs['port'] for c in start.call_args_list], [8000, 8001])
         sender.close.assert_called_once()
         camera.close.assert_called_once()
         self.logs = [c.args[0] for c in log.call_args_list if c.args]
         return sender, preview
+
+    def test_isolated_trial_requires_explicit_mode_and_power_confirmation(self):
+        for argv in (['--isolated-mqtt-trial'], ['--confirm-roller-power-isolated'],
+                     ['--operational', '--isolated-mqtt-trial', '--confirm-roller-power-isolated'],
+                     ['--test-mode', '--isolated-mqtt-trial', '--confirm-roller-power-isolated']):
+            with self.subTest(argv=argv), patch('sys.stderr'), self.assertRaises(SystemExit):
+                pipeline.parse_args(argv)
+        args = pipeline.parse_args(['--isolated-mqtt-trial', '--confirm-roller-power-isolated'])
+        self.assertTrue(args.test_mode)
+        self.assertTrue(args.isolated_mqtt_trial)
+        for options in (dict(isolated_mqtt_trial=True),
+                        dict(confirm_roller_power_isolated=True),
+                        dict(test_mode=False, isolated_mqtt_trial=True,
+                             confirm_roller_power_isolated=True)):
+            with self.subTest(options=options), patch.object(pipeline, 'report_threads') as setup:
+                with self.assertRaises(ValueError):
+                    pipeline.main(**options)
+                setup.assert_not_called()
+
+    def test_isolated_trial_moving_overlap_and_guard(self):
+        for fault, zone in (('moving_clear', 'none'), ('moving_visible', 'visible'),
+                            ('moving', 'inner')):
+            with self.subTest(fault=fault):
+                sender, preview = self.run_pipeline(test_mode=True, fault=fault,
+                                                    isolated_mqtt_trial=True)
+                updates = sender.update.call_args_list
+                self.assertEqual(len(updates), 7)
+                self.assertEqual(updates[-1].args[0], zone)
+                self.assertEqual(updates[-1].kwargs['signal']['inner'], zone == 'inner')
+                self.assertEqual([c.kwargs['signal']['inner'] for c in updates[:2]], [False, True])
+                guard = updates[-1].kwargs['validity_check']
+                with patch.object(pipeline, 'read_motion', return_value=Motion('moving', (30, 135))):
+                    self.assertTrue(guard())
+                for motion in (Motion(), Motion('moving', (31, 135)),
+                               Motion('stationary', (30, 135))):
+                    with patch.object(pipeline, 'read_motion', return_value=motion):
+                        self.assertFalse(guard())
+                self.assertEqual(preview.submit.call_args.args[5], zone)
+                self.assertTrue(any('isolated_mqtt_trial=True' in line for line in self.logs))
+
+    def test_isolated_trial_invalid_inputs_never_publish_clear(self):
+        for fault in ('missing', 'range', 'stale', 'interrupted', 'postprocess',
+                      'wait_moving', 'exception'):
+            with self.subTest(fault=fault):
+                sender, _ = self.run_pipeline(test_mode=True, fault=fault,
+                                              isolated_mqtt_trial=True)
+                self.assertEqual(sender.update.call_count, 7 if fault == 'wait_moving' else 6)
+                if fault == 'wait_moving':
+                    self.assertFalse(sender.update.call_args.kwargs['signal']['inner'])
+                self.assertIn('invalidate', [c[0] for c in sender.method_calls[6:]])
 
     def test_operational_settle_confirmation_and_current_clear(self):
         sender, preview = self.run_pipeline(fault='clear')
@@ -183,6 +246,67 @@ class OperationalRunnerTests(unittest.TestCase):
 class PiCCompatibilityTests(unittest.TestCase):
     setUp = harness.CommunicationTests.setUp
     tick = harness.CommunicationTests.tick
+
+    def test_isolated_moving_trial_to_central_and_fail_safe(self):
+        sim = self.simulation()
+        frame = np.zeros((480, 640, 3), np.uint8)
+        tracker = pipeline.AngleZoneTracker()
+        decision = pipeline.AngleDecisionRuntime()
+        # Successive command poses must still count distinct inner frames.
+        sequence = ('none', 'visible', 'middle', 'inner', 'inner', 'none')
+        for index, zone in enumerate(sequence):
+            now = 10. + index * .1
+            motion = Motion('moving', (30 + index, 135))
+            tracker.update(frame, motion)
+            masks = {'none': np.zeros((480, 640), bool),
+                     'visible': ~(tracker.danger | tracker.warning),
+                     'middle': tracker.warning, 'inner': tracker.danger}
+            tracker.classify(masks[zone])
+            result = decision.evaluate_trial(tracker, motion, now, now)
+            self.sender.update(result[0], int(zone != 'none'), result[1], result[2],
+                               observed_at=now, signal=decision.signal,
+                               validity_check=lambda: True)
+            self.tick(now)
+            publications = self.client.publish.call_args_list
+            packet_call = next(c for c in publications if c.args[0] == HAND)
+            packet = json.loads(packet_call.args[1])
+            self.assertIsNone(check(packet, SCHEMA[HAND]))
+            self.assertEqual(packet_call.kwargs, {'qos': 0, 'retain': False})
+            self.assertEqual(packet['zone'], zone)
+            self.assertEqual(packet['signal']['inner'], index == 4)
+            self.assertNotIn('offline', [c.args[1] for c in publications
+                                        if c.args[0] == self.sender.STATUS_TOPIC])
+            self.feed_publications(sim)
+            sim.run(.1)
+            if index in (0, 1):
+                self.assertEqual(sim.level, (0, 'safe'))
+            if index == 4:
+                self.assertEqual(sim.level, (3, 'hand_inner'))
+        self.assertTrue(self.sender.online)
+        # Guard failure preserves displayed observation, but vetoes restart.
+        self.sender.invalidate()
+        self.tick(10.6)
+        self.feed_publications(sim)
+        sim.central.cmd_start = True
+        sim.run(.1)
+        self.assertEqual(sim.level, (3, 'hand_inner'))
+        self.tick(12.5)
+        packet = json.loads(self.client.publish.call_args.args[1])
+        self.assertEqual(packet['zone'], 'inner')
+        self.assertTrue(packet['signal']['inner'])
+        self.feed_publications(sim)
+        sim.run(.1)
+        self.assertTrue(self.sender.online)
+        self.assertEqual(sim.level, (3, 'hand_inner'))
+        self.sender._on_disconnect(self.client, None, None, 1, None)
+        sim.run(3.1)
+        self.assertEqual(sim.level, (3, 'device_error'))
+        self.sender._on_connect(self.client, None, None, 0, None)
+        self.tick(12.6)
+        packet = json.loads(self.client.publish.call_args_list[-2].args[1])
+        self.assertTrue(packet['signal']['inner'])
+        self.assertNotIn('START', sim.esp.sent)
+        self.assertNotIn('UNLOCK', sim.esp.sent)
 
     def test_moving_telemetry_and_invalid_gaps_never_allow_c_restart(self):
         sim = self.simulation()

@@ -4,6 +4,14 @@ Pi A는 IMX500 AI 카메라의 손 세그멘테이션 결과와 카메라 지령
 
 운영 대상은 `imx500_angle_integrated_320.py`다. 기존 `--operational`을 유지하며, Pi A는 현재 손 관측·구역 판정·MQTT 송신을 담당한다. 재가동 승인과 정지 잠금은 Pi C/MCU 책임이다. 정상 손 미검출도 none으로 송신하고 online을 유지한다. 이동·추론 만료 등 판정 불가 상태에서도 연결과 heartbeat를 유지하며 기존 `signal.inner=true`로 안전 정지한다. [ANGLE_OPERATION.md](docs/ANGLE_OPERATION.md)에 최종 동작, Pi C 연동 제약과 전원 자동 실행 확인 절차를 정리했다.
 
+롤러 구동 전원을 물리적으로 차단한 상태에서 중앙까지 실제 교차 신호를 검증하려면 아래 별도 시험 옵션을 사용한다. 차단 확인 인자는 하드웨어 인터록이 아니며 중앙이 START/UNLOCK을 허용할 수 있으므로 시험 내내 전원 차단을 유지한다. `--operational` 또는 `--test-mode`와 병용할 수 없다.
+
+```bash
+python3 -m hand.imx500_angle_integrated_320 --isolated-mqtt-trial --confirm-roller-power-isolated --conf 0.75 --opencv-threads 1
+```
+
+기존 MQTT 규격·ONLINE/heartbeat·inner 2프레임 확정·오류 시 정지를 유지한다. 후처리/송신 사이 Motion 변경도 정지한다. [운영 문서 첫 절](docs/ANGLE_OPERATION.md)에 872df06의 모든 강제 위험 경로와 패킷·중앙 대조 절차를 정리했다. 운영 이동 정지는 유지하며 실제 각도/영상 동기화 검증 전 물리 구동을 허용하지 않는다.
+
 ## 시스템 구조
 
 ```text

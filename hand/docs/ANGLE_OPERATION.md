@@ -1,5 +1,72 @@
 # Pi A 최종 운영 정리
 
+## 872df06 기준 — 롤러 전원 차단 MQTT 연동 시험 (2026-12-09)
+
+이 절이 아래 이전 기록의 시험 모드 설명에 우선한다. 기존 기본 로컬 시험과 `--operational`은 유지한다. **롤러 구동 전원을 물리적으로 차단한 상태에서만** 실제 중앙 MQTT로 교차 판정을 보내는 옵션을 추가했다. 실제 카메라 각도와 촬영 영상의 동기화 정확도는 여전히 미검증이다.
+
+### 기준 커밋의 모든 운영 강제 위험 경로
+
+| 진입 경로 | 이동 중 동작과 강제 정지 결과 |
+| --- | --- |
+| `main`: 최초 Motion 검사 | stationary가 아니거나 reason이 있으면 decision 초기화. 정상 moving은 최신 교차 telemetry를 위해 sender 무효화를 미루지만, 그 밖의 오류는 즉시 invalidate한다. |
+| `AngleDecisionRuntime.evaluate` | moving이면 결과 None. 정지해도 구역·후보·추론 나이·중복/역순·자세/보정 변경·안정화 검사를 통과해야 한다. 정지 후 같은 자세 1초 + 새 추론 5프레임이 필요하다. |
+| `main`: moving telemetry 분기 | `result=None`이고 유효한 moving 후보가 있으면 실제 zone/픽셀은 보내되 **signal.inner=True를 직접 지정**한다. none/visible도 위험 신호가 된다. |
+| `main`: 후처리 중 Motion 변경 | 최신 각도로 구역을 다시 계산하지만 운영 판정은 무효다. 최신 상태가 유효한 moving이면 위 직접 강제 신호, 나머지는 sender.invalidate로 간다. |
+| `main`: packet=None | 2초 미만 대기라도 이동·Motion 오류·자세 변경이면 무효화한다. 2초 이상이면 구역도 무효화한다. 대기로 관측 시각을 갱신하지 않는다. |
+| `read_motion` / `AngleZoneTracker` 오류 | Motion 누락·형식 오류·미래/1초 초과 timestamp·unavailable, 영상 크기/마스크 오류, 각도 범위 밖·보간/보정 실패·영상 밖 구역·빈 경고 띠는 유효 관측이 될 수 없다. main의 무효화 또는 예외 종료로 연결된다. |
+| `HandMQTT._run`: validity_check | 정상 stationary 관측도 송신 시 Motion이 달라지거나 stationary가 아니면 무효다. 콜백 예외도 같다. 최근 관측 필드는 보존하고 inner=True로 덮는다. Motion 복귀만으로 복원되지 않는다. |
+| `HandMQTT.invalidate` → `_run` | 관측이 2초 미만이면 zone/손 수/교차 픽셀/middle은 보존하고 inner=True. 계산 실패·안정화 미충족도 이 경로로 정지한다. 새 update만 유효성을 복원한다. |
+| `HandMQTT._run`: fresh=False | 시작·재접속·추론 만료·미래 시각에는 zone=inner, inner=True, 손 수/교차 픽셀=0 대체 패킷. 1초 heartbeat와 ONLINE은 유지한다. |
+| 예외·종료·통신 단절 | finally에서 invalidate→close, 정상 종료 offline. 마지막 위험 패킷 도착은 보장되지 않으므로 단절은 기존 LWT/중앙 수신 timeout으로 정지한다. 재접속 시 이전 SAFE를 버린다. |
+
+중앙은 zone보다 `signal.inner`로 `hand_inner` 위험을 결정한다. 따라서 이동 중 영상/zone은 none/visible인데 중앙은 위험인 현상은 위 정책에 따른 결과다. `camera_tilt.py`는 키/웹 이동·중앙 복귀·시작 시 moving을 Motion 파일에 기록하며 hand 위험 MQTT를 직접 발행하지 않는다. angles는 촬영 순간 실측 자세가 아닌 서보 지령값이다.
+
+호환 `imx500_tape_integrated_320.py`는 legacy로 연결된다. legacy는 이동 자체를 inner로 직접 고정하지 않지만, 이동 중 경계/구역 미확정으로 classify=None이면 sender.invalidate로 정지한다. 추론 공백·종료와 공용 MQTT 시작/만료/재접속 경로도 적용된다. `archive/imx500_zone_overlay_320.py`, `imx500_zone_stream_320.py`도 공용 sender를 사용한다. 보관된 별도 송신기의 픽셀 기반 inner와 2프레임 신호는 실제 교차 판정이다. 이번 시험은 각도 실행기만 사용한다.
+
+### 현장 실행과 검증
+
+1. 롤러 **구동 전원을 물리적으로 차단하고 차단 상태를 유지**한다. 중앙이 START/UNLOCK을 보내도 롤러가 구동될 수 없음을 확인한다. 같은 카메라/MQTT client ID를 쓰는 기존 실행기·자동 실행 서비스와 중복 실행하지 않는다. 서비스의 실행 인자는 변경하지 않는다.
+2. 기존 Pi C·브로커·표시를 사용하고 Pi B/MCU 정상 상태도 확인한다. 저장소 루트의 별도 터미널에서 실행한다.
+
+```bash
+python3 -m hand.camera_tilt
+python3 -m hand.imx500_angle_integrated_320 --isolated-mqtt-trial --confirm-roller-power-isolated --conf 0.75 --opencv-threads 1
+```
+
+시험 옵션은 `--operational`, `--test-mode`와 병용할 수 없다. 차단 확인 인자를 빠뜨리거나 확인 인자만 지정하면 하드웨어 초기화 전에 실패한다. 확인 인자는 작업자의 현장 확인 표시이며, 물리 차단을 검출하는 하드웨어 인터록이 아니다. 기본 실행/`--test-mode`는 계속 네트워크 없는 로컬 시험이다. 부팅 서비스에 시험 인자를 저장하지 않는다.
+
+3. `[ISOLATED MQTT TRIAL]` 및 `[HAND] isolated_mqtt_trial=True, local_trial=False, mqtt_connected=True`를 확인한다. 실제 패킷과 ONLINE도 별도 구독기로 대조한다. 콘솔 signal은 계산 결과이며 송신 직전 guard가 취소할 수 있으므로 **실제 수신 패킷이 최종 대조 대상**이다.
+
+```bash
+mosquitto_sub -h 192.168.10.10 -v -t stillsafe/hand -t stillsafe/status/hand
+```
+
+| 유효한 시험 입력 (이동·정지 공통) | zone / signal | 중앙 확인 (다른 위험 원인 없음) |
+| --- | --- | --- |
+| 손 없음 | none / inner=false, middle=false | hand_inner 원인 해제 |
+| 손이 두 구역 밖 | visible / inner=false, middle=false | hand_inner 원인 없음 |
+| 경고 띠만 교차 | middle / inner=false, middle=true | hand_middle |
+| 위험구역 첫 새 추론 | inner / inner=false | 확정 전; 영상 DANGER와 구별 |
+| 두 번째 연속 위험 교차 | inner / inner=true | hand_inner, 단계 3 정지 |
+| 손 제거 후 재진입 | none/false → inner/false → inner/true | 새 2프레임 확정 |
+| Motion/구역 오류·추론 만료 | inner=true 강제, ONLINE/heartbeat 유지 | 기존 안전 정지 |
+| 실제 MQTT 단절 | LWT offline 또는 중앙 timeout | device_error 정지 |
+
+4. 원본 :8000, 관제 :8001, 수신 seq/ts/zone/signal/픽셀 수, 콘솔 received_at/age_ms/angles/motion_changed 및 중앙 원인·MCU 송신 결과를 함께 기록한다. 정지/이동·방향 반전·중간 각도·경계·가림·여러 손을 대조한다. 중앙은 기존 유지 규칙과 다른 센서 위험 때문에 즉시 단계 0이 되지 않을 수 있다. 첫 inner 프레임도 영상에는 DANGER이므로 2프레임 확정은 signal로 확인한다.
+5. 후처리 중 Motion 변경은 네트워크 시험에서도 무효화한다. 송신 직전 Motion/보정 설정이 관측 당시와 다르거나 읽기 실패하면 공용 sender가 inner=True를 강제한다. 두 프레임 사이의 유효한 지령각 변경은 연속 교차 횟수를 보존하지만 한 프레임 처리/송신 사이 변경은 정합을 보증할 수 없다. 빠른 이동에서 이 보호 때문에 잠깐 위험이 나타날 수 있으며 이를 해제하지 않는다.
+6. 전원을 차단한 채로 추론 2초 이상 중단, Motion 발행 중단/파일 오류/범위 밖 각도, 구역 계산 실패, 브로커 단절·재접속을 시험한다. 장애를 none으로 오인하지 않는지, 계산 장애에서는 ONLINE/정지 heartbeat가 유지되는지 확인한다. 정상 종료 offline과 비정상 종료 LWT도 구분한다. 재접속 직후에는 SAFE를 재사용하지 않아야 한다.
+7. 종료 후 시험 프로세스를 끝내고 기존 운영 명령으로 복귀해 이동 중 none/visible에도 inner=true가 유지됨을 전원 차단 상태에서 재확인한다. 실제 각도/영상 동기화, 경계 오차·누락률·전체 정지 지연, 중앙/MCU 잠금·리셋·재가동 조건 검증 전에는 물리 구동을 허용하지 않는다.
+
+시험은 기존 evaluate_trial의 교차 판정·inner 2프레임 확정과 공용 MQTT를 조합한다. 모델, Confidence 기본값 0.75, 마스크 복원, 보간/설치 보정, 필드, 데이터 QoS 0/non-retain, status QoS 1/retain, LWT, 1초 heartbeat, 2초 만료를 유지한다. false 신호가 실제 중앙에 전달되므로 **중앙이 재가동 요청을 허용할 수 있다**. CLI 인자는 이를 차단하는 장치가 아니므로 물리 차단이 필수다.
+
+운영 `--operational`의 이동 강제 정지·정지 후 1초+5프레임·송신 직전 stationary 검사는 유지한다. 이번 시험 결과만으로 운영 안전 조건을 해제하지 않는다.
+
+### PC 검증 결과
+
+추가 4개 테스트 통과: CLI/API 오사용 차단, 실행기의 이동 none/visible/inner 및 송신 guard, Motion/각도/추론/후처리 오류, 공용 sender→기존 Pi C 시뮬레이션의 연속 교차/ONLINE/만료/단절·재접속 정지. 하드웨어·네트워크는 대역으로 실제 장비/브로커/릴레이 검증은 수행하지 않았다.
+
+전체 탐색은 기준 872df06의 변경 대상 Python 소스·테스트를 메모리에서 복원한 결과와 비교했다. 기준 125개, 수정 후 129개이며 동일한 기존 실패 12건(하위 테스트 포함)과 원본 JPEG 누락 오류 9건이 남는다. 신규 실패는 없지만 전체 통과는 아니다. 기존 기대값이나 사진 검증 조건을 완화하지 않았다.
+
 ## 2026-12-09 이동 정책 검토 및 로컬 교차 판정 시험
 
 이번 변경은 기존 기본값인 `--test-mode`에만 교차 기반 판정 신호를 추가한다. 아래 이전 기록 중 시험 모드의 판정 비활성 설명은 이 절로 대체한다. `--operational`의 이동 강제 정지, 정지 후 1초+새 추론 5프레임, 송신 직전 Motion 검사, ONLINE/heartbeat, 만료 시 안전 정지는 유지한다. 공용 MQTT 송신기와 통신 규격은 수정하지 않았다.

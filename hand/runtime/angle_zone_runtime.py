@@ -150,10 +150,10 @@ class AngleDecisionRuntime:
         self.observation_valid = False
 
     def evaluate_trial(self, tracker, motion, received_at, now):
-        """Local trial only: current overlap across moving/changing command poses.
+        """Trial overlap across moving/changing command poses.
 
         This bypasses operational settling, never the source/geometry checks.
-        The caller must use the existing network-free test transport.
+        The caller must use local transport or an explicitly power-isolated MQTT trial.
         """
         if (motion.state not in ("stationary", "moving") or motion.reason
                 or motion.angles is None or not tracker.zones.valid
@@ -174,7 +174,7 @@ class AngleDecisionRuntime:
         self.inner_streak = self.inner_streak + 1 if danger_pixels else 0
         self.signal = {"inner": self.inner_streak >= self.INNER_CONFIRM_FRAMES,
                        "middle": warning_pixels > 0}
-        self.reason = "LOCAL TRIAL / NO CONTROL"
+        self.reason = "TRIAL / PHYSICAL ALIGNMENT UNVERIFIED"
         return self.observation
 
     def evaluate(self, tracker, frame, motion, received_at, now):
