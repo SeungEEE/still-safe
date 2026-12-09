@@ -169,6 +169,32 @@ class PiCCompatibilityTests(unittest.TestCase):
     setUp = harness.CommunicationTests.setUp
     tick = harness.CommunicationTests.tick
 
+    def test_moving_telemetry_and_invalid_gaps_never_allow_c_restart(self):
+        sim = self.simulation()
+        for index, zone in enumerate(('none', 'visible', 'middle', 'inner', 'none')):
+            now = 10. + index * .1
+            self.sender.update(zone, int(zone != 'none'), int(zone == 'inner'),
+                               int(zone == 'middle'), observed_at=now,
+                               signal={'inner': True, 'middle': zone == 'middle'})
+            self.tick(now)
+            self.feed_publications(sim)
+            sim.central.cmd_start = True
+            sim.run(.1)
+            self.assertEqual(sim.level, (3, 'hand_inner'))
+            self.sender.invalidate()
+            self.tick(now + .05)
+            self.feed_publications(sim)
+            sim.central.cmd_start = True
+            sim.run(.1)
+            self.assertEqual(sim.level, (3, 'hand_inner'))
+        self.tick(now + 2.)
+        self.feed_publications(sim)
+        sim.central.cmd_start = True
+        sim.run(.1)
+        self.assertEqual(sim.level, (3, 'hand_inner'))
+        self.assertNotIn('START', sim.esp.sent)
+        self.assertNotIn('UNLOCK', sim.esp.sent)
+
     def test_operational_transport_keeps_existing_pi_c_contract(self):
         self.client.connect_async.assert_called_with('192.168.10.10', 1883, keepalive=5)
         self.client.will_set.assert_called_with('stillsafe/status/hand', 'offline', qos=1, retain=True)

@@ -129,6 +129,74 @@ class AngleMQTTTests(unittest.TestCase):
     setUp = harness.CommunicationTests.setUp
     tick = harness.CommunicationTests.tick
 
+    def test_moving_invalidation_keeps_young_telemetry_and_stop(self):
+        self.sender.connected.set()
+        for zone, hands, danger, warning in (('none', 0, 0, 0),
+                                             ('visible', 1, 0, 0),
+                                             ('middle', 1, 0, 3),
+                                             ('inner', 1, 4, 3)):
+            with self.subTest(zone=zone):
+                self.client.publish.reset_mock()
+                for index in range(20):
+                    now = 10. + index / 15.
+                    self.sender.update(zone, hands, danger, warning,
+                                       signal={'inner': True, 'middle': warning > 0},
+                                       observed_at=now)
+                    self.tick(now)
+                    self.sender.invalidate()  # brief Motion/read/wait gap
+                    self.tick(now + .01)
+                packets = [json.loads(c.args[1]) for c in self.client.publish.call_args_list
+                           if c.args[0] == self.sender.DATA_TOPIC]
+                self.assertTrue(packets)
+                self.assertLessEqual(len(packets), 2)
+                for packet in packets:
+                    self.assertEqual((packet['zone'], packet['hands'],
+                                      packet['danger_pixels'], packet['warning_pixels']),
+                                     (zone, hands, danger, warning))
+                    self.assertTrue(packet['signal']['inner'])
+                    self.assertIsNone(check(packet, SCHEMA[self.sender.DATA_TOPIC]))
+                self.assertTrue(self.sender.online)
+                self.assertAlmostEqual(self.sender.latest[0], now)
+                self.tick(now + 2.)
+                expired = json.loads(self.client.publish.call_args.args[1])
+                self.assertEqual(expired['zone'], 'inner')
+                self.assertEqual(expired['hands'], 0)
+                self.assertTrue(expired['signal']['inner'])
+                self.assertIsNone(self.sender.latest)
+                self.assertTrue(self.sender.online)
+
+    def test_invalid_guard_cannot_revive_safe_without_new_observation(self):
+        for guard in (Mock(return_value=False), Mock(side_effect=ValueError)):
+            with self.subTest(guard=guard):
+                self.sender._on_connect(self.client, None, None, 0, None)
+                self.sender.update('visible', 1, 0, 0, observed_at=10.,
+                                   validity_check=guard)
+                self.tick(10.)
+                packet = json.loads(self.client.publish.call_args_list[-2].args[1])
+                self.assertEqual(packet['zone'], 'visible')
+                self.assertTrue(packet['signal']['inner'])
+                guard.side_effect = None
+                guard.return_value = True  # returning to old pose is insufficient
+                self.tick(11.)
+                packet = json.loads(self.client.publish.call_args.args[1])
+                self.assertTrue(packet['signal']['inner'])
+                self.sender.update('none', 0, 0, 0, observed_at=11.1,
+                                   validity_check=guard)
+                self.tick(11.1)
+                packet = json.loads(self.client.publish.call_args.args[1])
+                self.assertFalse(packet['signal']['inner'])
+                self.sender.invalidate()
+                self.tick(11.15)
+                packet = json.loads(self.client.publish.call_args.args[1])
+                self.assertEqual(packet['zone'], 'none')
+                self.assertTrue(packet['signal']['inner'])
+                self.sender._on_connect(self.client, None, None, 0, None)
+                self.assertIsNone(self.sender.latest)
+                self.tick(11.2)
+                packet = json.loads(self.client.publish.call_args_list[-2].args[1])
+                self.assertEqual(packet['zone'], 'inner')
+                self.assertTrue(packet['signal']['inner'])
+
     def test_status_enqueue_failures_are_retried_without_false_local_online(self):
         self.sender.connected.set()
         with patch.object(mqtt_runtime.time, 'monotonic', return_value=10.):

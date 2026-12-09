@@ -46,6 +46,7 @@ class HandMQTT:
         self.last_sent = 0.0
         self.online = False
         self.validity_check = None
+        self.decision_valid = False
         self.last_signal = None
 
         if test_mode:
@@ -80,6 +81,7 @@ class HandMQTT:
             # Require new inference after reconnect, even if old data is young.
             self.latest = None
             self.validity_check = None
+            self.decision_valid = False
             self.online = False
             self.last_zone = None
             self.last_signal = None
@@ -94,6 +96,7 @@ class HandMQTT:
         with self.lock:
             self.latest = None
             self.validity_check = None
+            self.decision_valid = False
             self.online = False
             self.last_zone = self.last_signal = None
         print("[MQTT] 연결 종료 — 자동 재연결 대기", flush=True)
@@ -118,12 +121,15 @@ class HandMQTT:
         with self.lock:
             self.latest = (time.monotonic() if observed_at is None else observed_at, data)
             self.validity_check = validity_check
+            self.decision_valid = True
         self.wake.set()
 
     def invalidate(self):
         """구역 미확정·추론 중단 시 과거의 SAFE를 다시 전송하지 않게 한다."""
         with self.lock:
-            self.latest = None
+            # Keep young observation fields for display, never their permission
+            # to clear a stop. Only update() can restore decision validity.
+            self.decision_valid = False
             self.validity_check = None
         self.wake.set()
 
@@ -147,15 +153,16 @@ class HandMQTT:
                     self.latest is not None
                     and 0 <= now - self.latest[0] < self.STALE_SEC
                 )
-                if fresh and self.validity_check is not None:
+                if fresh and self.decision_valid and self.validity_check is not None:
                     try:
-                        fresh = self.validity_check() is True
+                        self.decision_valid = self.validity_check() is True
                     except Exception:
-                        fresh = False
+                        self.decision_valid = False
 
                 if not fresh:
                     self.latest = None
                     self.validity_check = None
+                    self.decision_valid = False
                     # No old SAFE may survive expiry, pose changes or reconnect.
                     # Pi C already blocks restart on signal.inner, independently
                     # of zone. No new wire fields or decision states are needed.
@@ -166,6 +173,10 @@ class HandMQTT:
                     }
                 else:
                     _, data = self.latest
+                    if not self.decision_valid:
+                        # Invalid control does not imply an observed inner hand.
+                        # Preserve the original age/zone/counts; force only stop.
+                        data = {**data, "signal": {**data["signal"], "inner": True}}
                 changed = (data["zone"] != self.last_zone
                            or data["signal"] != self.last_signal)
                 if not changed and now - self.last_sent < self.HEARTBEAT_SEC:
