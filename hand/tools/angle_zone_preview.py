@@ -5,7 +5,7 @@ arrays use the same OpenCV byte ordering as the existing integrated camera.
 """
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -42,9 +42,11 @@ class Motion:
     state: str = "unavailable"
     angles: tuple | None = None
     reason: str = ""
+    timestamp: float | None = field(default=None, compare=False, repr=False)
 
 
 _motion_cache = {}  # one latest atomic file generation; no polling delay
+_motion_cache_lock = threading.Lock()
 
 
 def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
@@ -54,9 +56,9 @@ def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
         stat = path.stat()
         key = (str(path.absolute()), stat.st_dev, stat.st_ino,
                stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
-        if key in _motion_cache:
-            data = _motion_cache[key]
-        else:
+        with _motion_cache_lock:
+            data = _motion_cache.get(key)
+        if data is None:
             with path.open(encoding="utf-8") as source:
                 opened = os.fstat(source.fileno())
                 data = json.load(source)
@@ -71,8 +73,9 @@ def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
                     (stat.st_ino, stat.st_mtime_ns, stat.st_size)
                     and (after.st_ino, after.st_mtime_ns, after.st_ctime_ns, after.st_size) ==
                     (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)):
-                _motion_cache.clear()
-                _motion_cache[key] = data
+                with _motion_cache_lock:
+                    _motion_cache.clear()
+                    _motion_cache[key] = data
         if not isinstance(data, dict):
             raise ValueError("motion must be an object")
         state = data.get("state")
@@ -83,18 +86,19 @@ def read_motion(path=MOTION_FILE, *, now=None, timeout=1.0):
             raise ValueError("invalid timestamp")
         age = (time.time() if now is None else now) - stamp
         if not 0 <= age <= timeout:
-            return Motion(state, reason="stale/future motion timestamp")
+            return Motion(state, reason="stale/future motion timestamp", timestamp=stamp)
         if state == "unavailable":
-            return Motion(state, reason="motor unavailable")
+            return Motion(state, reason="motor unavailable", timestamp=stamp)
         angles = data.get("angles")
         if not isinstance(angles, dict):
             raise ValueError("missing angles object")
         position = (angles.get("pan"), angles.get("tilt"))
         if not all(finite_number(v) for v in position):
             raise ValueError("pan/tilt must be finite numbers")
-        return Motion(state, position)
+        return Motion(state, position, timestamp=stamp)
     except (OSError, UnicodeError, ValueError, TypeError, OverflowError) as exc:
-        _motion_cache.clear()
+        with _motion_cache_lock:
+            _motion_cache.clear()
         return Motion(reason=f"motion read error: {exc}")
 
 

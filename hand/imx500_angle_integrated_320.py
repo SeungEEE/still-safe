@@ -27,9 +27,10 @@ MODEL = "/home/linux/models/imx500/v5_320/packaged/network.rpk"
 
 class CameraWorker:
     """촬영 요청은 반드시 해제하고, 추론 결과는 최신 한 건만 공유한다."""
-    def __init__(self, camera, device):
+    def __init__(self, camera, device, *, motion_file=None):
         self.camera = camera
         self.device = device
+        self.motion_file = motion_file
         self.condition = threading.Condition()
         self.stop_event = threading.Event()
         self.latest_frame = None
@@ -52,9 +53,13 @@ class CameraWorker:
             while not self.stop_event.is_set():
                 request = self.camera.capture_request()
                 try:
+                    received_at = time.monotonic() if self.motion_file is not None else None
                     # 추론 출력이 없어도 영상은 계속 갱신한다.
-                    frame = request.make_array("main").copy()
                     outputs = self.device.get_outputs(request.get_metadata())
+                    if outputs is not None and received_at is not None:
+                        motion = read_motion(self.motion_file)
+                        motion_sampled_at = time.monotonic()
+                    frame = request.make_array("main").copy()
                     if outputs is not None:
                         outputs = [
                             np.array(output, copy=True) for output in outputs
@@ -66,7 +71,11 @@ class CameraWorker:
                     self.latest_frame = frame
                     if outputs is not None:
                         # 밀린 결과를 쌓지 않고 최신 결과만 보관한다.
-                        self.packet = (outputs, frame, time.monotonic())
+                        if received_at is None:
+                            self.packet = (outputs, frame, time.monotonic())
+                        else:
+                            # Keep the receipt-time command sample with this output.
+                            self.packet = (outputs, frame, received_at, motion, motion_sampled_at)
                         self.version += 1
                     self.condition.notify_all()
 
@@ -192,22 +201,11 @@ def trial_motion_problem(motion):
     return None
 
 
-def trial_motion_change(expected, actual):
-    problem = trial_motion_problem(actual) or trial_motion_problem(expected)
-    if problem:
-        cause = f"motion_invalid ({problem})"
-    elif expected.state != actual.state:
-        cause = "motion_state_changed"
-    else:
-        cause = "command_angles_changed"
-    return f"{cause} expected={expected!r} actual={actual!r}"
-
-
-def trial_publish_check(motion_file, expected, settings):
+def trial_publish_check(motion_file, settings):
     """Return literal True for acceptance or the reason for a rejected observation."""
     actual = read_motion(motion_file)
-    if actual != expected:
-        return trial_motion_change(expected, actual)
+    if problem := trial_motion_problem(actual):
+        return f"motion_invalid ({problem}) actual={actual!r}"
     actual_settings = correction_settings()
     if actual_settings != settings:
         return f"correction_changed expected={settings!r} actual={actual_settings!r}"
@@ -516,7 +514,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
         time.sleep(3)
         sender = HandMQTT(test_mode=test_mode and not isolated_mqtt_trial,
                           **({"trace_validity": True} if isolated_mqtt_trial else {}))
-        worker = CameraWorker(picam2, imx500)
+        worker = CameraWorker(picam2, imx500,
+                              motion_file=motion_file if isolated_mqtt_trial else None)
         worker.start()
         preview = PreviewWorker(worker, fps=30)
         preview.start()
@@ -566,10 +565,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 if not expired:
                     waiting_motion = read_motion(motion_file)
                     if isolated_mqtt_trial:
-                        # The MQTT worker checks this trial observation's Motion
-                        # and original inference age even during a short wait.
-                        if (decisions.observation_valid and waiting_motion == current_motion
-                                and not waiting_motion.reason):
+                        waiting_problem = trial_motion_problem(waiting_motion)
+                        if decisions.observation_valid and not waiting_problem:
                             continue
                     elif (waiting_motion.state == "stationary"
                           and not waiting_motion.reason
@@ -579,12 +576,10 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                 if isolated_mqtt_trial:
                     if expired:
                         cause = "inference_wait_timeout"
-                    elif decisions.observation_valid:
-                        cause = trial_motion_change(current_motion, waiting_motion)
+                    elif waiting_problem:
+                        cause = f"motion_invalid ({waiting_problem}) actual={waiting_motion!r}"
                     else:
-                        problem = trial_motion_problem(waiting_motion)
-                        cause = (f"motion_invalid ({problem}) actual={waiting_motion!r}" if problem
-                                 else "no_valid_observation")
+                        cause = "no_valid_observation"
                     reason = f"inference_wait: {cause}"
                     print(f"[HAND] invalidated={reason} wait_ms={(now - last_output) * 1000:.1f}",
                           flush=True)
@@ -599,12 +594,15 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                     empty = np.zeros(last_frame.shape[:2], dtype=bool)
                     preview.submit(last_frame, empty, np.empty((0, 4)), [], tracker, None)
                 continue
-            last_output = now
-            outputs, frame, received_at = packet
+            outputs, frame, received_at = packet[:3]
+            last_output = received_at if isolated_mqtt_trial else now
             last_frame = frame
             started = time.perf_counter()
 
-            motion = read_motion(motion_file)
+            if isolated_mqtt_trial:
+                motion, motion_sampled_at = packet[3:]
+            else:
+                motion = read_motion(motion_file)
             if not test_mode and (motion.state != "stationary" or motion.reason):
                 decisions.invalidate("MOTION UNAVAILABLE OR MOVING")
                 if motion.state != "moving" or motion.reason:
@@ -621,13 +619,14 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
 
             current_motion = read_motion(motion_file)
             motion_recheck_end = time.perf_counter()
-            if current_motion != motion:
+            motion_changed = current_motion != motion
+            if motion_changed and not isolated_mqtt_trial:
                 # Display newest expected geometry instead of flashing blank.
                 # This frame's hand mask cannot certify a changed camera pose.
                 tracker.update(frame, current_motion, now)
                 zone_timings.append((tracker.geometry_ms, tracker.mask_ms))
                 tracker.mode += " / MOTION CHANGED DURING POSTPROCESS"
-            motion_changed = current_motion != motion
+            observation_motion = motion if isolated_mqtt_trial else current_motion
             recheck_zone_end = time.perf_counter()
             now = time.monotonic()
             if now - received_at >= decisions.SOURCE_TIMEOUT:
@@ -636,14 +635,14 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             tracker.classify(mask)
             overlap_end = time.perf_counter()
             trial_reason = None
-            if isolated_mqtt_trial and motion_changed:
-                trial_reason = f"postprocess_motion: {trial_motion_change(motion, current_motion)}"
+            if isolated_mqtt_trial and (problem := trial_motion_problem(current_motion)):
+                trial_reason = f"postprocess: motion_invalid ({problem}) actual={current_motion!r}"
                 decisions.invalidate(trial_reason)
                 result = None
             elif test_mode:
                 # Local and physically isolated MQTT trials share overlap and
                 # confirmation; operational gates stay below.
-                result = decisions.evaluate_trial(tracker, current_motion,
+                result = decisions.evaluate_trial(tracker, observation_motion,
                                                   received_at, now)
             elif motion_changed:
                 decisions.invalidate("MOTION CHANGED DURING POSTPROCESS")
@@ -661,9 +660,8 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                            if current_motion.state == "moving" else None)
             if test_mode and result is not None:
                 zone, danger_pixels, warning_pixels = result
-                guard = ({"validity_check": lambda expected=current_motion,
-                          settings=correction_settings(): trial_publish_check(
-                              motion_file, expected, settings)} if isolated_mqtt_trial else {})
+                guard = ({"validity_check": lambda settings=tracker.applied_corrections:
+                          trial_publish_check(motion_file, settings)} if isolated_mqtt_trial else {})
                 sender.update(zone, len(keep), danger_pixels, warning_pixels,
                               signal=decisions.signal, observed_at=received_at, **guard)
             elif result is None and moving_zone is not None and not test_mode:
@@ -680,8 +678,10 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
                     if not 0 <= now - received_at < decisions.SOURCE_TIMEOUT:
                         detail = ("inference_timestamp_in_future" if now < received_at
                                   else "inference_output_stale")
-                    elif problem := trial_motion_problem(current_motion):
-                        detail = f"motion_invalid ({problem}) actual={current_motion!r}"
+                    elif trial_reason is not None:
+                        detail = None
+                    elif problem := trial_motion_problem(motion):
+                        detail = f"motion_invalid ({problem}) frame_motion={motion!r}"
                     elif not tracker.zones.valid or tracker.candidate is None:
                         detail = f"zone_or_mask_invalid ({tracker.mode})"
                     else:
@@ -708,7 +708,7 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             stage_times["overlap only"].append((overlap_end - classify_started) * 1000)
             stage_times["decision gate"].append((classify_end - overlap_end) * 1000)
             stage_times["motion recheck"].append((motion_recheck_end - mask_end) * 1000)
-            if motion_changed:
+            if motion_changed and not isolated_mqtt_trial:
                 stage_times["zone rebuild after recheck"].append(
                     (recheck_zone_end - motion_recheck_end) * 1000)
             stage_times["motion read"].append(
@@ -745,7 +745,11 @@ def main(*, calibration=DEFAULT_PATH, motion_file=MOTION_FILE, test_mode=True,
             state = (tracker.mode, None if result is None else result[0])
             if test_mode or state != previous or now - last_log >= 1:
                 trace = f" | invalidated={trial_reason}" if trial_reason else ""
-                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()} | local_trial={test_mode and not isolated_mqtt_trial} | isolated_mqtt_trial={isolated_mqtt_trial} | motion={current_motion.state} | angles={current_motion.angles} | motion_changed={motion_changed} | received_at={received_at:.6f} | age_ms={(now - received_at) * 1000:.1f}{trace}",
+                if isolated_mqtt_trial:
+                    trace += (f" | motion_timestamp={motion.timestamp}"
+                              f" | motion_sample_ms={(motion_sampled_at - received_at) * 1000:.1f}"
+                              f" | live_motion={current_motion.state} | live_angles={current_motion.angles}")
+                print(f"[HAND] {tracker.mode} | result={result} | signal={decisions.signal} | candidate={tracker.candidate} | hands={len(keep)} | observation_valid={decisions.observation_valid} | mqtt_connected={sender.connected.is_set()} | local_trial={test_mode and not isolated_mqtt_trial} | isolated_mqtt_trial={isolated_mqtt_trial} | motion={observation_motion.state} | angles={observation_motion.angles} | motion_changed={motion_changed} | received_at={received_at:.6f} | age_ms={(now - received_at) * 1000:.1f}{trace}",
                       flush=True)
                 previous, last_log = state, now
             elapsed = ended - perf_start

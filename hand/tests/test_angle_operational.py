@@ -17,6 +17,29 @@ from common.messages import SCHEMA, check
 
 
 class OperationalRunnerTests(unittest.TestCase):
+    def test_camera_worker_pairs_motion_with_the_output_request(self):
+        camera, device = Mock(), Mock()
+        worker = pipeline.CameraWorker(camera, device, motion_file='trial-motion')
+        requests = [Mock(), Mock()]
+        camera.capture_request.side_effect = requests
+        for request in requests:
+            request.make_array.return_value = np.zeros((480, 640, 3), np.uint8)
+        requests[1].release.side_effect = worker.stop_event.set
+        inference = outputs()
+        device.get_outputs.side_effect = [inference, None]
+        motion = Motion('moving', (30, 135), timestamp=100.)
+        with patch.object(pipeline, 'read_motion', return_value=motion) as read, \
+             patch.object(pipeline.time, 'monotonic', side_effect=[9., 10., 10.01, 10.02, 10.03, 10.04]):
+            worker.run()
+        self.assertIsNone(worker.error)
+        read.assert_called_once_with('trial-motion')
+        self.assertEqual(worker.version, 1)
+        self.assertEqual(worker.packet[2:], (10., motion, 10.01))
+        self.assertIs(worker.packet[3], motion)
+        self.assertIsNot(worker.packet[1], worker.latest_frame)
+        for request in requests:
+            request.release.assert_called_once_with()
+
     def run_pipeline(self, *, test_mode=False, fault=None, isolated_mqtt_trial=False):
         sender, worker, preview, camera, device = [Mock() for _ in range(5)]
         sender.connected = types.SimpleNamespace(is_set=lambda: True)
@@ -24,7 +47,7 @@ class OperationalRunnerTests(unittest.TestCase):
         timeline = (10., 10.25, 10.5, 10.75, 11., 11.1, 11.2)
         if fault == 'interrupted':
             timeline = timeline[:-1] + (13.2,)
-        if fault in ('wait', 'wait_moving'):
+        if fault in ('wait', 'wait_moving', 'wait_motion_fault'):
             timeline += (11.3,)
         if fault == 'return_to_same_pose':
             timeline += (11.5, 11.75, 12., 12.25, 12.5, 12.6)
@@ -37,7 +60,12 @@ class OperationalRunnerTests(unittest.TestCase):
             reads[0] += 1
             if clock[0] == 11.2:
                 if fault == 'postprocess_angles':
-                    return Motion('moving', (30 + (reads[0] % 2 == 0), 135))
+                    tilt = 122.0650953054428 if reads[0] % 2 else 120.56601778507232
+                    return Motion('moving', (42.59583935737607, tilt))
+                if (fault == 'wait_motion_fault'
+                        or (fault == 'postprocess_motion_fault' and reads[0] % 2 == 0)
+                        or (fault == 'capture_motion_fault' and reads[0] % 2 == 1)):
+                    return Motion('moving', reason='stale/future motion timestamp')
                 if fault in ('moving', 'moving_clear', 'moving_visible', 'return_to_same_pose', 'wait_moving'):
                     return Motion('moving', (30, 135))
                 if fault == 'missing':
@@ -58,12 +86,14 @@ class OperationalRunnerTests(unittest.TestCase):
             if clock[0] == 11.2:
                 if fault == 'exception':
                     raise RuntimeError('camera failed')
-                if fault in ('wait', 'wait_moving'):
+                if fault in ('wait', 'wait_moving', 'wait_motion_fault'):
                     return None
             received = clock[0] - (3 if fault == 'stale' and clock[0] == 11.2 else 0)
             inference = outputs()
             if fault == 'no_hands' or (fault in ('clear', 'moving_clear') and clock[0] == 11.2):
                 inference[1][:] = 0
+            if isolated_mqtt_trial:
+                return inference, frame, received, read(), clock[0]
             return inference, frame, received
 
         options = dict(test_mode=test_mode)
@@ -152,11 +182,12 @@ class OperationalRunnerTests(unittest.TestCase):
                 for motion, reason in (
                         (Motion(), 'motion_invalid'),
                         (Motion('moving', reason='stale/future motion timestamp'), 'motion_invalid'),
-                        (Motion('moving', (66, 135)), 'angles outside calibration range'),
-                        (Motion('moving', (31, 135)), 'command_angles_changed'),
-                        (Motion('stationary', (30, 135)), 'motion_state_changed')):
+                        (Motion('moving', (66, 135)), 'angles outside calibration range')):
                     with patch.object(pipeline, 'read_motion', return_value=motion):
                         self.assertIn(reason, guard())
+                for motion in (Motion('moving', (31, 135)), Motion('stationary', (30, 135))):
+                    with patch.object(pipeline, 'read_motion', return_value=motion):
+                        self.assertIs(guard(), True)
                 with patch.object(pipeline, 'read_motion', return_value=Motion('moving', (30, 135))), \
                      patch.object(pipeline, 'correction_settings', return_value=()):
                     self.assertIn('correction_changed', guard())
@@ -170,18 +201,34 @@ class OperationalRunnerTests(unittest.TestCase):
                 ('mask', 'zone_or_mask_invalid (INVALID HAND MASK)'),
                 ('stale', 'inference_output_stale'),
                 ('interrupted', 'inference_wait_timeout'),
-                ('postprocess', 'postprocess_motion: motion_state_changed'),
-                ('postprocess_angles', 'postprocess_motion: command_angles_changed'),
-                ('wait_moving', 'inference_wait: motion_state_changed'),
+                ('postprocess_motion_fault', 'postprocess: motion_invalid'),
+                ('capture_motion_fault', 'frame_motion='),
+                ('wait_motion_fault', 'inference_wait: motion_invalid'),
                 ('exception', 'pipeline_exception')):
             with self.subTest(fault=fault):
                 sender, _ = self.run_pipeline(test_mode=True, fault=fault,
                                               isolated_mqtt_trial=True)
-                self.assertEqual(sender.update.call_count, 7 if fault == 'wait_moving' else 6)
-                if fault == 'wait_moving':
-                    self.assertFalse(sender.update.call_args.kwargs['signal']['inner'])
+                self.assertEqual(sender.update.call_count, 7 if fault == 'wait_motion_fault' else 6)
                 self.assertIn('invalidate', [c[0] for c in sender.method_calls[6:]])
                 self.assertTrue(any('invalidated=' in line and reason in line for line in self.logs))
+
+    def test_isolated_trial_keeps_frame_geometry_through_motion_changes(self):
+        for fault, angles in (('postprocess', (30, 135)),
+                              ('postprocess_angles', (42.59583935737607, 122.0650953054428))):
+            with self.subTest(fault=fault):
+                sender, preview = self.run_pipeline(test_mode=True, fault=fault,
+                                                    isolated_mqtt_trial=True)
+                self.assertEqual(sender.update.call_count, 7)
+                self.assertEqual(sender.update.call_args.kwargs['observed_at'], 11.2)
+                self.assertEqual(preview.submit.call_args.args[4].angles, angles)
+                self.assertTrue(any('motion_changed=True' in line and 'live_angles=' in line
+                                    for line in self.logs))
+                self.assertEqual(sender.invalidate.call_count, 1)  # shutdown only
+
+        sender, _ = self.run_pipeline(test_mode=True, fault='wait_moving',
+                                      isolated_mqtt_trial=True)
+        self.assertEqual(sender.update.call_count, 7)
+        self.assertEqual(sender.invalidate.call_count, 1)
 
     def test_operational_settle_confirmation_and_current_clear(self):
         sender, preview = self.run_pipeline(fault='clear')
@@ -275,9 +322,17 @@ class PiCCompatibilityTests(unittest.TestCase):
         with patch('builtins.print') as log:
             self.sender.update('none', 0, 0, 0, observed_at=10., validity_check=lambda: True)
             self.tick(10.)
+            settings = pipeline.correction_settings()
             self.sender.update('none', 0, 0, 0, observed_at=10.1,
-                               validity_check=lambda: 'command_angles_changed')
-            self.tick(10.13)
+                               validity_check=lambda: pipeline.trial_publish_check(None, settings))
+            before = self.client.publish.call_count
+            actual = Motion('moving', (42.59583935737607, 120.56601778507232))
+            with patch.object(pipeline, 'read_motion', return_value=actual):
+                self.tick(10.13)
+            self.assertTrue(self.sender.decision_valid)
+            self.assertEqual(self.client.publish.call_count, before)
+            with patch.object(pipeline, 'read_motion', return_value=Motion()):
+                self.tick(10.14)
             rejected = json.loads(self.client.publish.call_args.args[1])
             self.assertEqual((rejected['zone'], rejected['signal']['inner']), ('none', True))
             count = self.client.publish.call_count
@@ -291,7 +346,7 @@ class PiCCompatibilityTests(unittest.TestCase):
                                validity_check=Mock(side_effect=OSError('read failed')))
             self.tick(12.3)
         logs = [c.args[0] for c in log.call_args_list]
-        self.assertTrue(any('validity_check: command_angles_changed' in line
+        self.assertTrue(any('validity_check: motion_invalid' in line
                             and 'received_at=10.100000' in line for line in logs))
         self.assertTrue(any('seq=1' in line and 'observed_inner=False' in line
                             and "sent_signal={'inner': True" in line for line in logs))

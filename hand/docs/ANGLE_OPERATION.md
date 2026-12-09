@@ -1,8 +1,10 @@
 # Pi A 최종 운영 정리
 
-## 872df06 기준 — 롤러 전원 차단 MQTT 연동 시험 (2026-12-09)
+## 롤러 전원 차단 MQTT 연동 시험
 
-이 절이 아래 이전 기록의 시험 모드 설명에 우선한다. 기존 기본 로컬 시험과 `--operational`은 유지한다. **롤러 구동 전원을 물리적으로 차단한 상태에서만** 실제 중앙 MQTT로 교차 판정을 보내는 옵션을 추가했다. 실제 카메라 각도와 촬영 영상의 동기화 정확도는 여전히 미검증이다.
+이 절이 아래 이전 기록의 시험 모드 설명에 우선한다. **롤러 구동 전원을 물리적으로 차단한 상태에서만** 실제 중앙 MQTT로 교차 판정을 보낸다. Pi A에서 5b05096을 시험했을 때 후처리·추론 대기·송신 시점의 지령각을 관측 당시 값과 비교하는 로직이 정상 이동을 무효화했다. 새 프레임이 교차 판정을 갱신하고 이후 지령 변경이 이를 다시 무효화할 때, 최근 `zone=none`을 보존한 채 `inner=true`가 반복될 수 있었다.
+
+전원 차단 시험에서 수신 스레드는 추론 출력이 있는 카메라 요청의 `received_at`을 단조 시계로 기록하고, 수신 직후 읽은 Motion을 영상·출력과 함께 최신 한 건으로 넘긴다. 판정 스레드는 그 Motion으로 교차와 표시를 계산한다. 후처리·추론 대기·MQTT 검사에서 읽는 최신 Motion은 상태 및 지령 범위의 유효성 확인에 쓴다. MQTT 검사는 판정에 사용한 보정 설정과 관측 만료도 확인한다. Motion 파일은 약 100ms 주기로 갱신되는 지령값을 담으므로, 이 방식의 영상과 각도 대응은 수신 시점의 근사다. 촬영 순간의 실측 각도와 서보 응답 지연은 현장에서 검증해야 한다.
 
 ### 기준 커밋의 모든 운영 강제 위험 경로
 
@@ -53,7 +55,7 @@ mosquitto_sub -h 192.168.10.10 -v -t stillsafe/hand -t stillsafe/status/hand
 | 실제 MQTT 단절 | LWT offline 또는 중앙 timeout | device_error 정지 |
 
 4. 원본 :8000, 관제 :8001, 수신 seq/ts/zone/signal/픽셀 수, 콘솔 received_at/age_ms/angles/motion_changed 및 중앙 원인·MCU 송신 결과를 함께 기록한다. 정지/이동·방향 반전·중간 각도·경계·가림·여러 손을 대조한다. 중앙은 기존 유지 규칙과 다른 센서 위험 때문에 즉시 단계 0이 되지 않을 수 있다. 첫 inner 프레임도 영상에는 DANGER이므로 2프레임 확정은 signal로 확인한다.
-5. 후처리 중 Motion 변경은 네트워크 시험에서도 무효화한다. 송신 직전 Motion/보정 설정이 관측 당시와 다르거나 읽기 실패하면 공용 sender가 inner=True를 강제한다. 두 프레임 사이의 유효한 지령각 변경은 연속 교차 횟수를 보존하지만 한 프레임 처리/송신 사이 변경은 정합을 보증할 수 없다. 빠른 이동에서 이 보호 때문에 잠깐 위험이 나타날 수 있으며 이를 해제하지 않는다.
+5. 손 없음·구역 밖에서 이동, 방향 반전, 정지 전환을 반복한다. `motion_changed=True`일 때도 같은 프레임의 교차 신호가 실제 MQTT 패킷에 반영되는지 확인한다. 수신 프레임의 각도와 최신 지령각은 로그에서 대조한다. 경고 띠 신호와 연속된 두 위험 교차 프레임의 정지도 같은 조건에서 확인한다.
 6. 전원을 차단한 채로 추론 2초 이상 중단, Motion 발행 중단/파일 오류/범위 밖 각도, 구역 계산 실패, 브로커 단절·재접속을 시험한다. 장애를 none으로 오인하지 않는지, 계산 장애에서는 ONLINE/정지 heartbeat가 유지되는지 확인한다. 정상 종료 offline과 비정상 종료 LWT도 구분한다. 재접속 직후에는 SAFE를 재사용하지 않아야 한다.
 7. 종료 후 시험 프로세스를 끝내고 기존 운영 명령으로 복귀해 이동 중 none/visible에도 inner=true가 유지됨을 전원 차단 상태에서 재확인한다. 실제 각도/영상 동기화, 경계 오차·누락률·전체 정지 지연, 중앙/MCU 잠금·리셋·재가동 조건 검증 전에는 물리 구동을 허용하지 않는다.
 
@@ -65,19 +67,19 @@ mosquitto_sub -h 192.168.10.10 -v -t stillsafe/hand -t stillsafe/status/hand
 
 | 콘솔 항목 | 해석 |
 | --- | --- |
-| `[HAND] invalidated=inference_wait` | `command_angles_changed`나 `motion_state_changed`면 새 추론을 기다리는 동안 지령이 갱신됐다. `motion_invalid`는 Motion 파일·상태·범위 오류를 뜻한다. `inference_wait_timeout`은 새 추론을 2초 이상 받지 못했다는 뜻이다. `no_valid_observation`은 대기에 들어가기 전부터 유효한 관측이 없었다는 뜻이다. |
-| `[HAND] invalidated=postprocess_motion` | 후처리 전후 Motion이 다르다. `expected`와 `actual`로 각도 변경, 상태 전환, Motion 오류를 구분한다. 최신 각도로 계산한 `candidate`가 있어도 해당 프레임은 무효다. 같은 각도와 상태에서 JSON의 timestamp만 갱신되면 이 검사에 걸리지 않는다. |
-| `[HAND] invalidated=postprocess` | `motion_invalid`, `zone_or_mask_invalid`, 만료·미래 시각, 중복·역순 추론을 구분한다. 구역·마스크 실패의 세부 사유는 같은 줄에 나온다. |
-| `[MQTT] decision_valid=False` | `validity_check`의 각도·상태 변화, Motion 오류, 보정값 변경, 콜백 예외나 관측 만료를 확인한다. 송신이 생략된 검사 실패도 `received_at`으로 `[HAND]`의 프레임과 대조할 수 있다. |
+| `[HAND] invalidated=inference_wait` | `motion_invalid`는 Motion 파일·상태·범위 오류다. `inference_wait_timeout`은 마지막 프레임 수신 후 2초 이상 경과했다는 뜻이다. `no_valid_observation`은 대기에 들어가기 전부터 유효한 관측이 없었다는 뜻이다. |
+| `[HAND] motion_changed=True` | 프레임에 사용한 `motion`·`angles`와 `live_motion`·`live_angles`가 달라졌다. `received_at`은 요청 수신 단조 시각, `motion_timestamp`는 Motion 파일의 벽시계 시각, `motion_sample_ms`는 요청 수신부터 Motion 읽기 완료까지의 경과 시간이다. |
+| `[HAND] invalidated=postprocess` | `motion_invalid`의 `frame_motion`은 수신 시 Motion 오류, `actual`은 후처리 재확인에서 발견한 오류다. `zone_or_mask_invalid`, 만료·미래 시각, 중복·역순 추론도 이 로그에 나온다. |
+| `[MQTT] decision_valid=False` | `validity_check`의 Motion 오류, 보정값 변경, 콜백 예외나 관측 만료를 확인한다. 송신이 생략된 검사 실패도 `received_at`으로 `[HAND]`의 프레임과 대조할 수 있다. |
 | `[MQTT] 전송 요청 seq=…` | `observed_inner`는 관측 신호, `sent_signal`은 송신에 사용한 신호다. `decision_valid=False`에서 두 값이 다르면 송신기가 정지를 강제한 것이다. 관측이 없는 대체 패킷은 `observed_inner=None`으로 표시된다. 브로커에서 받은 메시지는 `seq`로 대조한다. |
 
-같은 `zone`과 전체 `signal`을 연속으로 만들면 송신기는 1초 heartbeat 사이의 재송신을 생략한다. 약 0.13초 간격이 반복되면 `seq` 사이에 유효 관측의 `inner=false`가 끼는지와 다른 `zone`이나 `middle` 전환이 있는지 확인한다. 지령각 갱신이 잦은 구간에서 `false`와 강제 `true`가 번갈아 나온다면, 후속 전원 차단 시험에서 무효화는 즉시 반영하고 정지 해제만 연속된 서로 다른 유효 프레임으로 확인하는 방식을 검토할 수 있다. 이 방식은 반복 전환을 줄이는 대신 해제 지연을 늘린다. 지령 갱신 자체로 인한 무효화를 줄이려면 촬영 프레임과 신뢰할 수 있는 자세를 시각으로 대응시킨 뒤, 이후의 지령 갱신과 Motion·구역·추론 장애를 별도로 검사해야 한다. 현재 기록은 명령각이므로 프레임의 실측 자세를 입증하지 못한다.
+같은 `zone`과 전체 `signal`을 연속으로 만들면 송신기는 1초 heartbeat 사이의 재송신을 생략한다. 반복 송신을 조사할 때 `seq`와 브로커 수신 기록을 대조해 실제 교차 변화, `zone`·`middle` 전환, 추론 만료, Motion 오류를 확인한다.
 
 ### PC 검증 결과
 
-추가 4개 테스트 통과: CLI/API 오사용 차단, 실행기의 이동 none/visible/inner 및 송신 guard, Motion/각도/추론/후처리 오류, 공용 sender→기존 Pi C 시뮬레이션의 연속 교차/ONLINE/만료/단절·재접속 정지. 하드웨어·네트워크는 대역으로 실제 장비/브로커/릴레이 검증은 수행하지 않았다.
+직접 관련 테스트 7개가 통과했다. 카메라 요청과 Motion의 묶음, 후처리·대기·송신 시 정상 갱신 허용, Pi A 로그의 지령각 변화, 실제 Motion 오류에 대한 정지, 연속 교차 판정과 기존 Pi C 연동을 검증했다. 카메라·브로커·릴레이 실장비 시험은 현장에서 수행한다.
 
-전체 탐색은 기준 872df06의 변경 대상 Python 소스·테스트를 메모리에서 복원한 결과와 비교했다. 기준 125개, 수정 후 129개이며 동일한 기존 실패 12건(하위 테스트 포함)과 원본 JPEG 누락 오류 9건이 남는다. 신규 실패는 없지만 전체 통과는 아니다. 기존 기대값이나 사진 검증 조건을 완화하지 않았다.
+전체 `hand` 테스트는 기준 5b05096의 130개에서 132개로 늘었다. 두 실행에서 실패 12건(하위 테스트 포함)과 원본 JPEG 누락 오류 9건의 목록이 동일했다.
 
 ## 2026-12-09 이동 정책 검토 및 로컬 교차 판정 시험
 

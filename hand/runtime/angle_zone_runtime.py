@@ -88,6 +88,10 @@ class AngleZoneTracker:
         return self
 
     @property
+    def applied_corrections(self):
+        return self._cache_key[2] if self._cache_key is not None else None
+
+    @property
     def overlay_mask(self):
         if "mask" not in self._visuals and self.danger is not None:
             self._visuals["mask"] = cv2.bitwise_or(self.danger.view(np.uint8),
