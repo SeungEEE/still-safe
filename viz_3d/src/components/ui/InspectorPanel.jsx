@@ -81,7 +81,7 @@ export function InspectorPanel({ selectedItem, scenario, onSelect, onClose, help
           <div className="section-block">
             <div className="section-label">장치</div>
             <div className="quick-grid">
-              {['pi_a', 'pi_b', 'pi_c', 'esp32'].map((nid) => {
+              {['pi_a', 'pi_b', 'pi_d', 'pi_c', 'esp32'].map((nid) => {
                 const n = HARDWARE_NODES[nid];
                 return (
                   <button
