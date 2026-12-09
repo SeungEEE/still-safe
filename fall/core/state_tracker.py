@@ -32,36 +32,25 @@ FALLING_CANCEL_FRAMES = 5      # FALLING 중 정상 자세 유지 시 오진입 
 FALLING_TIMEOUT_FRAMES = 30    # FALLING 후 누움 미확정 시 자동 해제 타임아웃 (3.0초)
 OCCLUSION_BRIDGE_FRAMES = 10   # 누움 직후 관절 일시 유실(엎드림) 브리지 유지 길이 (1.0초)
 
-DEEP_LYING_TORSO_DEG = 68.0    # AI가 Normal이어도 완전 수평 누움으로 인정하는 최소 각도
-DIAG_LYING_TORSO_DEG = 42.0    # 하체 검출 + AI Fallen/낮은 종횡비일 때 대각선 누움 최소 각도
+DEEP_LYING_TORSO_DEG = 68.0    # 완전 수평 누움 최소 각도
+DIAG_LYING_TORSO_DEG = 42.0    # 대각선 누움 최소 각도
 UPRIGHT_RECOVER_DEG = 35.0     # 상체가 세워졌다고 보는 복귀 기준 각도
 
-AI_CONFIDENT_LYING_PROB = 0.88 # 모델 고확신 누움 기준 (정면 축 원근 압축 보완)
+AI_CONFIDENT_LYING_PROB = 0.85
 
-# 의자 착석 필터: 정강이가 아래로 서 있으면서 상체가 40~91도 숙여진 경우(의자 앉기·테이블 기대기) 차단
+# 착석 / 쪼그려 숙이기 / 서서 허리 숙이기 필터
 ENABLE_SEATED_FILTER = True
-SEATED_TORSO_MIN_DEG = 40.0
-SEATED_TORSO_MAX_DEG = 91.0
-SEATED_ASPECT_MAX = 1.45
-SEATED_ANKLE_DROP_MIN = 0.55
-SEATED_SHIN_DROP_MIN = 0.40
-SEATED_SHIN_MAX_DEG = 42.0
+SEATED_TORSO_MIN_DEG = 45.0
+SEATED_TORSO_MAX_DEG = 95.0
+SEATED_ANKLE_DROP_MIN = 0.35
+SEATED_SHIN_DROP_MIN = 0.25
+SEATED_SHIN_MAX_DEG = 46.0
+STANDING_ANKLE_DROP_MIN = 0.85
 
 
 class FallStateTracker:
     """
     단일 작업자(PersonTrack 1명)의 낙상 상태 머신 [NORMAL -> FALLING -> FALLEN] 관리 클래스.
-
-    - 입력 (매 프레임 `update()` 호출):
-      * pred_cls : int — Stage 2 시계열 모델의 3클래스 판정 (0=Normal, 1=Falling, 2=Fallen)
-      * geom     : dict — `extract_person_step()`이 반환한 기하·움직임·하체 정보 딕셔너리
-      * frame_ts : float — 현재 프레임 타임스탬프 (초)
-      * probs    : np.ndarray | None, shape (3,) — EMA 스무딩된 클래스 확률 [p_normal, p_falling, p_fallen]
-    - 처리 역할:
-      AI 확률 예측과 신체 기하 규칙(몸통 각도·종횡비·움직임·정강이 수직도·가림 브리지)을 융합해
-      단발 오탐·의자 착석·정면 엎드림 가림을 방어하면서 최종 `FALLEN` 상태와 지속 시간(`lying_sec`)을 판정합니다.
-    - 출력 (`update()` 반환):
-      * (is_lying: bool, lying_sec: float, motion: float)
     """
 
     def __init__(
@@ -80,9 +69,6 @@ class FallStateTracker:
         self._reset()
 
     def _calc_motion(self, geom: dict) -> float:
-        """
-        직전 프레임과 현재 프레임 모두에서 유효하게 검출된 관절들의 이동량 중앙값(motion)을 계산합니다.
-        """
         motion = 0.0
         cur_xy = geom.get("motion_xy")
         if cur_xy is None:
@@ -121,9 +107,10 @@ class FallStateTracker:
         has_shin = bool(geom.get("has_shin", False))
         shin_drop = float(geom.get("shin_drop", 0.0))
         shin_deg = float(geom.get("shin_deg", 90.0))
+        p_lying = float(probs[2]) if (probs is not None and len(probs) >= 3) else 0.0
 
         # -------------------------------------------------------------------
-        # 1. 의자 착석 필터 (의자 앉기 · 테이블 기대기 오탐 차단)
+        # 1. 의자 착석 / 쪼그려 숙이기 / 서서 허리 숙이기 필터
         # -------------------------------------------------------------------
         is_seated_legs = (
             self.enable_seated_filter
@@ -133,47 +120,66 @@ class FallStateTracker:
             and (shin_drop >= SEATED_SHIN_DROP_MIN)
             and (shin_deg <= SEATED_SHIN_MAX_DEG)
         )
+        is_standing_legs = (
+            self.enable_seated_filter
+            and valid
+            and has_lower_body
+            and (ankle_below_hip >= STANDING_ANKLE_DROP_MIN)
+            and (shin_deg <= SEATED_SHIN_MAX_DEG)
+        )
+        is_upright_legs = is_seated_legs or is_standing_legs
         is_seated_vertical = (
-            is_seated_legs
-            and (SEATED_TORSO_MIN_DEG <= torso_deg < SEATED_TORSO_MAX_DEG)
-            and (aspect_ratio < SEATED_ASPECT_MAX)
+            is_upright_legs
+            and (SEATED_TORSO_MIN_DEG <= torso_deg <= SEATED_TORSO_MAX_DEG)
         )
 
         # -------------------------------------------------------------------
         # 2. 기립 / 누움 자세 판정 (AI 확률 + 신체 기하 다중 조건 융합)
         # -------------------------------------------------------------------
-        p_lying = float(probs[2]) if (probs is not None and len(probs) >= 3) else 0.0
-
-        # 명백한 직립 자세 (AI가 누움(pred_cls == 2)을 강하게 보지 않을 때만 직립으로 인정)
-        is_standing_pose = valid and (p_lying < 0.60) and (
+        is_standing_pose = valid and (
             (torso_deg < STAND_TORSO_DEG) and (aspect_ratio > STAND_ASPECT_RATIO)
         )
 
-        # 완전 수평 누움 (>= 68°)
-        is_deep_lying = valid and (not is_seated_vertical) and (torso_deg >= DEEP_LYING_TORSO_DEG)
+        # 완전 수평 누움 (>= 68°): 쪼그려 숙임(Fn: 0.01~0.08) 오탐 차단을 위해 p_lying >= 0.15 필수
+        is_deep_lying = (
+            valid
+            and (not is_upright_legs)
+            and (torso_deg >= DEEP_LYING_TORSO_DEG)
+            and (p_lying >= 0.15)
+        )
 
-        # AI 고확신 누움 (p_fallen >= 0.88):
-        # 의자에 앉아 있는 경우(is_seated_legs)만 제외하고, 정면 축 누움으로 D가 작게 나와도 누움 인정
+        # AI 고확신 누움 (p_fallen >= 0.85)
         is_ai_confident_lying = (
             valid
-            and (not is_seated_legs)
+            and (not is_upright_legs)
+            and (not is_standing_pose)
             and (pred_cls == 2)
             and (p_lying >= AI_CONFIDENT_LYING_PROB)
         )
 
-        # 종합 누움 판정
-        is_lying_pose = valid and (not is_seated_vertical) and (
+        # 정면/대각선 천장 보고 누움 (52° <= D < 68°, R < 0.82, 움직임 안정)
+        # [수정] D >= 68° 고개 숙인 쪼그려 앉기(01:08~01:12, D=82~86°)가 우회 통과하지 않도록 상한 제한
+        is_supine_diag_lying = (
+            valid
+            and (not is_upright_legs)
+            and (52.0 <= torso_deg < DEEP_LYING_TORSO_DEG)
+            and (aspect_ratio < 0.82)
+            and (motion < LYING_SETTLE_MOTION)
+        )
+
+        # 종합 누움 판정 (모든 혼합 경로에서 p_lying >= 0.15 확인)
+        is_lying_pose = valid and (not is_upright_legs) and (
             is_deep_lying
             or is_ai_confident_lying
-            or (has_lower_body and torso_deg >= LYING_TORSO_DEG and pred_cls != 0)
-            or (has_lower_body and torso_deg >= DIAG_LYING_TORSO_DEG and aspect_ratio < LYING_ASPECT_RATIO)
-            or (has_lower_body and pred_cls == 2 and torso_deg >= DIAG_LYING_TORSO_DEG)
+            or is_supine_diag_lying
+            or (has_lower_body and torso_deg >= LYING_TORSO_DEG and p_lying >= 0.15)
+            or (has_lower_body and torso_deg >= DIAG_LYING_TORSO_DEG and aspect_ratio < LYING_ASPECT_RATIO and p_lying >= 0.15)
+            or (has_lower_body and pred_cls == 2 and p_lying >= 0.15 and torso_deg >= DIAG_LYING_TORSO_DEG)
         )
         is_settled_lying = is_lying_pose and (motion < LYING_SETTLE_MOTION)
 
-        # 복귀 가능한 직립/상체 세움 자세
-        is_upright_pose = valid and (not is_lying_pose) and (p_lying < 0.50) and (
-            is_standing_pose or is_seated_vertical or (torso_deg < UPRIGHT_RECOVER_DEG)
+        is_upright_pose = valid and (not is_lying_pose) and (
+            is_standing_pose or is_seated_vertical or is_upright_legs or (torso_deg < UPRIGHT_RECOVER_DEG)
         )
 
         # -------------------------------------------------------------------
@@ -202,11 +208,11 @@ class FallStateTracker:
         if self.state == STATE_NORMAL:
             self.fall_streak = (
                 (self.fall_streak + 1)
-                if (valid and (not is_seated_vertical) and pred_cls == 1)
+                if (valid and (not is_upright_legs) and pred_cls == 1 and p_lying >= 0.15)
                 else 0
             )
 
-            if valid and pred_cls == 2 and is_settled_lying:
+            if valid and pred_cls == 2 and is_settled_lying and p_lying >= 0.15:
                 self.fallen_streak += 1
             elif valid:
                 self.fallen_streak = max(0, self.fallen_streak - 1)
@@ -215,7 +221,7 @@ class FallStateTracker:
 
             self.static_lying_streak = (
                 (self.static_lying_streak + 1)
-                if (is_deep_lying and motion < STATIC_MOTION_THRESH)
+                if ((is_deep_lying or is_supine_diag_lying) and motion < LYING_SETTLE_MOTION)
                 else 0
             )
 
@@ -227,14 +233,14 @@ class FallStateTracker:
                 self.falling_cancel_streak = 0
             elif (
                 self.fallen_streak >= LYING_CONFIRM_FRAMES
-                or self.static_lying_streak >= self.static_lying_frames
+                or self.static_lying_streak >= min(10, self.static_lying_frames)
             ):
                 self._enter_fallen(frame_ts)
 
         elif self.state == STATE_FALLING:
             self.falling_frames += 1
 
-            if is_settled_lying or (is_occluded_after_lying and pred_cls == 2):
+            if is_settled_lying or (is_occluded_after_lying and pred_cls == 2 and p_lying >= 0.15):
                 self.lying_confirm_streak += 1
             elif not is_occluded_after_lying:
                 self.lying_confirm_streak = 0
@@ -264,7 +270,7 @@ class FallStateTracker:
                     self._reset()
             else:
                 self.lost_frames = 0
-                is_clear_seated_recover = is_seated_legs and (torso_deg < 45.0)
+                is_clear_seated_recover = is_upright_legs and (torso_deg < 55.0)
                 if (is_upright_pose and pred_cls == 0) or is_clear_seated_recover:
                     self.recover_streak += 1
                     if self.recover_streak >= self.recover_frames:
