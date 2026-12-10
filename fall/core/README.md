@@ -22,7 +22,7 @@ PC 오프라인 학습 파이프라인(`fall_training/`)과 Raspberry Pi 4 실�
    └─ state_tracker.py: FallStateTracker.update() ──▶ NORMAL / FALLING / FALLEN & lying_sec 산출
    │
    ▼
-3. 구역 내 확정 인원(hits >= 2) 집계 및 최위험 1명(최장 lying_sec) 기준 MQTT/GPIO 요약 dict 반환
+3. 구역 내 확정 인원(hits >= 2) 집계 및 최위험 1명(최장 lying_sec) 기준 MQTT 요약 dict 반환
 ```
 
 ---

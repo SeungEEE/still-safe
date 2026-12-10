@@ -36,7 +36,7 @@ npm run dev
 
 내용은 거의 다 `src/data/systemData.js` 한 파일에 있다. 각 항목의 `files`에 근거 파일을 적어 두었으니, 코드의 숫자(초, 핀 번호, 토픽)를 바꾸면 여기도 같이 고친다.
 
-- Pi끼리는 **랜선 MQTT로만** 연결된다. GPIO 직통 백업선은 없다 (Pi B의 GPIO17 출력 코드는 남아 있지만 선 없음).
+- Pi끼리는 **랜선 MQTT로만** 연결된다. GPIO 직통 백업선은 없다.
 - Pi D는 Pi C가 아니라 **Pi B로** 보낸다 (`stillsafe/fall_sub`). Pi B가 두 카메라를 합쳐 `stillsafe/fall`로 보낸다.
 - 기계(모터)는 **ESP32만** 움직인다. Pi C가 `LEVEL:3`을 보내거나 PING이 0.5초 넘게 끊기면 ESP32가 멈추고 잠근다.
 

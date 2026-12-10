@@ -4,7 +4,7 @@ core/multi_tracker.py
 [역할]
 1. 다중 인원(2인 1조 작업자)을 독립적인 `track_id`로 추적 (IoU + 중심점 거리 혼합 매칭)
 2. 각 작업자별 20프레임 시계열 버퍼(dq) 유지 + Stage 2 ONNX 추론 + FallStateTracker 실행
-3. 작업 구역(WORK_ZONE_ROI) 내 인원수 집계 및 가장 위험한 1명 기준 MQTT/GPIO 요약 반환
+3. 작업 구역(WORK_ZONE_ROI) 내 인원수 집계 및 가장 위험한 1명 기준 MQTT 요약 반환
 
 [이번 통합 수정에서 해결된 버그 및 구조적 이유]
 1. ONNX 이중 추론 버그 제거: `_step_matched_track` 내 중복 호출을 제거해 CPU 부하 50% 절감
@@ -178,7 +178,7 @@ class MultiPersonFallManager:
       * boxes (M, 4), scores (M,), kpts_all (M, 17, 3), frame_shape (H, W), frame_ts (float)
     - 처리 역할:
       노이즈 필터링 -> Greedy 트랙 매칭 -> 미매칭 유예/삭제 -> 신규 트랙 생성 ->
-      구역 내 활성 인원수 및 최위험 1명 기준 MQTT/GPIO 요약 dict 산출
+      구역 내 활성 인원수 및 최위험 1명 기준 MQTT 요약 dict 산출
     - 출력 (`update()` 반환):
       * dict — `people`, `lying`, `lying_sec`, `fall_confirmed`, `conf`, `state`, `worst_id`, `active_tracks`
     """
@@ -366,7 +366,7 @@ class MultiPersonFallManager:
             self._step_matched_track(tr, det, frame_ts)
 
         # -------------------------------------------------------------------
-        # Step 5. 최신 트랙 상태 기준 요약 집계 (Pi C MQTT / GPIO17 전송용)
+        # Step 5. 최신 트랙 상태 기준 요약 집계 (Pi C MQTT 전송용)
         # [설계 의도 / 방어 버그]
         # 1) Step 2~4(매칭·삭제·생성)가 모두 끝난 시점에 집계해야 `people_in_zone`이 1프레임 지연되지 않습니다.
         # 2) `t.hits >= 2` 조건으로 1프레임만 깜빡인 유령 오검출 박스를 인원 집계와 경보 대상에서 배제합니다.
@@ -397,7 +397,7 @@ class MultiPersonFallManager:
             rep_state = STATE_NORMAL
             worst_id = None
 
-        # 최종 응급 경보(GPIO17 LOW / MQTT signal.fall=True): 쓰러짐 상태가 5.0초 이상 지속될 때만 확정
+        # 최종 응급 경보(MQTT signal.fall=True): 쓰러짐 상태가 5.0초 이상 지속될 때만 확정
         fall_confirmed = bool(any_lying and max_lying_sec >= FALL_CONFIRM_SEC)
 
         return {

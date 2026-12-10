@@ -1,9 +1,9 @@
 # StillSafe-Fall — 온디바이스 실시간 다중 인원 낙상 감지 모듈 (`Pi B` / `Pi D`)
 
-Raspberry Pi 4 (ARM Cortex-A72) CPU 환경에서 2-Stage 경량 AI(**`YOLO26n-pose` Static INT8 + `LightweightSTGCN`**)를 이용해 **10 FPS**로 다중 작업자 낙상을 감지하고, **유선 LAN(`eth0`)** 및 **물리적 GPIO17 Fail-Safe 직통선**을 통해 중앙 관제(`Pi C`)로 MQTT 상태(`stillsafe/fall`)와 HTTP Pull MJPEG 영상(`:8000` / `:8001`)을 송신하는 엣지 AI 파이프라인입니다.
+Raspberry Pi 4 (ARM Cortex-A72) CPU 환경에서 2-Stage 경량 AI(**`YOLO26n-pose` Static INT8 + `LightweightSTGCN`**)를 이용해 **10 FPS**로 다중 작업자 낙상을 감지하고, **유선 LAN(`eth0`)**을 통해 중앙 관제(`Pi C`)로 MQTT 상태(`stillsafe/fall`)와 HTTP Pull MJPEG 영상(`:8000` / `:8001`)을 송신하는 엣지 AI 파이프라인입니다.
 
 - **듀얼 카메라 OR-융합:** 메인 카메라(`Pi B`, `--role main`)와 보조 카메라(`Pi D`, `--role sub`)를 직교 배치해 정면 쓰러짐 원근 소실 및 사각지대를 보완합니다.
-- **이중 안전 인터록 (MQTT + GPIO17):** `Pi B`는 매 프레임 객관적 상태(`people`, `lying`, `lying_sec`, `signal.fall`)를 발행함과 동시에, 5초 낙상 확정 시 물리적 **`GPIO17` 핀을 `HIGH(3.3V) → LOW(0V)`**로 전환해 네트워크 단절 시에도 즉시 설비 비상 정지를 트리거합니다.
+- **MQTT 단일 연동:** `Pi B`는 매 프레임 객관적 상태(`people`, `lying`, `lying_sec`, `signal.fall`)를 발행합니다. 연결이 끊기면 LWT `offline` 또는 3초 무응답으로 중앙 관제가 설비를 정지합니다. GPIO 직통선은 쓰지 않습니다.
 - **역할 분리:** 설비 가동 제어 및 2인→1인 대기(10초) 판단은 중앙 관제(`Pi C`)가 전담합니다.
 
 ---
@@ -31,7 +31,6 @@ Raspberry Pi 4 (ARM Cortex-A72) CPU 환경에서 2-Stage 경량 AI(**`YOLO26n-po
    │    └─ 듀얼 시점 OR 종합 (lying / signal.fall = OR, lying_sec = max, people = Pi B)
    │
    ├──▶ 유선 LAN(eth0) MQTT 발행 (`stillsafe/fall` 10 FPS / LWT `stillsafe/status/fall`)
-   ├──▶ 물리적 안전 인터록 (`GPIO17`: 정상 HIGH 3.3V / 5초 낙상 확정 LOW 0V)
    ├──▶ HTTP Pull MJPEG 원본 (`http://<Pi_B_IP>:8000/stream.mjpg`, 640x480)
    └──▶ HTTP Pull MJPEG 관제 HUD (`http://<Pi_B_IP>:8001/stream.mjpg`, 640x480)
 
@@ -132,11 +131,10 @@ python -m train_pipeline.eval_events --onnx deploy/models/fall_stgcn_le.onnx --s
 
 ---
 
-## Pi C 연동 인터페이스 (유선 LAN `eth0` & GPIO)
+## Pi C 연동 인터페이스 (유선 LAN `eth0`)
 
 * **MQTT 브로커:** `MQTT_HOST=192.168.10.10` (유선 LAN, 기본값 `192.168.20.18`), 포트 `1883`
 * **토픽:** 데이터 `stillsafe/fall` (`QoS=0`, `retain=False`, ~10 FPS) / 생존 상태 LWT `stillsafe/status/fall` (`"online"` / `"offline"`, `QoS=1`, `retain=True`)
-* **GPIO 안전 인터록 (`Pi B` 전용):** `GPIO17` 직통 출력 — 정상 대기/주의 상태 `HIGH (3.3V)`, 5.0초 낙상 확정(`signal.fall == true`) 시 `LOW (0V)` (단선·전원 차단 시 자동 안전 정지 Fail-Safe)
 
 
 * **MJPEG 스트림 (HTTP Pull):** 원본 `http://<Pi_B_IP>:8000/stream.mjpg` · 관제 HUD `http://<Pi_B_IP>:8001/stream.mjpg`
