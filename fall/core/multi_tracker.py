@@ -127,19 +127,9 @@ def is_in_work_zone(
     frame_h: int,
     roi: tuple[float, float, float, float] = WORK_ZONE_ROI,
 ) -> bool:
-    """
-    발 위치 정규화 좌표 (nx, ny)가 작업 구역 `WORK_ZONE_ROI` 내부에 있는지 판정합니다.
-
-    - 입력 (Input):
-      * box, kpts        : np.ndarray (4,), (17, 3) — 사람 박스 및 17관절
-      * frame_w, frame_h : int — 원본 프레임 너비·높이 (픽셀)
-      * roi              : tuple[float, float, float, float] — 정규화 구역 (xmin, ymin, xmax, ymax)
-    - 처리 역할: 발 위치를 [0, 1] 정규화한 뒤 ROI 사각형 내부 포함 여부 검사
-    - 출력 (Output): bool — 작업 구역 내부이면 True
-    """
     fx, fy = get_foot_point(box, kpts)
-    nx = fx / max(frame_w, 1)
-    ny = fy / max(frame_h, 1)
+    nx = min(1.0, max(0.0, fx / max(frame_w, 1)))
+    ny = min(1.0, max(0.0, fy / max(frame_h, 1)))
     xmin, ymin, xmax, ymax = roi
     return (xmin <= nx <= xmax) and (ymin <= ny <= ymax)
 
@@ -383,7 +373,7 @@ class MultiPersonFallManager:
         # -------------------------------------------------------------------
         people_in_zone = sum(
             1 for t in self.tracks.values()
-            if t.in_zone and t.missed == 0 and t.hits >= 2
+            if (t.in_zone or t.fell_in_zone) and t.missed <= 3 and t.hits >= 2
         )
 
         # 작업 구역 내 인원 또는 구역 내에서 쓰러진 뒤 발만 경계 밖으로 밀려난 인원(`fell_in_zone`)만 경보 대상 포함
