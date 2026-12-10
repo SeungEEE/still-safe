@@ -2,7 +2,7 @@
 deploy/record_sample.py
 -----------------------
 [역할]
-1. `draw_multi_hud()`  : 디버그·검증용 상세 다중 인원 HUD 오버레이 (트랙 ID, 확률, 몸통 각도, 종횡비, GPIO 상태)
+1. `draw_multi_hud()`  : 디버그·검증용 상세 다중 인원 HUD 오버레이 (트랙 ID, 확률, 몸통 각도, 종횡비, 쓰러짐 확정 여부)
 2. `draw_control_hud()`: 중앙 관제 디스플레이(`:8001/stream.mjpg`) 송출용 미니멀 슬림 HUD 오버레이
 3. CLI 실행(`main`)    : 로컬 테스트 영상에 2-Stage ONNX 파이프라인을 시뮬레이션하고 H.264 `.mp4` 시각화 영상 저장
 """
@@ -137,8 +137,8 @@ def draw_multi_hud(
     # 3. 좌측 상단 Pi B 요약 HUD (Pi C로 전송되는 값 기준)
     rep_state = res["state"]
     state_color = STATE_COLORS.get(rep_state, (0, 220, 0))
-    gpio_str = "LOW (DANGER)" if res["fall_confirmed"] else "HIGH (SAFE)"
-    gpio_color = (0, 0, 255) if res["fall_confirmed"] else (0, 220, 0)
+    fall_str = "CONFIRMED (DANGER)" if res["fall_confirmed"] else "NORMAL (SAFE)"
+    fall_color = (0, 0, 255) if res["fall_confirmed"] else (0, 220, 0)
 
     track_str = ", ".join(
         f"ID{t.track_id}:{t.tracker.state}({t.lying_sec:.1f}s)"
@@ -155,7 +155,7 @@ def draw_multi_hud(
 
     lines = [
         (f"[{rep_state}] lying_sec: {res['lying_sec']:5.2f}s | conf: {res['conf']:.2f}", state_color, 0.50, 2),
-        (f"GPIO17: {gpio_str} | People(Zone): {res['people']}", gpio_color, 0.46, 1),
+        (f"FALL: {fall_str} | People(Zone): {res['people']}", fall_color, 0.46, 1),
         (f"F:{frame_idx:04d} ({sim_sec:4.1f}s) | Active:{len(res['active_tracks'])} | {infer_ms}ms", (235, 235, 235), 0.43, 1),
         (f"Tracks -> {track_str}", (210, 230, 255), 0.41, 1),
     ]
@@ -393,7 +393,7 @@ def main():
             if proc_idx % 5 == 0 or res["lying"] or res["fall_confirmed"]:
                 print(
                     f"F{proc_idx:04d} ({sim_sec:4.1f}s) | P={res['people']} | "
-                    f"lying={res['lying']}({res['lying_sec']:.2f}s) | gpio_low={res['fall_confirmed']}"
+                    f"lying={res['lying']}({res['lying_sec']:.2f}s) | fall={res['fall_confirmed']}"
                 )
                 for t in res["active_tracks"]:
                     if t.missed > 0:

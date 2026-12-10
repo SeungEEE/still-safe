@@ -10,14 +10,15 @@
    카메라 방향 서보 2개      │  랜선 MQTT (1883)     ├── 스피커 (음성 안내)
                             ├────────▶ [Pi C 중앙] ─┼── 블랙박스 녹화
  [Pi B 쓰러짐·인원] 카메라 ──┘   브로커 · 판단 · 웹  └── 웹 :8080 (휴대폰·노트북)
-                                       │
-                                       │ USB 시리얼 (PING 0.2초 · LEVEL:0~3)
-                                       ▼
+      ▲                                │
+      │ 와이파이 MQTT                   │ USB 시리얼 (PING 0.2초 · LEVEL:0~3)
+ [Pi D 보조 카메라]                     ▼
                               [ESP32 기계 제어] ── L293D ── TT 모터 (롤러)
-                                       └── LED 3개 (초록·노랑·빨강) · 부저
+                                       └── RGB LED 1개 · 부저
 ```
 
-- Pi끼리는 **랜선 MQTT로만** 연결된다. 직접 꽂은 신호선은 없다.
+- Pi A·B와 중앙(Pi C)은 **랜선 MQTT로만** 연결된다. 중앙과 ESP32는 직접 꽂은 신호선을 쓰지 않는다.
+- Pi D는 쓰러짐을 다른 각도에서 보는 보조 카메라다. 결과를 Pi B에 보내고, Pi B가 두 카메라 결과를 합쳐(하나라도 쓰러짐이면 쓰러짐) 중앙에 보낸다.
 - 모터를 켜고 끄는 건 **ESP32뿐**이다. Pi C는 단계만 알려 준다.
 
 ## 위험 단계
@@ -35,6 +36,7 @@
 | **1 주의** | 1명뿐인 상태가 10초 이어짐 (2인 1조, 15초면 3단계), 0명이 된 순간부터 5초 동안 | 계속 돔 | 노랑 켜짐 · 0.5초 한 번 |
 | **0 안전** | 위에 해당 없음 | 돔 | 초록 |
 
+- LED는 RGB LED 하나로 색을 바꾼다 (노랑 = 빨강 + 초록). 잠긴 뒤에는 위험이 남아 있으면 빨강 깜빡, 위험이 풀려 재가동을 기다리면 **파랑 켜짐**, 중앙과 통신이 끊겼으면 **파랑 깜빡**이다.
 - 주의·경고는 조건이 사라져도 **2초** 기다렸다 내려간다 (깜빡임 방지).
 - 3단계로 잠긴 뒤에는 0단계가 되어도 저절로 다시 돌지 않는다. **7인치 화면의 재가동 버튼**을 눌러야 하고, 중앙이 0단계·장치 정상·**작업자 2명 이상**일 때만 받아 준다.
 - 스피커는 이유별 한국어 안내를 하고, 3단계와 중앙 응답 없음은 풀릴 때까지 반복한다.
@@ -66,9 +68,9 @@
 | --- | --- | --- |
 | [`central/`](central/README.md) | Pi C | 중앙 판단. 메시지 받기·검사, 단계 정하기, ESP32 제어, 상태 발행, 사건 기록 CSV |
 | [`common/`](common/README.md) | 모두 | 같이 쓰는 코드: MQTT 메시지 형식(`messages.py`), 영상 서버(`mjpeg.py`). **각자 고치지 말고 같이 정한다** |
-| [`hand/`](hand/README.md) | Pi A | 손 구역 판단 (AI 카메라), 카메라 방향 서보 (`camera_tilt.py`) |
-| [`fall/`](fall/README.md) | Pi B | 쓰러짐 판단과 인원 세기 (YOLOv11n-pose INT8 + ARFDNetLite) |
-| [`firmware/esp32_controller/`](firmware/esp32_controller/README.md) | ESP32 | 모터, LED, 부저, 시작 스위치, PING 끊김 감시 |
+| [`hand/`](hand/README.md) | Pi A | 손 구역 판단 (IMX500 AI 카메라, 카메라 각도 기준 구역 `angle_zones.py`), MQTT 송신 (`runtime/`), 카메라 방향 서보 (`camera_tilt.py`) |
+| [`fall/`](fall/README.md) | Pi B · Pi D | 쓰러짐 판단과 인원 세기 (YOLO26n-pose INT8 + LightweightSTGCN). `--role main`은 Pi B, `--role sub`는 Pi D 보조 카메라 |
+| [`firmware/esp32_controller/`](firmware/esp32_controller/README.md) | ESP32 | 모터, RGB LED, 부저, PING 끊김 감시 |
 | [`web/`](web/README.md) | Pi C | 모니터링 웹 (TypeScript + Vite) |
 | [`viz_3d/`](viz_3d/README.md) | Pi C | 3D 구조 보기 (React + three.js) |
 | [`recorder/`](recorder/README.md) | Pi C | 블랙박스: 3단계 순간 직전 10초 + 직후 10초 녹화, mp4 내보내기 |
@@ -76,7 +78,7 @@
 | [`display/`](display/README.md) | Pi C | 예전 상태 화면 (지금 7인치 화면은 `web/`을 씀) |
 | [`deploy/`](deploy/README.md) | Pi C | 자동 실행(systemd), 웹 서버, 7인치 화면 키오스크 |
 | [`tools/`](tools/README.md) | 노트북 | 가짜 ESP32, 가짜 카메라 (장치 없이 시험) |
-| [`training/`](training/README.md) | Colab | 모델 학습 노트북 |
+| [`model_optimizer/`](model_optimizer/README.md) | 노트북·Colab | 모델 경량화·지식 증류·파인튜닝 실험 (학습 코드는 `hand/hand_training/`, `fall/fall_training/`) |
 | [`docs/`](docs/README.md) | | 팀 문서 |
 
 ## 주고받는 메시지
@@ -87,7 +89,8 @@ MQTT 브로커(Mosquitto)는 Pi C에 있다. TCP 1883 (Pi끼리), 웹소켓 9001
 | --- | --- | --- |
 | `stillsafe/hand` | Pi A → 중앙 | 손 구역 `zone`, 확정값 `signal.inner` · `signal.middle` |
 | `stillsafe/fall` | Pi B → 중앙 | 인원 `people`, 누운 시간 `lying_sec`, 확정값 `signal.fall` (초당 10번) |
-| `stillsafe/status/hand` · `fall` | 브로커(Last Will) → 중앙 | `online` / `offline` |
+| `stillsafe/status/hand` · `fall` | Pi A·B, 브로커(Last Will) → 중앙 | `online` / `offline` (Pi A는 탐지가 2초 넘게 멈춰도 스스로 `offline`) |
+| `stillsafe/fall_sub` | Pi D → Pi B | 보조 카메라 쓰러짐 결과 (Pi B의 브로커로, 중앙은 받지 않음) |
 | `stillsafe/central/state` | 중앙 → 웹·스피커·녹화 | 단계, 이유, 모터, 잠금, 장치 상태 (retain) |
 | `stillsafe/central/log` | 중앙 → 웹 | 최근 기록, 오늘 요약 (retain) |
 | `stillsafe/central/cmd` | 7인치 화면 → 중앙 | 재가동 요청 `start` |
@@ -116,7 +119,7 @@ Pi A·B 대신 메시지는 `mosquitto_pub -h 127.0.0.1`로 보낸다. 자세한
 
 - **Pi C:** [`deploy/README.md`](deploy/README.md) (Mosquitto, 중앙·웹·스피커·녹화 자동 실행, 7인치 화면 키오스크). 코드를 받을 때는 `bash deploy/update.sh` 하나로 pull, 빌드, 다시 켜기까지 한다
 - **Pi A:** [`hand/README.md`](hand/README.md)
-- **Pi B:** [`fall/README.md`](fall/README.md)
+- **Pi B · Pi D:** [`fall/README.md`](fall/README.md)
 - **ESP32:** [`firmware/esp32_controller/README.md`](firmware/esp32_controller/README.md)
 
 ## 시험
@@ -129,4 +132,5 @@ Pi A·B 대신 메시지는 `mosquitto_pub -h 127.0.0.1`로 보낸다. 자세한
 | `python -m central.rules` | 단계 판단, 재가동 막기 |
 | `python -m common.messages` | 메시지 형식 검사 |
 | `python -m recorder.blackbox` | 블랙박스 저장·정리 |
+| `python -m unittest discover -s hand/tests -t .` | 손 각도 구역 판정, MQTT 송신 |
 | `python -m hand.archive.test_camera_tilt` | 카메라 방향 (키보드·웹 버튼, 끊기면 멈춤) |

@@ -1124,11 +1124,10 @@ fall_confirmed = any_lying and (max_lying_sec >= 5.0)`,
     color: '#ec4899',
     position: [-7.6, 1.1, 2.2],
     summary:
-      '판단 결과를 두 곳으로 보내요. ① MQTT stillsafe/fall (초당 10번, 끊기면 Last Will offline) → Pi C가 판단. ② 영상 :8000(원본) · :8001(박스·관절 그린 표시 영상) → 웹과 블랙박스. GPIO17 출력 코드도 남아 있지만 선을 꽂지 않아 지금은 쓰지 않아요.',
+      '판단 결과를 두 곳으로 보내요. ① MQTT stillsafe/fall (초당 10번, 끊기면 Last Will offline) → Pi C가 판단. ② 영상 :8000(원본) · :8001(박스·관절 그린 표시 영상) → 웹과 블랙박스.',
     codeSample: `# fall/deploy/main.py — 결과 보내기
 self.mqtt.publish_frame(...)                      # MQTT stillsafe/fall → Pi C
-self.view_frame = draw_control_hud(...)           # 표시 영상 :8001
-# self.gpio.set_safe(...)  GPIO17: 코드는 있지만 선 없음 (쓰지 않음)`,
+self.view_frame = draw_control_hud(...)           # 표시 영상 :8001`,
   },
 ];
 
@@ -1196,7 +1195,7 @@ export const CODEBASE_NODES = [
     id: 'mod_fall_main', cluster: 'fall', label: 'fall/deploy/main.py', short: 'deploy/main.py',
     pos: [-3.5, 0.55, 2.4], color: '#10b981',
     exports: ['FallDetectionSystem', '--role main (Pi B) / sub (Pi D)', 'SubCameraReceiver (stillsafe/fall_sub)', 'MJPEG :8000 / :8001'],
-    summary: 'Pi B·Pi D 시작 파일. 카메라·추론·MQTT·영상 스레드를 돌리고, Pi B는 Pi D 결과를 받아 합쳐서 보내요 (GPIO17 출력 코드는 남아 있지만 선을 꽂지 않음).',
+    summary: 'Pi B·Pi D 시작 파일. 카메라·추론·MQTT·영상 스레드를 돌리고, Pi B는 Pi D 결과를 받아 합쳐서 보내요.',
   },
   {
     id: 'mod_fall_mqtt', cluster: 'fall', label: 'fall/deploy/mqtt_client.py', short: 'mqtt_client.py',

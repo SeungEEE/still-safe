@@ -26,7 +26,7 @@
 
 ### 1.3 최종 듀얼 카메라·유선 LAN 및 멀티스레드 아키텍처 (`deploy/main.py`)
 
-> **실제 하드웨어 통합 통신 기준:** 물리 점퍼선(`GPIO17`)을 연결하지 않고, **유선 LAN(`eth0`)**을 통한 **MQTT(`stillsafe/fall`, `stillsafe/status/fall`) + HTTP Pull MJPEG(`:8000`/`:8001`)** 통신만으로 Pi C 중앙 관제와 연동합니다. (코드 내 `FallGpioOutput` 클래스는 옵션으로 존재하나 실제 통합 환경에서는 유선 LAN MQTT의 `signal.fall`로 일원화합니다.)
+> **실제 하드웨어 통합 통신 기준:** 물리 점퍼선(`GPIO17`)을 연결하지 않고, **유선 LAN(`eth0`)**을 통한 **MQTT(`stillsafe/fall`, `stillsafe/status/fall`) + HTTP Pull MJPEG(`:8000`/`:8001`)** 통신만으로 Pi C 중앙 관제와 연동합니다. (GPIO17 출력 코드는 삭제했고, 유선 LAN MQTT의 `signal.fall`로 일원화합니다.)
 
 ```mermaid
 flowchart TB

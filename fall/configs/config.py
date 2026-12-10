@@ -54,7 +54,7 @@ NUM_CLASSES = 3
 CLASS_NAMES = ["normal", "falling", "fallen"]
 
 # ===========================================================================
-# 5. 카메라 및 MQTT / GPIO 통신 설정 (Raspberry Pi 4 — Still Safe 통신 규격)
+# 5. 카메라 및 MQTT 통신 설정 (Raspberry Pi 4 — Still Safe 통신 규격)
 # ===========================================================================
 VIDEO = 0
 MQTT_HOST = os.getenv("MQTT_HOST", "192.168.20.18")  # Wi-Fi: 192.168.20.18 / 유선: 192.168.10.10
@@ -62,7 +62,6 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 TOPIC_FALL = "stillsafe/fall"
 TOPIC_STATUS = "stillsafe/status/fall"
 
-GPIO_FALL_PIN = 17           # Pi B GPIO17 -> Pi C GPIO22 & ESP32 GPIO26 (안전=HIGH, 위험=LOW)
 FALL_CONFIRM_SEC = 5.0       # 쓰러짐 확정 기준 시간 (누운 자세 5.0초 이상 지속 시 최종 경보)
 
 # ===========================================================================

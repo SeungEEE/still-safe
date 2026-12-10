@@ -10,7 +10,7 @@ Raspberry Pi 4(`Pi B` 메인 카메라 / `Pi D` 보조 카메라) 보드에서 �
 ## 런타임 스레드 및 연동 구조 (`main.py`)
 
 * **`_camera_worker`:** `Picamera2` (`OV5647` `640×480` / `IMX708` `640×360` 광각) 또는 `-v` 테스트 영상에서 최신 프레임을 지속 캡처 (`frame_lock` 보호)
-* **`_inference_worker` (`10 FPS`):** `intra_op_num_threads=2`, `ORT_ENABLE_ALL` 세션으로 Stage 1(`YOLO26n-pose INT8`) → Stage 2(`LightweightSTGCN`) → `MultiPersonFallManager` 추론 후 듀얼 카메라 OR-융합, `GPIO17` 제어, MQTT 발행, 관제 HUD 렌더링 수행
+* **`_inference_worker` (`10 FPS`):** `intra_op_num_threads=2`, `ORT_ENABLE_ALL` 세션으로 Stage 1(`YOLO26n-pose INT8`) → Stage 2(`LightweightSTGCN`) → `MultiPersonFallManager` 추론 후 듀얼 카메라 OR-융합, MQTT 발행, 관제 HUD 렌더링 수행
 * **`SubCameraReceiver` (`Pi B` `--role main` 전용):** 로컬 Mosquitto(`127.0.0.1:1883`)에서 보조 카메라 `Pi D`(`stillsafe/fall_sub`) 상태를 비동기 수신 (`SUB_STALE_SEC=1.5s` 초과 시 자동 무효화로 오경보 고착 방지)
 * **`FallMqttClient`:** `Pi B`는 유선 LAN(`eth0`) 중앙 관제(`stillsafe/fall`)로, `Pi D`는 `Pi B` 로컬 브로커(`stillsafe/fall_sub`)로 `v=1` JSON 발행 및 LWT(`online`/`offline`) 유지
 * **HTTP Pull MJPEG 서버 2종 (`common.mjpeg`):** 포트 `:8000`(원본 카메라 영상), 포트 `:8001`(관제용 슬림 HUD 오버레이 영상) 송출
@@ -24,7 +24,7 @@ Raspberry Pi 4(`Pi B` 메인 카메라 / `Pi D` 보조 카메라) 보드에서 �
 * **비교 · 평가 · 백업용 모델:** Stage 2 대안 모델(`fall_mstcn_se.onnx`, `fall_arfdnet.onnx`) 및 Stage 1 버전별 FP32/INT8 ONNX(`yolo26n-pose*.onnx`, `yolo11n-pose*.onnx`)
 
 ### 2. 실시간 추론 · 카메라 · 통신 · HUD · 스트리밍
-* `main.py` — `Pi B`(`--role main`) / `Pi D`(`--role sub`) 공용 멀티스레드 실시간 엔트리포인트 (`FallDetectionSystem`, `SubCameraReceiver`, `FallGpioOutput`). `main` 모드에서는 `Pi B`·`Pi D` 결과를 OR-융합(`lying`/`fall_confirmed`=OR, `lying_sec`/`conf`=max, `people`=`Pi B`)하고 5초 확정 시 `GPIO17`을 `HIGH → LOW`로 전환합니다.
+* `main.py` — `Pi B`(`--role main`) / `Pi D`(`--role sub`) 공용 멀티스레드 실시간 엔트리포인트 (`FallDetectionSystem`, `SubCameraReceiver`). `main` 모드에서는 `Pi B`·`Pi D` 결과를 OR-융합(`lying`/`fall_confirmed`=OR, `lying_sec`/`conf`=max, `people`=`Pi B`)합니다.
 * `camera.py` — `Picamera2` 센서 자동 판별 초기화(`init_camera`, `read_frame`). `IMX708`(Camera Module 3, `Pi D`)은 `2304×1296` 전체 센서 → `640×360`으로 광각 크롭을 방지하고, `OV5647`(`Pi B`)은 `640×480` 4:3으로 구성하며, 공통 `Transform(vflip=1, hflip=1)`을 적용합니다.
 * `mqtt_client.py` — `FallMqttClient`. `paho-mqtt` v2 백그라운드 루프로 매 프레임 JSON(`QoS=0`)을 발행하고, `common.messages.check()` 스키마 검증, LWT(`"offline"` / 연결·재연결 시 `"online"`, `QoS=1`, `retain=True`), 초기 연결 실패 시 `connect_async()` 재연결 폴백을 처리합니다.
 * `record_sample.py` — 중앙 관제 송출용 슬림 HUD(`draw_control_hud`, `:8001`), 디버그·검증용 상세 다중 인원 HUD(`draw_multi_hud`) 렌더링 모듈 및 로컬 테스트 영상 H.264 `.mp4` 시뮬레이션 녹화 CLI

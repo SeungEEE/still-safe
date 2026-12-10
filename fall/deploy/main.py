@@ -7,7 +7,7 @@ Raspberry Pi 4 (Pi B: 메인 카메라 / Pi D: 보조 카메라) 공용 실시�
 [스레드 및 통신 구조]
 1. `_camera_worker` 스레드    : Picamera2(640x480) 또는 테스트 영상에서 최신 프레임 지속 캡처 (`frame_lock` 보호)
 2. `_inference_worker` 스레드 : 10 FPS 주기로 Stage 1(YOLO26n-pose INT8) -> Stage 2(LightweightSTGCN) ->
-                                다중 트래커/상태 머신 추론 후 Pi D OR-융합, GPIO17 제어, MQTT 발행 수행
+                                다중 트래커/상태 머신 추론 후 Pi D OR-융합, MQTT 발행 수행
 3. `SubCameraReceiver` 스레드 : (Pi B `main` 전용) 로컬 Mosquitto(127.0.0.1)에서 Pi D(`stillsafe/fall_sub`) 비동기 수신
 4. `FallMqttClient` 스레드    : 중앙 관제(Pi C) 또는 Pi B로 매 프레임 JSON 발행 및 LWT(`online`/`offline`) 유지
 5. MJPEG HTTP 서버 2종        : 포트 8000(원본 카메라 영상), 포트 8001(관제용 슬림 HUD 오버레이 영상) 송출
@@ -49,7 +49,6 @@ from configs.config import (
     MQTT_PORT,
     TOPIC_FALL,
     TOPIC_STATUS,
-    GPIO_FALL_PIN,
 )
 from core.preprocess import preprocess_frame, decode_all_people, extract_person_step
 from core.multi_tracker import MultiPersonFallManager
@@ -132,42 +131,9 @@ class SubCameraReceiver:
             pass
 
 
-class FallGpioOutput:
-    """
-    Pi B GPIO17 하드웨어 인터록 출력 제어 클래스 (안전=HIGH, 5초 쓰러짐 확정/장애=LOW).
-    """
-
-    def __init__(self, pin: int, enabled: bool = True):
-        self.pin = pin
-        self.dev = None
-        self.is_safe_high = False
-        if not enabled:
-            print("[GPIO] 보조 카메라(sub) 모드 -> GPIO 출력 비활성")
-            return
-        try:
-            from gpiozero import DigitalOutputDevice
-            self.dev = DigitalOutputDevice(pin, active_high=True, initial_value=False)
-            print(f"[GPIO] GPIO{pin} 초기화 완료 (초기 LOW -> 탐지 시작 시 HIGH)")
-        except Exception as e:
-            print(f"[GPIO] 비활성 모드 (로컬 PC 테스트 환경): {e}")
-
-    def set_safe(self, safe: bool):
-        self.is_safe_high = bool(safe)
-        if self.dev is not None:
-            self.dev.value = 1 if self.is_safe_high else 0
-
-    def close(self):
-        if self.dev is not None:
-            try:
-                self.dev.value = 0
-                self.dev.close()
-            except Exception:
-                pass
-
-
 class FallDetectionSystem:
     """
-    카메라 캡처, 2-Stage ONNX 추론, 다중 인원 추적, Pi B/Pi D OR-융합, MQTT/GPIO 출력 및 MJPEG 스트리밍을
+    카메라 캡처, 2-Stage ONNX 추론, 다중 인원 추적, Pi B/Pi D OR-융합, MQTT 출력 및 MJPEG 스트리밍을
     통합 오케스트레이션하는 메인 시스템 클래스.
     """
 
@@ -246,7 +212,6 @@ class FallDetectionSystem:
         self._warmup()
 
         if self.role == "sub":
-            self.gpio = FallGpioOutput(pin=GPIO_FALL_PIN, enabled=False)
             self.sub_rx = None
             self.mqtt = FallMqttClient(
                 host=main_host,
@@ -255,7 +220,6 @@ class FallDetectionSystem:
                 status_topic=SUB_TOPIC_STATUS,
             )
         else:
-            self.gpio = FallGpioOutput(pin=GPIO_FALL_PIN, enabled=True)
             self.sub_rx = SubCameraReceiver(broker_host="127.0.0.1", broker_port=MQTT_PORT)
             self.mqtt = FallMqttClient(
                 host=MQTT_HOST,
@@ -335,7 +299,6 @@ class FallDetectionSystem:
     def _inference_worker(self):
         target_interval = 1.0 / TARGET_FPS
         last_processed_ts = 0.0
-        started_safe_high = False
         first_frame_ts = None
 
         try:
@@ -353,10 +316,6 @@ class FallDetectionSystem:
                 last_processed_ts = frame_ts
                 if first_frame_ts is None:
                     first_frame_ts = frame_ts
-
-                if not started_safe_high:
-                    self.gpio.set_safe(True)
-                    started_safe_high = True
 
                 _, ratio, (padl, padt), x = preprocess_frame(frame)
                 raw_onnx = self.sess_yolo.run(None, {"images": x})[0]
@@ -395,7 +354,6 @@ class FallDetectionSystem:
                 merged_res["fall_confirmed"] = final_confirmed
                 merged_res["conf"] = final_conf
 
-                self.gpio.set_safe(not final_confirmed)
                 infer_ms = int((time.perf_counter() - t0) * 1000)
 
                 self.mqtt.publish_frame(
@@ -448,7 +406,7 @@ class FallDetectionSystem:
                 print(
                     f"[{self.role.upper()} seq={self.mqtt.seq - 1}] people={final_people} | "
                     f"lying={final_lying} ({final_lying_sec:.2f}s) | "
-                    f"fall_gpio_low={final_confirmed} | {infer_ms}ms | [{track_summary}]{sub_tag}"
+                    f"fall={final_confirmed} | {infer_ms}ms | [{track_summary}]{sub_tag}"
                 )
 
                 elapsed = time.perf_counter() - t0
@@ -457,7 +415,6 @@ class FallDetectionSystem:
 
         except Exception:
             print("[에러] _inference_worker 스레드 종료")
-            self.gpio.set_safe(False)
             traceback.print_exc()
 
     def run(self):
@@ -504,7 +461,6 @@ class FallDetectionSystem:
                     pass
             if self.sub_rx is not None:
                 self.sub_rx.close()
-            self.gpio.close()
             self.mqtt.close()
             print("=== 안전 종료 완료 ===")
 
