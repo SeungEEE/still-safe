@@ -4,7 +4,6 @@ import sys
 import time
 import paho.mqtt.client as mqtt
 
-# common 폴더가 있는 레포 루트를 자동으로 찾아 sys.path에 추가 (PC / RPi 구조 모두 호환)
 for parent in pathlib.Path(__file__).resolve().parents:
     if (parent / "common" / "messages.py").exists():
         if str(parent) not in sys.path:
@@ -19,30 +18,38 @@ class FallMqttClient:
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.topic = topic
         self.status_topic = status_topic
+        self.host = host
+        self.port = port
         self.seq = 0
         self._schema_checked_ok = False
         self._last_schema_err = None
 
-        # 3-5. Last Will 등록 (비정상 종료 시 offline 자동 발행)
+        # 비정상 단절 시 브로커가 자동 발행할 유언(LWT) 등록
         self.client.will_set(self.status_topic, payload="offline", qos=1, retain=True)
+
+        # 최초 연결 및 네트워크 단절 후 자동 재연결될 때마다 online 발행
+        self.client.on_connect = self._on_connect
+        self.client.on_disconnect = self._on_disconnect
 
         try:
             self.client.connect(host, port, keepalive=5)
             self.client.loop_start()
-            self.client.publish(self.status_topic, payload="online", qos=1, retain=True)
-            print(f"[MQTT] 브로커 연결 및 online 발행 완료: {host}:{port}")
         except Exception as e:
-            print(f"[MQTT] 브로커 미연결 (로컬 테스트 모드로 진행): {e}")
+            print(f"[MQTT] 초기 연결 대기 (백그라운드 재연결 시작): {e}")
             self.client.connect_async(host, port, keepalive=5)
             self.client.loop_start()
 
+    def _on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code == 0:
+            client.publish(self.status_topic, payload="online", qos=1, retain=True)
+            print(f"[MQTT] 브로커 연결/재연결 및 online 발행 완료: {self.host}:{self.port}")
+        else:
+            print(f"[MQTT 경고] 브로커 연결 거부 (code={reason_code})")
+
+    def _on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties):
+        print(f"[MQTT 경고] 브로커 연결 끊김 (code={reason_code}) - 자동 재연결 대기 중")
+
     def publish_frame(self, people, lying, lying_sec, fall_confirmed, conf, infer_ms, frame_ts=None):
-        """
-        Still Safe 통신 약속 3-1, 3-3 준수:
-        - 매 프레임(최소 5 FPS, 기본 10 FPS) 발행, QoS=0, retain=False
-        - 필수: v(int), seq(int), ts(float), people(int), lying(bool), lying_sec(float), signal.fall(bool)
-        - 선택: conf(float, 0~1), infer_ms(int)
-        """
         ts_val = frame_ts if frame_ts is not None else time.time()
         lying_bool = bool(lying)
         lying_sec_val = round(float(lying_sec), 3) if lying_bool else 0.0
@@ -62,7 +69,6 @@ class FallMqttClient:
             "infer_ms": int(round(float(infer_ms))),
         }
 
-        # 보내기 전 common/messages.py 스키마 형식 검사
         schema = SCHEMA.get(self.topic)
         if schema is not None:
             why = check(msg, schema)
