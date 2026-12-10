@@ -1,3 +1,12 @@
+"""
+deploy/eval_coco_pose.py
+------------------------
+[역할]
+COCO `val2017`(5,000장) 공식 Keypoints 벤치마크에서 Stage 1 YOLO Pose 모델(`.pt`, FP32 `.onnx`, INT8 `.onnx`)의
+Keypoint OKS AP(`Kpt_mAP50_95`, `Kpt_AP50`, `Kpt_AP75`), Bounding Box AP(`Box_mAP50_95`, `Box_AP50`),
+CPU 추론 지연(`mean_ms`, `p95_ms`, `FPS`)을 산출해 CSV에 누적 기록합니다.
+"""
+
 import os
 import csv
 import json
@@ -19,7 +28,12 @@ ANNO_URL = "http://images.cocodataset.org/annotations/annotations_trainval2017.z
 
 
 def ensure_coco_val2017(coco_dir: str):
-    """COCO val2017 이미지(5,000장) 및 person_keypoints_val2017.json 자동 준비"""
+    """
+    로컬에 COCO `val2017` 이미지(5,000장)와 `person_keypoints_val2017.json`이 없으면 자동 다운로드·압축 해제합니다.
+
+    - 입력 (Input): coco_dir (str — COCO 데이터셋 저장 루트 폴더)
+    - 출력 (Output): `(img_dir: str, anno_json: str)` — 이미지 폴더 및 어노테이션 JSON 경로
+    """
     img_dir = os.path.join(coco_dir, "val2017")
     anno_json = os.path.join(coco_dir, "annotations", "person_keypoints_val2017.json")
     os.makedirs(coco_dir, exist_ok=True)
@@ -46,7 +60,16 @@ def ensure_coco_val2017(coco_dir: str):
 
 
 def load_pose_predictor(model_path: str, threads: int = 4, imgsz: int = IMG_SIZE):
-    """(.pt / .onnx / int8.onnx) 공통 예측기: (boxes_xyxy, scores, kpts_17x3, lat_ms) 반환"""
+    """
+    모델 확장자(`.pt` vs `.onnx`)에 따라 동일한 `(boxes_xyxy, scores, kpts_17x3, lat_ms)` 인터페이스의 추론 함수를 생성합니다.
+
+    - 입력 (Input):
+      * model_path : str — 평가할 PyTorch(`.pt`) 또는 ONNX(`.onnx`) 모델 경로
+      * threads    : int — ONNX Runtime CPU intra-op 스레드 수 (기본 4)
+      * imgsz      : int — 입력 해상도 (기본 `IMG_SIZE=320`, 비교용 `640`)
+    - 처리 역할: AP 곡선 정밀 평가를 위해 `conf=0.01, iou=0.7`로 폭넓게 검출하고 ONNX 출력은 원본 픽셀 좌표계로 역변환
+    - 출력 (Output): `Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, float]]`
+    """
     ext = os.path.splitext(model_path)[1].lower()
 
     if ext == ".pt":
@@ -54,6 +77,7 @@ def load_pose_predictor(model_path: str, threads: int = 4, imgsz: int = IMG_SIZE
         model = YOLO(model_path)
 
         def predict_fn(frame):
+            """PyTorch Ultralytics YOLO 모델로 단일 프레임을 CPU 추론하고 박스·점수·관절·지연(ms)을 반환합니다."""
             t0 = time.perf_counter()
             res = model.predict(frame, imgsz=imgsz, conf=0.01, iou=0.7, verbose=False, device="cpu")[0]
             lat_ms = (time.perf_counter() - t0) * 1000.0
@@ -75,6 +99,7 @@ def load_pose_predictor(model_path: str, threads: int = 4, imgsz: int = IMG_SIZE
         in_name = sess.get_inputs()[0].name
 
         def predict_fn(frame):
+            """ONNX Runtime 세션으로 단일 프레임을 추론하고 letterbox 역변환된 박스·점수·관절·지연(ms)을 반환합니다."""
             t0 = time.perf_counter()
             _, ratio, (padl, padt), x = preprocess_frame(frame, size=imgsz)
             raw = sess.run(None, {in_name: x})[0]
@@ -94,6 +119,13 @@ def load_pose_predictor(model_path: str, threads: int = 4, imgsz: int = IMG_SIZE
 
 
 def main():
+    """
+    CLI 인자를 파싱해 COCO `val2017` 전체(또는 앞 N장) 추론 후 `COCOeval`(Keypoints/BBox) 지표와 지연시간을 CSV로 저장합니다.
+
+    - 입력 (CLI): `--model`, `--tag`, `--imgsz`, `--coco-dir`, `--max-images`, `--threads`, `--out-csv`
+    - 처리 역할: COCO 형식 예측 JSON 저장 -> Keypoint OKS AP 및 BBox AP 평가 -> 요약 출력 및 CSV 행 누적
+    - 출력 (Output): None (`coco_preds_<tag>.json`, `--out-csv` 저장)
+    """
     parser = argparse.ArgumentParser(description="COCO val2017 기준 YOLO Pose (Keypoint OKS AP) 평가")
     parser.add_argument("--model", type=str, required=True, help="평가할 모델 경로 (.pt 또는 .onnx)")
     parser.add_argument("--tag", type=str, default=None, help="CSV 기록용 모델 태그")

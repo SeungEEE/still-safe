@@ -1,3 +1,18 @@
+"""
+deploy/main.py
+--------------
+[역할]
+Raspberry Pi 4 (Pi B: 메인 카메라 / Pi D: 보조 카메라) 공용 실시간 다중 인원 낙상 감지 엔트리포인트입니다.
+
+[스레드 및 통신 구조]
+1. `_camera_worker` 스레드    : Picamera2(640x480) 또는 테스트 영상에서 최신 프레임 지속 캡처 (`frame_lock` 보호)
+2. `_inference_worker` 스레드 : 10 FPS 주기로 Stage 1(YOLO26n-pose INT8) -> Stage 2(LightweightSTGCN) ->
+                                다중 트래커/상태 머신 추론 후 Pi D OR-융합, GPIO17 제어, MQTT 발행 수행
+3. `SubCameraReceiver` 스레드 : (Pi B `main` 전용) 로컬 Mosquitto(127.0.0.1)에서 Pi D(`stillsafe/fall_sub`) 비동기 수신
+4. `FallMqttClient` 스레드    : 중앙 관제(Pi C) 또는 Pi B로 매 프레임 JSON 발행 및 LWT(`online`/`offline`) 유지
+5. MJPEG HTTP 서버 2종        : 포트 8000(원본 카메라 영상), 포트 8001(관제용 슬림 HUD 오버레이 영상) 송출
+"""
+
 import os
 import json
 import cv2
@@ -48,7 +63,9 @@ SUB_STALE_SEC = 1.5  # Pi D 메시지가 1.5초 이상 끊기면 무효화(오�
 
 
 class SubCameraReceiver:
-    """Pi B(main)에서 Pi D(sub)의 추론 결과를 로컬 Mosquitto(127.0.0.1)로부터 수신"""
+    """
+    Pi B(`main`)에서 보조 카메라 Pi D(`sub`)의 추론 결과를 로컬 Mosquitto(127.0.0.1)로부터 비동기 수신하는 클래스.
+    """
 
     def __init__(self, broker_host: str = "127.0.0.1", broker_port: int = 1883):
         self.lock = threading.Lock()
@@ -95,7 +112,6 @@ class SubCameraReceiver:
             pass
 
     def get_valid_state(self):
-        """최근 1.5초 이내 수신된 유효 상태 반환 (연결 유무, 상태 dict)"""
         with self.lock:
             alive = (time.time() - self.last_rx_ts) <= SUB_STALE_SEC
             if not alive:
@@ -117,7 +133,9 @@ class SubCameraReceiver:
 
 
 class FallGpioOutput:
-    """Pi B GPIO17 출력 제어 (안전=HIGH, 5초 쓰러짐 확정=LOW). sub 모드/비-라즈베리파이 환경에서는 자동 비활성."""
+    """
+    Pi B GPIO17 하드웨어 인터록 출력 제어 클래스 (안전=HIGH, 5초 쓰러짐 확정/장애=LOW).
+    """
 
     def __init__(self, pin: int, enabled: bool = True):
         self.pin = pin
@@ -148,15 +166,21 @@ class FallGpioOutput:
 
 
 class FallDetectionSystem:
+    """
+    카메라 캡처, 2-Stage ONNX 추론, 다중 인원 추적, Pi B/Pi D OR-융합, MQTT/GPIO 출력 및 MJPEG 스트리밍을
+    통합 오케스트레이션하는 메인 시스템 클래스.
+    """
+
     def __init__(
         self,
         role: str = "main",
         main_host: str = "192.168.20.21",
         video_path=None,
         save_vis=None,
+        save_raw=None,
         save_fps=10.0,
     ):
-        self.role = role  # "main" (Pi B: 종합 + Pi A 송신) | "sub" (Pi D: 추론 후 Pi B로 송신)
+        self.role = role
         self.stop_event = threading.Event()
         self.frame_lock = threading.Lock()
         self.latest_frame = None
@@ -164,9 +188,14 @@ class FallDetectionSystem:
         self.view_frame = None
 
         self.save_vis_path = None
-        self.save_fps = float(save_fps)
         self.writer = None
         self.saved_frames = 0
+
+        self.save_raw_path = None
+        self.raw_writer = None
+        self.saved_raw_frames = 0
+
+        self.save_fps = float(save_fps)
 
         if save_vis:
             output_dir = os.path.join(BASE_DIR, "output")
@@ -180,6 +209,19 @@ class FallDetectionSystem:
 
             os.makedirs(os.path.dirname(os.path.abspath(self.save_vis_path)), exist_ok=True)
             print(f"[녹화] 실시간 시각화 저장 활성화 ({self.save_fps:.1f} FPS) -> {self.save_vis_path}")
+
+        if save_raw is not None:
+            output_dir = os.path.join(BASE_DIR, "output")
+            if save_raw in ("", "AUTO"):
+                ts_str = time.strftime("%Y%m%d_%H%M%S")
+                self.save_raw_path = os.path.join(output_dir, f"live_{self.role}_{ts_str}_raw.mp4")
+            elif os.path.isabs(save_raw):
+                self.save_raw_path = save_raw
+            else:
+                self.save_raw_path = os.path.join(output_dir, save_raw)
+
+            os.makedirs(os.path.dirname(os.path.abspath(self.save_raw_path)), exist_ok=True)
+            print(f"[녹화-원본] 오버레이 없는 원본 저장 활성화 ({self.save_fps:.1f} FPS) -> {self.save_raw_path}")
 
         if video_path:
             self.video_path = (
@@ -204,7 +246,6 @@ class FallDetectionSystem:
         self._warmup()
 
         if self.role == "sub":
-            # Pi D: Pi B(main_host)의 로컬 브로커로 보조 토픽 발행
             self.gpio = FallGpioOutput(pin=GPIO_FALL_PIN, enabled=False)
             self.sub_rx = None
             self.mqtt = FallMqttClient(
@@ -214,7 +255,6 @@ class FallDetectionSystem:
                 status_topic=SUB_TOPIC_STATUS,
             )
         else:
-            # Pi B: Pi D 결과를 127.0.0.1에서 수신하고, OR 종합 결과를 중앙 관제(MQTT_HOST)로 발행
             self.gpio = FallGpioOutput(pin=GPIO_FALL_PIN, enabled=True)
             self.sub_rx = SubCameraReceiver(broker_host="127.0.0.1", broker_port=MQTT_PORT)
             self.mqtt = FallMqttClient(
@@ -251,6 +291,21 @@ class FallDetectionSystem:
             pix_fmt_out="yuv420p",
         )
         self.writer.send(None)
+
+    def _init_raw_writer_if_needed(self, frame: np.ndarray):
+        if self.save_raw_path is None or self.raw_writer is not None:
+            return
+        import imageio_ffmpeg
+
+        h, w = frame.shape[:2]
+        self.raw_writer = imageio_ffmpeg.write_frames(
+            self.save_raw_path,
+            size=(w, h),
+            fps=self.save_fps,
+            codec="libx264",
+            pix_fmt_out="yuv420p",
+        )
+        self.raw_writer.send(None)
 
     def _camera_worker(self):
         interval = (1.0 / self.video_fps) if self.video_path else 0.0
@@ -303,12 +358,10 @@ class FallDetectionSystem:
                     self.gpio.set_safe(True)
                     started_safe_high = True
 
-                # 1. 전처리 -> YOLO Pose -> 전체 인원 복원
                 _, ratio, (padl, padt), x = preprocess_frame(frame)
                 raw_onnx = self.sess_yolo.run(None, {"images": x})[0]
                 boxes, scores, kpts_all = decode_all_people(raw_onnx, padl, padt, ratio)
 
-                # 2. 현재 카메라 다중 인원 추적 및 판정
                 res = self.multi_manager.update(
                     boxes=boxes,
                     scores=scores,
@@ -317,14 +370,13 @@ class FallDetectionSystem:
                     frame_ts=frame_ts,
                 )
 
-                # 3. main(Pi B) 모드일 경우 Pi D(sub) 결과와 OR 종합 판정
                 sub_alive = False
                 sub_state = None
                 if self.role == "main" and self.sub_rx is not None:
                     sub_alive, sub_state = self.sub_rx.get_valid_state()
 
                 if sub_alive and sub_state is not None:
-                    final_people = res["people"]  # 동일 구역 중복 카운트 방지(메인 카메라 기준)
+                    final_people = res["people"]
                     final_lying = bool(res["lying"] or sub_state["lying"])
                     final_lying_sec = max(res["lying_sec"], sub_state["lying_sec"])
                     final_confirmed = bool(res["fall_confirmed"] or sub_state["fall_confirmed"])
@@ -336,7 +388,6 @@ class FallDetectionSystem:
                     final_confirmed = res["fall_confirmed"]
                     final_conf = res["conf"]
 
-                # HUD 표시용 dict에도 종합 결과 반영
                 merged_res = dict(res)
                 merged_res["people"] = final_people
                 merged_res["lying"] = final_lying
@@ -344,7 +395,6 @@ class FallDetectionSystem:
                 merged_res["fall_confirmed"] = final_confirmed
                 merged_res["conf"] = final_conf
 
-                # 4. GPIO17 & MQTT 발행
                 self.gpio.set_safe(not final_confirmed)
                 infer_ms = int((time.perf_counter() - t0) * 1000)
 
@@ -358,7 +408,6 @@ class FallDetectionSystem:
                     frame_ts=frame_ts,
                 )
 
-                # 5. MJPEG & 녹화 HUD 갱신
                 self.view_frame = draw_control_hud(
                     frame=frame,
                     res=merged_res,
@@ -379,6 +428,11 @@ class FallDetectionSystem:
                     self._init_writer_if_needed(frame)
                     self.writer.send(cv2.cvtColor(debug_frame, cv2.COLOR_BGR2RGB))
                 self.saved_frames += 1
+
+                if self.save_raw_path is not None:
+                    self._init_raw_writer_if_needed(frame)
+                    self.raw_writer.send(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                    self.saved_raw_frames += 1
 
                 track_summary = ", ".join(
                     f"ID{t.track_id}:{t.tracker.state}({t.lying_sec:.1f}s)"
@@ -434,6 +488,12 @@ class FallDetectionSystem:
                     print(f"[녹화 완료] 총 {self.saved_frames}프레임 저장됨 -> {self.save_vis_path}")
                 except Exception as e:
                     print(f"[녹화 종료 오류] {e}")
+            if self.raw_writer is not None:
+                try:
+                    self.raw_writer.close()
+                    print(f"[녹화-원본 완료] 총 {self.saved_raw_frames}프레임 저장됨 -> {self.save_raw_path}")
+                except Exception as e:
+                    print(f"[원본 녹화 종료 오류] {e}")
             if self.video_path:
                 self.cap.release()
             else:
@@ -472,6 +532,13 @@ if __name__ == "__main__":
         default=None,
         help="실시간 HUD 시각화 MP4 저장",
     )
+    parser.add_argument(
+        "--save-raw",
+        nargs="?",
+        const="AUTO",
+        default=None,
+        help="HUD/박스/스켈레톤 없는 순수 원본 영상 MP4 저장",
+    )
     parser.add_argument("--save-fps", type=float, default=10.0, help="저장 영상 재생 FPS (기본 10.0)")
     args = parser.parse_args()
 
@@ -480,6 +547,7 @@ if __name__ == "__main__":
         main_host=args.main_host,
         video_path=args.video,
         save_vis=args.save_vis,
+        save_raw=args.save_raw,
         save_fps=args.save_fps,
     )
     app.run()

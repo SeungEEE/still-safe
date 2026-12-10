@@ -1,8 +1,24 @@
+"""
+marker/detect_marker_realtime.py
+--------------------------------
+[역할]
+웹캠 영상에서 `DICT_4X4_50` ArUco 마커를 실시간으로 검출하고,
+검출된 모든 마커 코너의 외접 사각형(ROI 영역)을 화면에 시각화하는 테스트 스크립트입니다.
+"""
+
 import cv2
 import cv2.aruco as aruco
 import numpy as np
 
 def detect_marker_realtime():
+    """
+    웹캠 스트림을 열어 CLAHE 대비 보정 및 ArUco 마커 실시간 검출·시각화를 수행합니다.
+
+    - 입력 (Input): 없음 (기본 카메라 인덱스 `0` 사용, `'q'` 키로 종료)
+    - 처리 역할: 적응형 이진화·서브픽셀 코너 정밀화 파라미터로 `ArucoDetector` 구성 후
+                 검출된 마커 전체를 감싸는 바운딩 박스를 프레임에 오버레이 출력
+    - 출력 (Output): None (OpenCV 창 표시)
+    """
     # 웹캠 열기
     cap = cv2.VideoCapture(0)
 
@@ -21,6 +37,7 @@ def detect_marker_realtime():
 
     detector = aruco.ArucoDetector(aruco_dict, parameters)
 
+    # 조명 불균일 환경에서 마커 경계 대비를 높이기 위한 국소 히스토그램 평활화(CLAHE)
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
     while True:

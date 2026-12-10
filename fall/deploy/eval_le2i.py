@@ -1,3 +1,12 @@
+"""
+deploy/eval_le2i.py
+-------------------
+[역할]
+Le2i 정제 영상(`1_clean_10fps`, 전체 190개 영상)을 대상으로 FP32 vs INT8 양자화 Stage 1/Stage 2 파이프라인을
+동일 조건으로 E2E 시뮬레이션(`MultiPersonFallManager` 포함)하여,
+FP32 대비 INT8 출력 정합성(인원·쓰러짐·5초 경보 일치율, 박스 IoU, 관절 픽셀 오차)과 GT 정확도를 CSV로 기록합니다.
+"""
+
 import os
 import csv
 import glob
@@ -19,6 +28,12 @@ from core.multi_tracker import MultiPersonFallManager
 
 
 def make_session(onnx_path: str, threads: int = 2) -> ort.InferenceSession:
+    """
+    CPU ONNX Runtime 추론 세션(`ORT_ENABLE_ALL`, `inter_op=1`)을 생성합니다.
+
+    - 입력 (Input): onnx_path (str), threads (int, 기본 2)
+    - 출력 (Output): `ort.InferenceSession`
+    """
     so = ort.SessionOptions()
     so.intra_op_num_threads = threads
     so.inter_op_num_threads = 1
@@ -27,7 +42,12 @@ def make_session(onnx_path: str, threads: int = 2) -> ort.InferenceSession:
 
 
 def parse_le2i_annotation(txt_path: str):
-    """Le2i Annotation txt 파싱: 1~2행의 낙상 시작/종료 프레임으로 낙상 유무 판별"""
+    """
+    Le2i 어노테이션 `.txt`의 첫 2행(낙상 시작·종료 프레임)을 파싱해 영상의 낙상 유무(`has_fall`)를 판별합니다.
+
+    - 입력 (Input): txt_path (str — 어노테이션 파일 경로)
+    - 출력 (Output): `dict` — `{"has_fall": bool, "start_frame": int, "end_frame": int}`
+    """
     with open(txt_path, "r", encoding="utf-8", errors="ignore") as f:
         lines = [line.strip() for line in f if line.strip()]
 
@@ -45,7 +65,13 @@ def parse_le2i_annotation(txt_path: str):
 
 
 def discover_le2i_dataset(le2i_dir: str):
-    """1_clean_10fps 하위 모든 씬을 탐색해 (scene, video_path, anno_path_or_None) 리스트 반환"""
+    """
+    `1_clean_10fps` 하위 모든 씬 폴더를 순회해 `(scene, video_path, anno_path_or_None)` 목록을 수집합니다.
+
+    - 입력 (Input): le2i_dir (str — Le2i 정제 영상 루트 디렉터리)
+    - 처리 역할: 씬별 중첩 폴더명 변형(`_` vs 공백, `Annotation_files` vs `Annotations_files`)을 자동 흡수
+    - 출력 (Output): `list[tuple[str, str, str | None]]`
+    """
     items = []
     for scene in sorted(os.listdir(le2i_dir)):
         scene_dir = os.path.join(le2i_dir, scene)
@@ -85,6 +111,12 @@ def discover_le2i_dataset(le2i_dir: str):
 
 
 def compute_iou(box1: np.ndarray, box2: np.ndarray) -> float:
+    """
+    두 바운딩 박스 `[x1, y1, x2, y2]` 간의 IoU(Intersection over Union)를 계산합니다.
+
+    - 입력 (Input): box1, box2 (`np.ndarray`, shape `(4,)`)
+    - 출력 (Output): float (`0.0 ~ 1.0`)
+    """
     x1 = max(float(box1[0]), float(box2[0]))
     y1 = max(float(box1[1]), float(box2[1]))
     x2 = min(float(box1[2]), float(box2[2]))
@@ -97,6 +129,13 @@ def compute_iou(box1: np.ndarray, box2: np.ndarray) -> float:
 
 
 def match_detections(boxes_a, kpts_a, boxes_b, kpts_b):
+    """
+    동일 프레임에서 FP32(`a`)와 INT8(`b`)이 검출한 사람 박스들을 Greedy IoU(`>= 0.3`)로 1:1 매칭해
+    박스 IoU 목록과 공통 유효 관절(`conf > CONF_THRESH`)의 평균 유클리드 픽셀 오차를 산출합니다.
+
+    - 입력 (Input): boxes_a, kpts_a (FP32 검출 결과), boxes_b, kpts_b (INT8 검출 결과)
+    - 출력 (Output): `(ious: list[float], kpt_errs: list[float])`
+    """
     if len(boxes_a) == 0 or len(boxes_b) == 0:
         return [], []
     ious, kpt_errs = [], []
@@ -121,6 +160,12 @@ def match_detections(boxes_a, kpts_a, boxes_b, kpts_b):
 
 
 def load_sampled_frames(video_path: str, target_fps: float):
+    """
+    영상 파일을 `target_fps`(10 FPS)로 균일 샘플링해 `(원본프레임번호, 시뮬레이션초, BGR프레임)` 리스트로 로드합니다.
+
+    - 입력 (Input): video_path (str), target_fps (float)
+    - 출력 (Output): `list[tuple[int, float, np.ndarray]]`
+    """
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         raise RuntimeError(f"영상을 열 수 없습니다: {video_path}")
@@ -156,6 +201,16 @@ def load_sampled_frames(video_path: str, target_fps: float):
 
 
 def run_pipeline(frames, sess_yolo, sess_fall, imgsz: int = 320):
+    """
+    샘플링된 프레임 시퀀스에 대해 Stage 1 + Stage 2 + `MultiPersonFallManager` E2E 추론을 실행합니다.
+
+    - 입력 (Input):
+      * frames    : list[tuple[int, float, np.ndarray]] — `load_sampled_frames()` 출력
+      * sess_yolo : ort.InferenceSession — Stage 1 Pose ONNX 세션
+      * sess_fall : ort.InferenceSession — Stage 2 낙상 분류 ONNX 세션
+      * imgsz     : int — YOLO 입력 해상도 (기본 320)
+    - 출력 (Output): `(records: list[dict], lat_ms_list: list[float])` — 프레임별 검출·상태 레코드 및 소요 시간(ms)
+    """
     yolo_in = sess_yolo.get_inputs()[0].name
     fall_in = sess_fall.get_inputs()[0].name
 
@@ -197,6 +252,12 @@ def run_pipeline(frames, sess_yolo, sess_fall, imgsz: int = 320):
 
 
 def calc_metrics(y_true, y_pred):
+    """
+    이진 분류 정답(`y_true`)과 예측(`y_pred`) 리스트로부터 Accuracy, Precision, Recall, F1 및 혼동행렬을 계산합니다.
+
+    - 입력 (Input): y_true (Sequence[int]), y_pred (Sequence[int])
+    - 출력 (Output): `dict` (`acc`, `prec`, `rec`, `f1`, `tp`, `tn`, `fp`, `fn`)
+    """
     tp = sum(1 for t, p in zip(y_true, y_pred) if t == 1 and p == 1)
     tn = sum(1 for t, p in zip(y_true, y_pred) if t == 0 and p == 0)
     fp = sum(1 for t, p in zip(y_true, y_pred) if t == 0 and p == 1)
@@ -210,6 +271,13 @@ def calc_metrics(y_true, y_pred):
 
 
 def main():
+    """
+    CLI 인자를 파싱해 Le2i 전체(또는 지정 씬) 영상에서 FP32 vs INT8 파이프라인 정합성과 GT 정확도를 평가합니다.
+
+    - 입력 (CLI): `--le2i-dir`, `--fp32-yolo`, `--int8-yolo`, `--fp32-fall`, `--int8-fall`, `--imgsz`, `--scenes`, `--threads`, `--out-csv`
+    - 처리 역할: 영상별 FP32/INT8 병렬 시뮬레이션 -> 프레임 일치율·박스 IoU·관절 오차 집계 -> CSV 저장 및 요약 출력
+    - 출력 (Output): None (`--out-csv` 저장)
+    """
     parser = argparse.ArgumentParser(description="Le2i 정답 정확도 + FP32 vs INT8 통합 비교 평가")
     parser.add_argument("--le2i-dir", type=str, default=os.path.join(BASE_DIR, "data", "1_clean_10fps"))
     parser.add_argument("--fp32-yolo", type=str, default=POSE_ONNX_PATH)

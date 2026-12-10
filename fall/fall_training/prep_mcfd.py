@@ -1,3 +1,12 @@
+"""
+fall_training/prep_mcfd.py
+--------------------------
+[역할]
+MCFD(Multiple Cameras Fall Dataset, 24시나리오 × 8대 다각도 카메라)의 `.avi` 영상에
+공식 Technical Report 및 Erratum 기준 카메라 간 프레임 지연(delay)을 보정해 3클래스 라벨을 매핑하고,
+`10 FPS` 균일 샘플링 + 배포용 Pose ONNX 관절·피처 추출 결과를 `data/processed/mcfd_3cls_10fps.npz`로 저장합니다.
+"""
+
 import os
 import re
 import glob
@@ -94,7 +103,16 @@ MCFD_ANNOTATIONS: dict[int, tuple[int, list[tuple[int, int, int]]]] = {
 
 
 def map_mcfd_frame_label(scen_id: int, cam_id: int, frame_idx_0based: int) -> int:
-    """카메라 지연 보정 후 StillSafe 3클래스(0: Normal, 1: Falling, 2: Fallen) 반환"""
+    """
+    MCFD 카메라별 시작 지연(delay)을 기준 카메라(`ref_cam`) 타임라인으로 보정해 StillSafe 3클래스 라벨을 반환합니다.
+
+    - 입력 (Input):
+      * scen_id          : int — 시나리오 번호 (`1 ~ 24`)
+      * cam_id           : int — 카메라 번호 (`1 ~ 8`)
+      * frame_idx_0based : int — 해당 카메라 영상의 0-based 프레임 인덱스
+    - 처리 역할: `f_ref = (frame_idx + 1) - delay[cam] + delay[ref_cam]` 변환 후 구간 코드(`2->Falling(1)`, `3->Fallen(2)`, 그 외 `Normal(0)`) 매핑
+    - 출력 (Output): int — 3클래스 라벨 (`0=Normal, 1=Falling, 2=Fallen`)
+    """
     ref_cam, segments = MCFD_ANNOTATIONS[scen_id]
     delays = MCFD_DELAYS[scen_id]
     f_cam_1based = frame_idx_0based + 1
@@ -111,7 +129,13 @@ def map_mcfd_frame_label(scen_id: int, cam_id: int, frame_idx_0based: int) -> in
 
 
 def extract_best_kpts_onnx(sess_yolo, yolo_in: str, frame: np.ndarray) -> np.ndarray:
-    """배포용 Pose ONNX 모델로 최고 신뢰도 1명의 관절 (17, 3) 추출"""
+    """
+    배포용 Pose ONNX 모델로 단일 프레임에서 최고 신뢰도 1인의 관절 `(17, 3)`을 원본 픽셀 좌표계로 추출합니다.
+
+    - 입력 (Input): sess_yolo (`ort.InferenceSession`), yolo_in (`str`), frame (`np.ndarray`)
+    - 처리 역할: `preprocess_frame` -> ONNX 추론 -> `decode_pose_yolo` -> letterbox 역변환
+    - 출력 (Output): np.ndarray, shape `(17, 3)`, dtype float32 (미검출 시 0-배열)
+    """
     _, ratio, (padl, padt), x = preprocess_frame(frame)
     raw_onnx = sess_yolo.run(None, {yolo_in: x})[0]
     boxes, scores, kpts = decode_pose_yolo(raw_onnx, conf_thr=CONF_THRESH, iou_thr=IOU_THRESH)
@@ -126,6 +150,16 @@ def extract_best_kpts_onnx(sess_yolo, yolo_in: str, frame: np.ndarray) -> np.nda
 
 
 def main():
+    """
+    `data/raw_mcfd/scenarios/` 하위 모든 `chuteXX/camY.avi`를 10 FPS 전처리해 `mcfd_3cls_10fps.npz`를 생성합니다.
+
+    - 입력 (Input): 없음 (`data/raw_mcfd/scenarios/**/cam*.avi` 및 `POSE_ONNX_PATH` 참조)
+    - 처리 역할:
+      1) 경로에서 시나리오(`chuteXX`) 및 카메라(`camY`) 번호 파싱
+      2) 원본 FPS(기본 30 FPS) -> `10 FPS` 균일 샘플링 시점마다 관절 추출 및 동기화 지연 보정 라벨 부여
+      3) 시나리오 그룹 누수 차단 분할용 `scenario_ids` 메타데이터와 함께 압축 `.npz` 저장
+    - 출력 (Output): None (`data/processed/mcfd_3cls_10fps.npz` 저장)
+    """
     os.makedirs(PROCESSED_DIR, exist_ok=True)
     avi_files = sorted(glob.glob(os.path.join(SCENARIOS_DIR, "**", "cam*.avi"), recursive=True))
     if not avi_files:

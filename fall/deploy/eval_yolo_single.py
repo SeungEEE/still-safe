@@ -1,3 +1,11 @@
+"""
+deploy/eval_yolo_single.py
+--------------------------
+[역할]
+단일 Stage 1 YOLO 모델(`.pt`, FP32 `.onnx`, INT8 `.onnx`)을 Le2i GT 바운딩 박스 기준으로 독립 정량 평가해
+`AP50`, `AP75`, `mAP50-95`, `Precision/Recall/F1@50`, `Mean_IoU` 및 CPU 지연시간(`mean_ms`, `p95_ms`, `FPS`)을 CSV에 누적 기록합니다.
+"""
+
 import os
 import csv
 import glob
@@ -13,6 +21,12 @@ from deploy.eval_le2i import discover_le2i_dataset
 
 
 def compute_iou(box_a, box_b):
+    """
+    두 바운딩 박스 `[x1, y1, x2, y2]` 간의 IoU를 계산합니다.
+
+    - 입력 (Input): box_a, box_b (Sequence[float], 길이 4)
+    - 출력 (Output): float (`0.0 ~ 1.0`)
+    """
     x1 = max(box_a[0], box_b[0])
     y1 = max(box_a[1], box_b[1])
     x2 = min(box_a[2], box_b[2])
@@ -25,7 +39,12 @@ def compute_iou(box_a, box_b):
 
 
 def parse_gt_boxes(txt_path: str):
-    """Le2i Annotation txt에서 원본 프레임별 바운딩 박스 [x1, y1, x2, y2] 추출"""
+    """
+    Le2i 어노테이션 `.txt`의 3행 이후에서 원본 프레임별 GT 바운딩 박스 `[x1, y1, x2, y2]`를 추출합니다.
+
+    - 입력 (Input): txt_path (str — 어노테이션 파일 경로)
+    - 출력 (Output): `dict[int, list[list[float]]]`
+    """
     boxes_by_frame = {}
     if not txt_path or not os.path.exists(txt_path):
         return boxes_by_frame
@@ -45,7 +64,16 @@ def parse_gt_boxes(txt_path: str):
 
 
 def compute_ap_pr_f1(preds, gts_by_key, iou_thr=0.5, conf_thr=0.25):
-    """특정 IoU 임계값에서 AP와 (conf_thr 기준) Precision, Recall, F1 계산"""
+    """
+    지정 IoU 임계값(`iou_thr`)에서 All-point AP와 신뢰도 컷오프(`conf_thr`) 기준 Precision, Recall, F1을 계산합니다.
+
+    - 입력 (Input):
+      * preds      : list[dict] — `{"key": str, "box": [x1,y1,x2,y2], "score": float}` 목록
+      * gts_by_key : dict[str, list[list[float]]] — 프레임 키별 GT 박스 목록
+      * iou_thr    : float — TP 판정 최소 IoU 임계값 (기본 0.5)
+      * conf_thr   : float — 운영 점(Operating Point) Precision/Recall/F1 산출용 신뢰도 임계값 (기본 0.25)
+    - 출력 (Output): `(ap: float, precision: float, recall: float, f1: float)`
+    """
     total_gt = sum(len(v) for v in gts_by_key.values())
     if not preds or total_gt == 0:
         return 0.0, 0.0, 0.0, 0.0
@@ -96,7 +124,13 @@ def compute_ap_pr_f1(preds, gts_by_key, iou_thr=0.5, conf_thr=0.25):
 
 
 def load_unified_predictor(model_path: str, threads: int = 4, imgsz: int = IMG_SIZE):
-    """확장자(.pt vs .onnx)에 맞춰 동일한 (boxes, scores, lat_ms) 반환 함수 생성"""
+    """
+    모델 확장자(`.pt` vs `.onnx`)에 따라 동일한 `(boxes, scores, lat_ms)` 인터페이스의 CPU 추론 함수를 생성합니다.
+
+    - 입력 (Input): model_path (str), threads (int=4), imgsz (int=`IMG_SIZE`)
+    - 처리 역할: AP 곡선 정밀 계산을 위해 `conf=0.01`로 폭넓게 검출하고 ONNX 출력은 원본 픽셀 좌표계로 역변환
+    - 출력 (Output): `Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, float]]`
+    """
     ext = os.path.splitext(model_path)[1].lower()
 
     if ext == ".pt":
@@ -104,6 +138,7 @@ def load_unified_predictor(model_path: str, threads: int = 4, imgsz: int = IMG_S
         model = YOLO(model_path)
 
         def predict_fn(frame):
+            """PyTorch Ultralytics YOLO 모델로 단일 프레임을 CPU 추론하고 박스·신뢰도·지연(ms)을 반환합니다."""
             t0 = time.perf_counter()
             res = model.predict(frame, imgsz=imgsz, conf=0.01, verbose=False, device="cpu")[0]
             lat_ms = (time.perf_counter() - t0) * 1000.0
@@ -124,6 +159,7 @@ def load_unified_predictor(model_path: str, threads: int = 4, imgsz: int = IMG_S
         in_name = sess.get_inputs()[0].name
 
         def predict_fn(frame):
+            """ONNX 세션으로 단일 프레임을 추론하고 letterbox 역변환된 박스·신뢰도·지연(ms)을 반환합니다."""
             t0 = time.perf_counter()
             _, ratio, (padl, padt), x = preprocess_frame(frame, size=imgsz)
             raw = sess.run(None, {in_name: x})[0]
@@ -140,6 +176,13 @@ def load_unified_predictor(model_path: str, threads: int = 4, imgsz: int = IMG_S
 
 
 def main():
+    """
+    CLI 인자를 파싱해 Le2i 정제 영상(`--stride` 간격)에서 단일 YOLO 모델의 검출 정확도와 지연시간을 평가하고 CSV에 누적합니다.
+
+    - 입력 (CLI): `--model`, `--tag`, `--imgsz`, `--le2i-dir`, `--anno-dir`, `--stride`, `--conf`, `--threads`, `--out-csv`
+    - 처리 역할: 10 FPS 프레임 -> 원본 FPS 프레임 번호 매핑 후 GT 박스와 매칭해 `AP50/AP75/mAP50-95`·`Mean_IoU`·`FPS` 산출
+    - 출력 (Output): None (`--out-csv` 누적 저장 및 콘솔 요약 출력)
+    """
     parser = argparse.ArgumentParser(description="단일 YOLO 모델(.pt / .onnx / int8.onnx) 독립 정량 평가")
     parser.add_argument("--model", type=str, required=True, help="평가할 모델 경로 (.pt 또는 .onnx)")
     parser.add_argument("--tag", type=str, default=None, help="CSV 기록용 모델 이름 태그")
