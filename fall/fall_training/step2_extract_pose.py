@@ -1,3 +1,12 @@
+"""
+fall_training/step2_extract_pose.py
+-----------------------------------
+[역할]
+1단계(`step1_clean_10fps.py`)에서 정제한 Le2i 10 FPS `.mp4` 영상들로부터
+Ultralytics YOLO Pose 모델로 프레임별 최고 신뢰도 1인의 COCO 17관절 `(x, y, conf)`을 추출해
+`data/processed/stage2_keypoints.npz`에 저장합니다. (`SAVE_VIS=True` 시 스켈레톤 검증 영상도 생성)
+"""
+
 import os
 import cv2
 import numpy as np
@@ -19,6 +28,7 @@ VIS_DIR = os.path.join(BASE_DIR, "data", "2_pose_vis")
 os.makedirs(VIS_DIR, exist_ok=True)
 SAVE_VIS = False  # 빠르게 관절 추출부터 하려면 False, 시각화 영상도 만들려면 True
 
+# COCO 17관절 스켈레톤 연결 엣지 및 3클래스 시각화 색상(BGR)
 SKELETON = [
     (0, 1), (0, 2), (1, 3), (2, 4),
     (5, 6), (5, 7), (7, 9), (6, 8), (8, 10),
@@ -33,6 +43,17 @@ LABEL_COLORS = {
 
 
 def draw_pose_and_label(frame: np.ndarray, kpts: np.ndarray, label: int, frame_idx: int) -> np.ndarray:
+    """
+    단일 프레임 위에 17관절 스켈레톤과 현재 3클래스 정답 라벨 배너를 그려 시각화 이미지를 반환합니다.
+
+    - 입력 (Input):
+      * frame     : np.ndarray — BGR 프레임 이미지
+      * kpts      : np.ndarray, shape `(17, 3)` — 관절 `(x, y, conf)`
+      * label     : int — 프레임 정답 클래스 (`0=normal, 1=falling, 2=fallen`)
+      * frame_idx : int — 현재 프레임 인덱스
+    - 처리 역할: `CONF_THRESH` 초과 관절·뼈대 렌더링 및 좌상단 상태 텍스트 오버레이
+    - 출력 (Output): np.ndarray — 시각화된 BGR 프레임 복사본
+    """
     vis = frame.copy()
     color = LABEL_COLORS.get(label, (0, 220, 0))
     status_text = f"Frame {frame_idx:03d} | {CLASS_NAMES[label].upper()} ({label})"
@@ -53,6 +74,16 @@ def draw_pose_and_label(frame: np.ndarray, kpts: np.ndarray, label: int, frame_i
 
 
 def main():
+    """
+    `stage1_meta.npz`에 등록된 정제 영상 전체를 배치(16프레임) 추론해 관절 시퀀스를 `stage2_keypoints.npz`로 저장합니다.
+
+    - 입력 (Input): 없음 (`data/processed/stage1_meta.npz` 및 `POSE_PT_PATH` 참조)
+    - 처리 역할:
+      1) 영상별 프레임을 16장 단위 미니배치로 YOLO Pose 추론해 신뢰도 최고 1인 관절 `(17, 3)` 추출
+      2) 미검출 프레임은 0-배열 `(17, 3)`로 패딩해 라벨 시퀀스 길이를 정합 유지
+      3) `SAVE_VIS=True`인 경우 `data/2_pose_vis/`에 스켈레톤 오버레이 `.mp4` 저장
+    - 출력 (Output): None (`data/processed/stage2_keypoints.npz` 저장)
+    """
     pt_src = POSE_PT_PATH if os.path.exists(POSE_PT_PATH) else "yolo11n-pose.pt"
     pose_model = YOLO(pt_src)
 
@@ -82,6 +113,7 @@ def main():
         if len(frames) == 0:
             continue
 
+        # 추론 속도 확보를 위해 16프레임 배치로 YOLO Pose 실행 후 박스 신뢰도 최고 1인 관절만 선택
         kpts_seq = []
         for b in range(0, len(frames), 16):
             results = pose_model(

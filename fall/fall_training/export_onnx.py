@@ -1,3 +1,12 @@
+"""
+fall_training/export_onnx.py
+----------------------------
+[역할]
+Stage 1 Pose 모델(`yolo11n-pose.pt` -> `.onnx`)과 초기 기준선 Stage 2 모델(`ARFDNetLite` -> `fall_arfdnet.onnx`)을
+배치 1 고정 ONNX(`opset=17`)로 단독 내보내고, `onnx.checker` 및 PyTorch vs ONNX Runtime 출력 일치(`np.allclose`)를 검증합니다.
+(최신 3종 Stage 2 아키텍처별 ONNX 변환·벤치마크는 `train.py`에 통합되어 있습니다.)
+"""
+
 import os
 import shutil
 import numpy as np
@@ -22,6 +31,17 @@ from train_pipeline.model import ARFDNetLite
 
 
 def export_all(pt_path: str = FALL_PTH_PATH):
+    """
+    Stage 1 Pose ONNX와 Stage 2 `ARFDNetLite` ONNX 파일을 생성하고 수치 무결성을 검증합니다.
+
+    - 입력 (Input):
+      * pt_path : str — 로드할 Stage 2 PyTorch `.pth` 가중치 경로 (기본 `FALL_PTH_PATH`, 없으면 더미 가중치 사용)
+    - 처리 역할:
+      1) `POSE_ONNX_PATH` 미존재 시 Ultralytics API로 `imgsz=IMG_SIZE`, `opset=17` ONNX 내보내기
+      2) `ARFDNetLite`에 가중치 로드 후 더미 입력 `(1, 38, 20)`으로 `FALL_ONNX_PATH` 변환
+      3) `onnx.checker` 구조 검사 및 PyTorch vs ORT 로짓 최대 절대 오차(`atol=1e-5`) 검증
+    - 출력 (Output): None (`.onnx` 파일 생성 및 검증 결과 콘솔 출력)
+    """
     os.makedirs(TRAIN_MODEL_DIR, exist_ok=True)
     os.makedirs(DEPLOY_MODEL_DIR, exist_ok=True)
 

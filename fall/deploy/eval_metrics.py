@@ -1,3 +1,13 @@
+"""
+deploy/eval_metrics.py
+----------------------
+[역할]
+`eval_le2i.py`가 생성한 `le2i_quant_eval.csv`와 원본 Le2i 어노테이션(`data/raw_le2i`)을 결합해
+1) 실제 GT 기준 FP32/INT8 분류 성능(Precision/Recall/F1/PR-AUC),
+2) FP32 대비 INT8 양자화 보존 정밀도 및 씬별 요약,
+3) Stage 1 Pose 모델(FP32 vs INT8)의 바운딩 박스 `AP50` 및 `mAP50-95`를 통합 산출합니다.
+"""
+
 import os
 import glob
 import argparse
@@ -20,6 +30,12 @@ from deploy.eval_le2i import discover_le2i_dataset, parse_le2i_annotation
 
 
 def compute_iou(box_a, box_b):
+    """
+    두 바운딩 박스 `[x1, y1, x2, y2]` 간의 IoU를 계산합니다.
+
+    - 입력 (Input): box_a, box_b (Sequence[float], 길이 4)
+    - 출력 (Output): float (`0.0 ~ 1.0`)
+    """
     x1 = max(box_a[0], box_b[0])
     y1 = max(box_a[1], box_b[1])
     x2 = min(box_a[2], box_b[2])
@@ -32,6 +48,16 @@ def compute_iou(box_a, box_b):
 
 
 def compute_ap_for_threshold(preds, gts_by_key, iou_thr=0.5):
+    """
+    지정된 IoU 임계값(`iou_thr`)에서 전체 예측 박스 목록의 Average Precision(All-point interpolation)을 계산합니다.
+
+    - 입력 (Input):
+      * preds      : list[dict] — `{"key": str, "box": [x1,y1,x2,y2], "score": float}` 목록
+      * gts_by_key : dict[str, list[list[float]]] — 프레임 키별 GT 바운딩 박스 목록
+      * iou_thr    : float — TP 매칭 최소 IoU 임계값 (기본 0.5)
+    - 처리 역할: 신뢰도 내림차순 정렬 -> 프레임별 1:1 Greedy 매칭 -> 단조 감소 Precision envelope 적분
+    - 출력 (Output): float — AP 값 (`0.0 ~ 1.0`)
+    """
     if not preds:
         return 0.0
     total_gt = sum(len(v) for v in gts_by_key.values())
@@ -75,7 +101,12 @@ def compute_ap_for_threshold(preds, gts_by_key, iou_thr=0.5):
 
 
 def parse_gt_boxes(txt_path: str):
-    """Annotation txt에서 원본 프레임별 바운딩 박스 [x1, y1, x2, y2] 추출"""
+    """
+    Le2i 어노테이션 `.txt`의 3번째 줄 이후에서 원본 프레임별 GT 바운딩 박스 `[x1, y1, x2, y2]`를 추출합니다.
+
+    - 입력 (Input): txt_path (str — 어노테이션 파일 경로)
+    - 출력 (Output): `dict[int, list[list[float]]]` — `{orig_frame_idx: [[x1, y1, x2, y2], ...]}`
+    """
     boxes_by_frame = {}
     if not txt_path or not os.path.exists(txt_path):
         return boxes_by_frame
@@ -182,6 +213,12 @@ def evaluate_pose_map(items, raw_le2i_dir: str, fp32_onnx: str, int8_onnx: str, 
 
 
 def print_cls_metrics(title: str, y_true, y_pred):
+    """
+    이진 분류 정답과 예측 배열에 대한 Accuracy·Precision·Recall·F1·PR-AUC 및 혼동행렬을 콘솔에 출력합니다.
+
+    - 입력 (Input): title (str — 섹션 제목), y_true (np.ndarray), y_pred (np.ndarray)
+    - 출력 (Output): None
+    """
     acc = accuracy_score(y_true, y_pred)
     prec = precision_score(y_true, y_pred, zero_division=0)
     rec = recall_score(y_true, y_pred, zero_division=0)
@@ -199,6 +236,12 @@ def print_cls_metrics(title: str, y_true, y_pred):
 
 
 def main():
+    """
+    CLI 인자를 파싱해 Le2i GT 분류 지표, FP32 vs INT8 양자화 정밀도, 씬별 요약 및 Pose AP50/mAP50-95를 출력합니다.
+
+    - 입력 (CLI): `--csv`, `--le2i-dir`, `--anno-dir`, `--fp32-pose`, `--int8-pose`, `--skip-map`
+    - 출력 (Output): None (콘솔 리포트 출력)
+    """
     parser = argparse.ArgumentParser(description="Le2i Precision / Recall / F1 / PR-AUC / mAP 통합 산출")
     parser.add_argument("--csv", type=str, default=os.path.join(BASE_DIR, "output", "le2i_quant_eval.csv"))
     parser.add_argument("--le2i-dir", type=str, default=os.path.join(BASE_DIR, "data", "1_clean_10fps"))

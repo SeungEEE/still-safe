@@ -1,3 +1,12 @@
+"""
+fall_training/label_custom.py
+-----------------------------
+[역할]
+현장 촬영 커스텀 영상(`data/raw_custom/`)을 `10 FPS`로 균일 샘플링해 메모리에 로드하고,
+키보드 단축키(`0/1/2/3`, `Space`, `A/D`, `Enter`)로 프레임별 3클래스(`Normal/Falling/Fallen`) 및
+제외 구간(`Ignore=-1`)을 초고속으로 페인팅 라벨링해 `data/processed/custom_labels.json`에 저장하는 도구입니다.
+"""
+
 import os
 import json
 import glob
@@ -10,6 +19,7 @@ from configs.config import BASE_DIR, PROCESSED_DIR, TARGET_FPS
 DEFAULT_RAW_DIR = os.path.join(BASE_DIR, "data", "raw_custom")
 LABELS_JSON_PATH = os.path.join(PROCESSED_DIR, "custom_labels.json")
 
+# 라벨별 타임라인/배너 시각화 색상(BGR) 및 HUD 표시명
 COLORS = {
     -1: (130, 130, 130),  # Ignore  - 회색 (잘림·전환 구간 제외)
     0: (0, 210, 0),       # Normal  - 초록
@@ -25,7 +35,15 @@ NAMES = {
 
 
 def load_frames_10fps(vid_path: str, target_fps: float = float(TARGET_FPS)) -> tuple[list[np.ndarray], float]:
-    """영상을 10 FPS 기준으로 균일 샘플링해 메모리에 로드 (되감기/프레임 이동 오차 방지)"""
+    """
+    영상 파일을 `10 FPS` 기준 타임스탬프로 균일 샘플링해 프레임 리스트로 메모리에 로드합니다.
+
+    - 입력 (Input):
+      * vid_path   : str   — 원본 커스텀 영상 경로
+      * target_fps : float — 목표 샘플링 FPS (기본 `TARGET_FPS=10.0`)
+    - 처리 역할: OpenCV `CAP_PROP_POS_FRAMES` 시크 오차를 방지하기 위해 순차 디코딩하며 `dt = 1/target_fps` 간격 추출
+    - 출력 (Output): `(frames: list[np.ndarray], src_fps: float)` — 샘플링된 프레임 목록 및 원본 FPS
+    """
     cap = cv2.VideoCapture(vid_path)
     if not cap.isOpened():
         return [], 0.0
@@ -63,6 +81,20 @@ def draw_ui(
     paused: bool,
     progress_txt: str,
 ) -> np.ndarray:
+    """
+    라벨링 작업 화면에 상단 진행 상태 바, 현재 프레임/브러시 라벨, 하단 컬러 타임라인 및 단축키 안내를 렌더링합니다.
+
+    - 입력 (Input):
+      * frame        : np.ndarray — 현재 인덱스 BGR 프레임
+      * fname        : str        — 표시할 영상 상대 경로
+      * idx, total   : int        — 현재 프레임 인덱스(0-based) 및 전체 프레임 수
+      * labels       : list[int]  — 영상 전체 프레임 라벨 배열
+      * cur_label    : int        — 재생 중 자동 페인팅될 현재 브러시 라벨
+      * paused       : bool       — 일시정지 여부
+      * progress_txt : str        — 전체 작업 진행률 텍스트 (예: `[1/20]`)
+    - 처리 역할: 반투명 상단 HUD + 프레임별 색상 타임라인 막대 + 현재 위치 커서 합성
+    - 출력 (Output): np.ndarray — UI가 오버레이된 BGR 캔버스
+    """
     canvas = frame.copy()
     h, w = canvas.shape[:2]
 
@@ -118,12 +150,27 @@ def draw_ui(
 
 
 def save_json(path: str, data: dict):
+    """
+    라벨링 딕셔너리를 UTF-8 JSON 파일(`indent=2`)로 저장합니다.
+
+    - 입력 (Input): path (str — 저장 파일 경로), data (dict — 영상별 `src_fps`, `labels` 매핑)
+    - 출력 (Output): None
+    """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 def main():
+    """
+    커스텀 영상 폴더를 스캔해 정상 접두사(`4-*`)를 자동 처리하고, 남은 영상에 대해 대화형 OpenCV 라벨러를 실행합니다.
+
+    - 입력 (CLI): `--dir` (원본 영상 폴더), `--auto-normal` (자동 Normal 처리 접두사), `--delay` (재생 1프레임 대기 ms)
+    - 처리 역할:
+      1) 기존 `custom_labels.json` 이어하기 지원 및 경로에 `"two"`가 포함된 다인원 영상 제외
+      2) 재생 중(`Space`) 현재 브러시(`0/1/2/3`)로 다음 프레임 자동 페인팅, `A/D` 미세 조정, `Enter` 즉시 저장
+    - 출력 (Output): None (`data/processed/custom_labels.json` 갱신)
+    """
     parser = argparse.ArgumentParser(description="커스텀 영상 10FPS 초고속 3클래스(+Ignore) 키보드 라벨러")
     parser.add_argument("--dir", type=str, default=DEFAULT_RAW_DIR, help="원본 영상 폴더 경로")
     parser.add_argument("--auto-normal", type=str, default="4-", help="전체 0(Normal) 자동 처리할 파일명 접두사 (비우면 비활성)")
@@ -229,6 +276,7 @@ def main():
                 print(f"[중단] 현재까지 총 {len(saved)}개 저장됨 -> {LABELS_JSON_PATH}")
                 return
 
+            # 재생(PAINT) 모드에서는 매 스텝 전진하면서 현재 선택된 브러시 라벨을 연속 기록
             if not paused:
                 if idx < total - 1:
                     idx += 1

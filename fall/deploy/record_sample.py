@@ -1,3 +1,12 @@
+"""
+deploy/record_sample.py
+-----------------------
+[역할]
+1. `draw_multi_hud()`  : 디버그·검증용 상세 다중 인원 HUD 오버레이 (트랙 ID, 확률, 몸통 각도, 종횡비, GPIO 상태)
+2. `draw_control_hud()`: 중앙 관제 디스플레이(`:8001/stream.mjpg`) 송출용 미니멀 슬림 HUD 오버레이
+3. CLI 실행(`main`)    : 로컬 테스트 영상에 2-Stage ONNX 파이프라인을 시뮬레이션하고 H.264 `.mp4` 시각화 영상 저장
+"""
+
 import os
 import time
 import argparse
@@ -25,6 +34,7 @@ from core.multi_tracker import MultiPersonFallManager, get_foot_point
 
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
 
+# COCO 17관절 스켈레톤 연결 엣지 및 3-State 상태별 HUD 색상(BGR)
 SKELETON = [
     (0, 1), (0, 2), (1, 3), (2, 4),
     (5, 6), (5, 7), (7, 9), (6, 8), (8, 10),
@@ -40,7 +50,15 @@ STATE_COLORS = {
 
 
 def _find_track_kpts(track_box: np.ndarray, boxes: np.ndarray, kpts_all: np.ndarray):
-    """현재 프레임에서 트랙 박스와 일치하는 관절 (17, 3) 반환"""
+    """
+    트랙의 최신 바운딩 박스와 일치하는 현재 프레임 검출 관절 `(17, 3)`을 탐색해 반환합니다.
+
+    - 입력 (Input):
+      * track_box : np.ndarray, shape `(4,)`       — 트랙에 저장된 바운딩 박스 `[x1, y1, x2, y2]`
+      * boxes     : np.ndarray, shape `(N, 4)`     — 현재 프레임 전체 검출 박스 목록
+      * kpts_all  : np.ndarray, shape `(N, 17, 3)` — 현재 프레임 전체 검출 관절 목록
+    - 출력 (Output): `np.ndarray shape (17, 3) | None` (일치 박스 부재 시 None)
+    """
     for i in range(len(boxes)):
         if np.allclose(track_box, boxes[i], atol=1e-2):
             return kpts_all[i]
@@ -56,6 +74,20 @@ def draw_multi_hud(
     sim_sec: float,
     infer_ms: int,
 ) -> np.ndarray:
+    """
+    디버그·오프라인 분석용 상세 다중 인원 HUD(ROI, 트랙별 박스/스켈레톤/발 기준점/확률·각도, 좌상단 요약 패널)를 그립니다.
+
+    - 입력 (Input):
+      * frame     : np.ndarray       — 원본 BGR 프레임
+      * res       : dict             — `MultiPersonFallManager.update()` 반환 종합 결과
+      * boxes     : np.ndarray       — 현재 프레임 검출 박스 배열 `(N, 4)`
+      * kpts_all  : np.ndarray       — 현재 프레임 검출 관절 배열 `(N, 17, 3)`
+      * frame_idx : int              — 처리 프레임 인덱스
+      * sim_sec   : float            — 시뮬레이션 누적 시간(초)
+      * infer_ms  : int              — 프레임 추론 소요 시간(ms)
+    - 처리 역할: ROI 경계선, 트랙별 진단 태그(`ID/State/Fn/Deg/AspectRatio`), 좌상단 반투명 Pi B 요약 패널 합성
+    - 출력 (Output): np.ndarray — 상세 HUD가 그려진 BGR 프레임 복사본
+    """
     canvas = frame.copy()
     h, w = canvas.shape[:2]
 
@@ -141,7 +173,17 @@ def draw_control_hud(
     boxes: np.ndarray,
     kpts_all: np.ndarray,
 ) -> np.ndarray:
-    """관제 디스플레이 송출용 미니멀 HUD (1줄 슬림 상태 배너 + 구역 경계 + 바운딩 박스/스켈레톤)"""
+    """
+    중앙 관제 대시보드(`:8001/stream.mjpg`) 송출용 슬림 HUD를 렌더링합니다.
+
+    - 입력 (Input):
+      * frame    : np.ndarray — 원본 BGR 프레임
+      * res      : dict       — `MultiPersonFallManager.update()` 반환 종합 상태 (`people`, `lying`, `lying_sec`, `fall_confirmed`)
+      * boxes    : np.ndarray — 현재 프레임 검출 박스 `(N, 4)`
+      * kpts_all : np.ndarray — 현재 프레임 검출 관절 `(N, 17, 3)`
+    - 처리 역할: 복잡한 디버그 수치(ID·확률)를 배제하고 ROI 경계, 1줄 상태 배너(SAFE/LYING/FALLEN), 인물 박스·얇은 스켈레톤만 깔끔하게 표시
+    - 출력 (Output): np.ndarray — 관제 HUD가 합성된 BGR 프레임 복사본
+    """
     vis = frame.copy()
     h, w = vis.shape[:2]
 
@@ -236,6 +278,13 @@ def draw_control_hud(
     return vis
 
 def main():
+    """
+    CLI로 지정된 테스트 영상을 `10 FPS`로 시뮬레이션 추론하고 상세 HUD(`draw_multi_hud`) H.264 `.mp4`로 저장합니다.
+
+    - 입력 (CLI): `-v/--video` (입력 영상 경로), `-o/--output` (출력 `.mp4` 경로), `--fps` (샘플링 FPS, 기본 10.0)
+    - 처리 역할: Stage 1 Pose ONNX + Stage 2 낙상 ONNX + `MultiPersonFallManager` E2E 실행 및 프레임별 디버그 로그 출력
+    - 출력 (Output): None (H.264 `.mp4` 결과 영상 생성)
+    """
     parser = argparse.ArgumentParser(description="다중 인원 ARFDNetLite + 좌측 상단 HUD 시각화 영상 생성기")
     parser.add_argument("-v", "--video", type=str, required=True, help="입력 영상 파일명(BASE_DIR/data 기준) 또는 경로")
     parser.add_argument("-o", "--output", type=str, default=None, help="저장할 결과 파일명(미지정 시 fall/output/입력파일명_vis.mp4)")
@@ -284,6 +333,7 @@ def main():
     yolo_in = sess_yolo.get_inputs()[0].name
     fall_in = sess_fall.get_inputs()[0].name
 
+    # 초기 추론 지연(메모리 아레나 할당)을 측정에서 제외하기 위한 3회 워밍업
     for _ in range(3):
         sess_yolo.run(None, {yolo_in: np.zeros((1, 3, IMG_SIZE, IMG_SIZE), dtype=np.float32)})
         sess_fall.run(None, {fall_in: np.zeros((1, NUM_FEATURES, WINDOW_SIZE), dtype=np.float32)})

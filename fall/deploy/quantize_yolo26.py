@@ -1,3 +1,11 @@
+"""
+deploy/quantize_yolo26.py
+-------------------------
+[역할]
+최종 채택 Stage 1 모델 `YOLO26n-pose` FP32 ONNX를 QDQ Static INT8(`QUInt8` 활성화, `QInt8` 가중치, `per_channel=True`)로 양자화합니다.
+YOLO26의 One2One 출력 헤드 좌표·신뢰도 왜곡을 막기 위해 그래프 말단 18개 노드를 FP32로 보호합니다.
+"""
+
 import os
 import argparse
 import onnx
@@ -9,13 +17,25 @@ from deploy.quantize_yolo import Le2iPoseCalibReader
 
 
 def find_yolo26_head_nodes(model_path: str, tail_count: int = 18) -> list[str]:
-    """YOLO26 One2One 출력 헤드(좌표/점수 왜곡 방지) 말단 노드 추출"""
+    """
+    YOLO26 One2One 출력 헤드의 좌표·점수 왜곡을 방어하기 위해 그래프 말단 노드 이름을 추출합니다.
+
+    - 입력 (Input): model_path (str — 전처리된 ONNX 경로), tail_count (int, 기본 18)
+    - 출력 (Output): `list[str]` — 양자화 제외(FP32 유지) 대상 노드 이름 목록
+    """
     model = onnx.load(model_path)
     nodes = model.graph.node
     return [n.name for n in nodes[-tail_count:] if n.name]
 
 
 def main():
+    """
+    CLI 인자를 파싱해 `YOLO26n-pose` ONNX 전처리, 말단 헤드 FP32 보호, QDQ Static INT8 양자화를 수행합니다.
+
+    - 입력 (CLI): `--fp32-yolo`, `--out-int8`, `--le2i-dir`, `--calib-scenes`, `--num-samples`, `--exclude-tail`
+    - 처리 역할: `quant_pre_process` -> `Le2iPoseCalibReader` 캘리브레이션 -> `quantize_static` -> 임시 파일 삭제 및 용량 보고
+    - 출력 (Output): None (`--out-int8` INT8 ONNX 파일 생성)
+    """
     parser = argparse.ArgumentParser(description="YOLO26n-Pose ONNX 정적 INT8 양자화")
     parser.add_argument(
         "--fp32-yolo",

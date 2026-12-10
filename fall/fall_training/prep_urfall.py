@@ -1,3 +1,12 @@
+"""
+fall_training/prep_urfall.py
+----------------------------
+[역할]
+UR Fall Detection Dataset의 30 FPS RGB 프레임 시퀀스(`data/raw_urfall/rgb/`)와 공식 CSV 라벨을 로드해
+`10 FPS` 균일 샘플링, `cam0`/`cam1` 비례 프레임 동기화, 배포용 Pose ONNX 관절·38D 피처 추출을 수행하고
+`data/processed/urfall_3cls_10fps.npz`에 저장합니다.
+"""
+
 import os
 import re
 import csv
@@ -28,8 +37,11 @@ URFALL_ORIG_FPS = 30.0  # UR Fall RGB 시퀀스 원본 FPS
 
 def load_urfall_csv_labels(csv_dir: str) -> dict[str, dict[int, int]]:
     """
-    urfall-cam0-falls.csv, urfall-cam0-adls.csv 파싱
-    반환: { "fall-01": {frame_num(1-based): label_3cls(0/1/2), ...}, ... }
+    UR Fall 라벨 CSV(`urfall-cam0-falls.csv`, `urfall-cam0-adls.csv`)를 파싱해 StillSafe 3클래스로 변환합니다.
+
+    - 입력 (Input): csv_dir (str — CSV 파일이 위치한 디렉터리)
+    - 처리 역할: 원본 라벨 `(-1, 0, 1)`에 `+1`을 더해 `(0=normal, 1=falling, 2=fallen)`으로 정규화
+    - 출력 (Output): `dict[str, dict[int, int]]` — `{ "fall-01": {frame_num(1-based): label_3cls, ...}, ... }`
     """
     seq_labels: dict[str, dict[int, int]] = {}
     for fname in ("urfall-cam0-falls.csv", "urfall-cam0-adls.csv"):
@@ -57,6 +69,12 @@ def load_urfall_csv_labels(csv_dir: str) -> dict[str, dict[int, int]]:
 
 
 def parse_frame_number(path: str) -> int:
+    """
+    PNG 프레임 파일명 말단의 숫자 프레임 번호를 파싱해 수치 정렬 키로 반환합니다.
+
+    - 입력 (Input): path (str — PNG 파일 경로)
+    - 출력 (Output): int — 파싱된 프레임 번호 (실패 시 `-1`)
+    """
     m = re.search(r"(\d+)\.png$", os.path.basename(path), flags=re.IGNORECASE)
     return int(m.group(1)) if m else -1
 
@@ -68,8 +86,15 @@ def map_label_for_frame(
     is_cam1: bool,
 ) -> int:
     """
-    cam0: 1-based 프레임 번호로 직접 조회 (누락 시 가장 가까운 프레임 라벨 보간)
-    cam1: cam0 프레임 길이에 비례 매칭하여 동기화
+    단일 RGB 프레임 인덱스에 대응하는 UR Fall 3클래스 라벨을 조회합니다.
+
+    - 입력 (Input):
+      * frame_idx_0based : int            — 시퀀스 내 0-based 프레임 인덱스
+      * total_frames     : int            — 현재 시퀀스 전체 프레임 수
+      * frame_map        : dict[int, int] — `cam0` 기준 1-based 프레임별 라벨 맵
+      * is_cam1          : bool           — 보조 카메라(`cam1`) 여부
+    - 처리 역할: `cam0`는 1-based 번호 직접 조회, `cam1`은 `cam0` 길이에 비례 환산해 동기화(누락 시 최근접 프레임 보간)
+    - 출력 (Output): int — 3클래스 라벨 (`0`, `1`, `2`)
     """
     if not frame_map:
         return 0
@@ -86,7 +111,13 @@ def map_label_for_frame(
 
 
 def extract_best_kpts_onnx(sess_yolo, yolo_in: str, frame: np.ndarray) -> np.ndarray:
-    """배포용 yolo11n-pose.onnx로 가장 신뢰도 높은 1명의 관절 (17, 3) 추출"""
+    """
+    배포용 Pose ONNX 모델로 단일 프레임에서 최고 신뢰도 1인의 관절 `(17, 3)`을 원본 픽셀 좌표계로 추출합니다.
+
+    - 입력 (Input): sess_yolo (`ort.InferenceSession`), yolo_in (`str`), frame (`np.ndarray`)
+    - 처리 역할: `preprocess_frame` -> ONNX 추론 -> `decode_pose_yolo` -> letterbox 역변환
+    - 출력 (Output): np.ndarray, shape `(17, 3)`, dtype float32 (미검출 시 0-배열)
+    """
     _, ratio, (padl, padt), x = preprocess_frame(frame)
     raw_onnx = sess_yolo.run(None, {yolo_in: x})[0]
     boxes, scores, kpts = decode_pose_yolo(raw_onnx, conf_thr=CONF_THRESH, iou_thr=IOU_THRESH)
@@ -101,6 +132,16 @@ def extract_best_kpts_onnx(sess_yolo, yolo_in: str, frame: np.ndarray) -> np.nda
 
 
 def main():
+    """
+    압축 해제된 UR Fall RGB 시퀀스 전체를 `10 FPS`로 샘플링·추론해 `urfall_3cls_10fps.npz`로 저장합니다.
+
+    - 입력 (Input): 없음 (`data/raw_urfall/{rgb,csv}` 및 `POSE_ONNX_PATH` 참조)
+    - 처리 역할:
+      1) `fall-XX-cam{0,1}-rgb` 및 `adl-XX-cam0-rgb` 폴더 스캔 후 `30 -> 10 FPS` 인덱스 산출
+      2) 프레임별 Pose ONNX 관절·38D 피처 추출 및 이벤트 그룹 분할용 `event_ids` 메타데이터 기록
+      3) ADL 시퀀스 중 누움(`label=2`)이 포함된 모호 사례를 진단 로그로 함께 출력
+    - 출력 (Output): None (`data/processed/urfall_3cls_10fps.npz` 저장)
+    """
     os.makedirs(PROCESSED_DIR, exist_ok=True)
     csv_labels = load_urfall_csv_labels(CSV_DIR)
     print(f"[라벨 로드 완료] 총 {len(csv_labels)}개 이벤트 라벨 확보")

@@ -1,14 +1,43 @@
+"""
+core/kpt_smoother.py
+--------------------
+[역할]
+트랙(작업자)별 COCO 17개 관절 좌표 `(x, y)`의 지터(떨림)를 억제하면서도
+급격한 낙상 하강 동작에는 지연(Lag) 없이 추종하도록 One Euro Filter를 제공합니다.
+"""
+
 import math
 import numpy as np
 from configs.config import CONF_THRESH
 
 
 class _LowPassFilter:
+    """
+    단일 스칼라 신호에 지수 이동 평균(1차 저역 통과 필터)을 적용하는 내부 보조 클래스.
+
+    - 입력 (생성자): `alpha` (float, 기본 1.0) — 기본 스무딩 계수
+    - 처리 역할: `y_t = alpha * x_t + (1 - alpha) * y_{t-1}` 점화식으로 이전 상태 유지 및 필터링
+    - 출력 (`filter`): float — 필터링된 스칼라 값
+    """
+
     def __init__(self, alpha: float = 1.0):
+        """
+        저역 통과 필터의 기본 계수와 내부 상태(`y=None`)를 초기화합니다.
+
+        - 입력 (Input): alpha (float, 기본 1.0)
+        - 출력 (Output): None
+        """
         self.alpha = float(alpha)
         self.y = None
 
     def filter(self, value: float, alpha: float) -> float:
+        """
+        현재 측정값과 동적 계수 `alpha`로 1차 저역 통과 필터링을 수행합니다.
+
+        - 입력 (Input): value (float — 현재 원본 값), alpha (float — 동적 스무딩 계수 `[0, 1]`)
+        - 처리 역할: 최초 입력은 그대로 초기화하고, 이후부터 지수 가중 평균 갱신
+        - 출력 (Output): float — 스무딩된 값
+        """
         if self.y is None:
             self.y = value
         else:
@@ -16,6 +45,11 @@ class _LowPassFilter:
         return self.y
 
     def reset(self):
+        """
+        누적 필터 상태를 초기화해 다음 입력이 잔상 없이 새 기준으로 시작되도록 합니다.
+
+        - 입력 (Input): 없음 -> 출력 (Output): None
+        """
         self.y = None
 
 
@@ -34,6 +68,18 @@ class KeypointOneEuroFilter:
         d_cutoff: float = 1.0,
         conf_thresh: float = CONF_THRESH,
     ):
+        """
+        관절 수와 One Euro Filter 파라미터(`min_cutoff`, `beta`, `d_cutoff`)를 초기화합니다.
+
+        - 입력 (Input):
+          * num_joints  : int   — 관절 개수 (기본 17, COCO 포맷)
+          * min_cutoff  : float — 정지 시 최소 차단 주파수(Hz, 낮을수록 지터 억제 강함)
+          * beta        : float — 속도 비례 차단 주파수 민감도(높을수록 급낙상 지연 감소)
+          * d_cutoff    : float — 속도 미분값(`dx`, `dy`) 저역 통과 필터 차단 주파수(Hz)
+          * conf_thresh : float — 유효 관절 판정 최소 신뢰도 임계값
+        - 처리 역할: 각 관절의 위치(`x`, `y`)와 속도(`dx`, `dy`)용 저역 통과 필터 인스턴스 생성
+        - 출력 (Output): None
+        """
         self.num_joints = num_joints
         self.min_cutoff = float(min_cutoff)
         self.beta = float(beta)
@@ -48,10 +94,22 @@ class KeypointOneEuroFilter:
 
     @staticmethod
     def _alpha(cutoff: float, dt: float) -> float:
+        """
+        차단 주파수(`cutoff`)와 프레임 간격(`dt`)으로부터 지수 평활 계수 `alpha`를 계산합니다.
+
+        - 입력 (Input): cutoff (float, Hz), dt (float, 초)
+        - 처리 역할: `tau = 1 / (2*pi*cutoff)`, `alpha = 1 / (1 + tau/dt)` (0 나눗셈 방지 하한 `1e-4` 적용)
+        - 출력 (Output): float — 평활 계수 `(0, 1]`
+        """
         tau = 1.0 / (2.0 * math.pi * max(cutoff, 1e-4))
         return 1.0 / (1.0 + tau / max(dt, 1e-4))
 
     def reset(self):
+        """
+        모든 관절의 위치·속도 필터 상태와 이전 타임스탬프를 초기화합니다.
+
+        - 입력 (Input): 없음 -> 출력 (Output): None
+        """
         for i in range(self.num_joints):
             self.x_filters[i].reset()
             self.y_filters[i].reset()
@@ -61,8 +119,13 @@ class KeypointOneEuroFilter:
 
     def __call__(self, kpts: np.ndarray, frame_ts: float) -> np.ndarray:
         """
-        kpts: (17, 3) [x, y, conf] 원본 픽셀 좌표
-        반환: (17, 3) 스무딩된 관절 좌표 복사본
+        단일 프레임 관절 배열 `(17, 3)`에 타임스탬프 기반 One Euro Filter를 적용합니다.
+
+        - 입력 (Input):
+          * kpts     : np.ndarray, shape `(17, 3)` — 원본 픽셀 관절 좌표 `[x, y, conf]`
+          * frame_ts : float — 현재 프레임 타임스탬프(초)
+        - 처리 역할: 유효 관절별 속도 추정 -> 동적 차단 주파수 `min_cutoff + beta * speed` 계산 -> 좌표 평활화
+        - 출력 (Output): np.ndarray, shape `(17, 3)` — 스무딩된 관절 좌표 복사본
         """
         out = kpts.copy()
 
@@ -98,6 +161,7 @@ class KeypointOneEuroFilter:
                 dx = (raw_x - self.x_filters[i].y) / dt
                 dy = (raw_y - self.y_filters[i].y) / dt
 
+            # 속도 미분값 저역 통과 필터링 후 이동 속력에 비례해 동적 차단 주파수 산출
             edx = self.dx_filters[i].filter(dx, alpha_d)
             edy = self.dy_filters[i].filter(dy, alpha_d)
             speed = math.hypot(edx, edy)

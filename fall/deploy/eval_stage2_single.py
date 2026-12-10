@@ -1,3 +1,12 @@
+"""
+deploy/eval_stage2_single.py
+----------------------------
+[역할]
+단일 Stage 2 시계열 분류 모델(`.pth`/`.pt` 또는 `.onnx`)을 독립 실행해
+1) `stage3_dataset.npz`(`X_test`) 윈도우 단위 3클래스/이진 성능 및 `batch=1` CPU 추론 지연,
+2) `stage2_keypoints.npz` Le2i Test 영상 이벤트 단위 실시간 시뮬레이션 성능을 측정하고 CSV에 누적 저장합니다.
+"""
+
 import os
 import sys
 import csv
@@ -25,12 +34,23 @@ STAGE3_PATH = os.path.join(ROOT_DIR, "data", "processed", "stage3_dataset.npz")
 
 
 def softmax(logits: np.ndarray) -> np.ndarray:
+    """
+    로짓 배열 `(N, C)`에 수치 안정(max-shifted) Softmax를 적용해 확률 분포로 변환합니다.
+
+    - 입력 (Input): logits — `np.ndarray`, shape `(N, C)`
+    - 출력 (Output): `np.ndarray`, shape `(N, C)`
+    """
     e = np.exp(logits - np.max(logits, axis=1, keepdims=True))
     return e / np.sum(e, axis=1, keepdims=True)
 
 
 def get_test_video_ids(s2):
-    """step3_build_dataset.py와 동일한 seed=42 분할로 Test 영상 ID 복원"""
+    """
+    `step3_build_dataset.py`와 동일한 `seed=42` 계층 분할(70/15/15)로 Le2i Test 영상 ID 목록을 복원합니다.
+
+    - 입력 (Input): s2 — `stage2_keypoints.npz` NpzFile 객체
+    - 출력 (Output): `list[int]` — Test 분할 영상 인덱스 목록
+    """
     n_videos = int(s2["n_videos"])
     y_seqs = [s2[f"y_{i}"] for i in range(n_videos)]
 
@@ -41,6 +61,7 @@ def get_test_video_ids(s2):
     rng.shuffle(norm_ids)
 
     def _test_slice(ids):
+        """셔플된 ID 리스트에서 마지막 15% Test 구간을 잘라 반환합니다."""
         n_tr, n_va = int(len(ids) * 0.7), int(len(ids) * 0.15)
         return ids[n_tr + n_va :]
 
@@ -48,7 +69,13 @@ def get_test_video_ids(s2):
 
 
 def load_stage2_predictor(model_path: str, threads: int = 2):
-    """확장자(.pth/.pt vs .onnx)에 맞춰 동일한 (logits, lat_ms_list) 반환 함수 생성"""
+    """
+    확장자(`.pth`/`.pt` vs `.onnx`)에 따라 동일한 `(logits, lat_ms_list)` 반환 `batch=1` 추론 함수를 생성합니다.
+
+    - 입력 (Input): model_path (str), threads (int, 기본 2)
+    - 처리 역할: PyTorch `ARFDNetLite` 또는 ONNX Runtime 세션을 CPU 모드로 초기화해 1샘플씩 지연 측정 추론
+    - 출력 (Output): `Callable[[np.ndarray], tuple[np.ndarray, list[float]]]`
+    """
     ext = os.path.splitext(model_path)[1].lower()
 
     if ext in (".pth", ".pt"):
@@ -61,6 +88,7 @@ def load_stage2_predictor(model_path: str, threads: int = 2):
         model.eval()
 
         def predict_fn(X: np.ndarray):
+            """PyTorch 모델로 `(N, C, T)` 샘플을 `batch=1`씩 추론하고 로짓 배열과 지연(ms) 목록을 반환합니다."""
             outs, lat_ms = [], []
             with torch.no_grad():
                 for i in range(len(X)):
@@ -82,6 +110,7 @@ def load_stage2_predictor(model_path: str, threads: int = 2):
         in_name = sess.get_inputs()[0].name
 
         def predict_fn(X: np.ndarray):
+            """ONNX 세션으로 `(N, C, T)` 샘플을 `batch=1`씩 추론하고 로짓 배열과 지연(ms) 목록을 반환합니다."""
             outs, lat_ms = [], []
             for i in range(len(X)):
                 inp = X[i : i + 1]
@@ -98,6 +127,12 @@ def load_stage2_predictor(model_path: str, threads: int = 2):
 
 
 def eval_window_metrics(tag, model_path, predict_fn, X_test, y_test):
+    """
+    `X_test` 윈도우 샘플에 대해 20회 워밍업 후 3클래스·이진 낙상 지표와 `batch=1` CPU 지연/처리량을 측정합니다.
+
+    - 입력 (Input): tag (str), model_path (str), predict_fn (`Callable`), X_test (`np.ndarray`), y_test (`np.ndarray`)
+    - 출력 (Output): `dict` — `stage2_window_bench.csv` 저장용 지표 레코드
+    """
     size_kb = round(os.path.getsize(model_path) / 1024.0, 2)
 
     # 워밍업 20회
@@ -143,6 +178,19 @@ def eval_window_metrics(tag, model_path, predict_fn, X_test, y_test):
 
 
 def eval_video_events(tag, model_path, predict_fn, s2, test_ids, thr=0.75, streak_req=2):
+    """
+    Le2i Test 영상 시퀀스에 슬라이딩 윈도우 실시간 추론 및 연속 트리거(`streak_req`)를 적용해 이벤트 지표를 집계합니다.
+
+    - 입력 (Input):
+      * tag, model_path : str — 기록용 모델 식별자
+      * predict_fn      : Callable — Stage 2 추론 함수
+      * s2              : NpzFile — `stage2_keypoints.npz` 데이터
+      * test_ids        : list[int] — Test 영상 ID 목록
+      * thr             : float — 낙상 확률(`1 - p_normal`) 임계값 (기본 0.75)
+      * streak_req      : int — 연속 양성 프레임 트리거 수 (기본 2)
+    - 처리 역할: 낙상 영상은 `[gt_start - 5, gt_end + 15]` 허용 구간 내 감지 시 TP, 정상 영상은 1회 이상 감지 시 FP 판정
+    - 출력 (Output): `dict` — `stage2_event_bench.csv` 저장용 이벤트 지표 레코드
+    """
     tp = fn = fp = tn = 0
     y_true_list, y_score_list = [], []
 
@@ -219,6 +267,12 @@ def eval_video_events(tag, model_path, predict_fn, s2, test_ids, thr=0.75, strea
 
 
 def append_csv(csv_path: str, row: dict):
+    """
+    벤치마크 결과 딕셔너리 1행을 지정 CSV 파일에 누적 저장합니다(신규 파일이면 헤더 자동 작성).
+
+    - 입력 (Input): csv_path (str), row (dict)
+    - 출력 (Output): None
+    """
     os.makedirs(os.path.dirname(os.path.abspath(csv_path)), exist_ok=True)
     exists = os.path.exists(csv_path)
     with open(csv_path, "a", newline="", encoding="utf-8") as f:
@@ -229,6 +283,12 @@ def append_csv(csv_path: str, row: dict):
 
 
 def main():
+    """
+    CLI 인자를 파싱해 단일 Stage 2 모델의 윈도우 성능(`stage2_window_bench.csv`)과 이벤트 성능(`stage2_event_bench.csv`)을 평가합니다.
+
+    - 입력 (CLI): `--model`, `--tag`, `--threads`, `--thr`, `--out-dir`
+    - 출력 (Output): None (콘솔 요약 출력 및 CSV 누적 저장)
+    """
     parser = argparse.ArgumentParser(description="단일 Stage 2 모델(.pth / .onnx) 독립 정량 평가")
     parser.add_argument("--model", type=str, required=True, help="평가할 모델 경로 (.pth 또는 .onnx)")
     parser.add_argument("--tag", type=str, default=None, help="CSV 기록용 모델 이름 태그")
