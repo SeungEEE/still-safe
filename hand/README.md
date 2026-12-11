@@ -117,9 +117,9 @@ hand/
 
 ## 개발 과정과 검증
 
-EgoHands로 초기 손 분할 모델을 학습하고 실제 작업환경 손 데이터로 학습 범위를 넓혔다. V4는 실제 환경 데이터에 EgoHands 표본을 다시 섞는 Replay를 사용했다. V5는 장갑 데이터를 추가하고 실제 환경·EgoHands Replay를 함께 사용했다. 640/320 입력과 IMX500 변환을 비교한 뒤 최종 운영에는 320 입력의 V5 INT8과 각도 기반 구역을 적용했다. 위험구역은 ArUco 표식 실험에서 테이프 검출로, 이후 3×3 지령각 보간 방식으로 발전했다. 최종 방식은 테이프가 손에 가려져도 보정과 지령각으로 구역을 복원한다. [초기 학습](../training/hand/01_v1_egohands_preprocessing_training_640.ipynb) · [V4 Replay](../training/hand/21_v4_replay_ab_experiments_final_training_640.ipynb) · [V5 학습](../training/hand/27_v5_glove_replay_training_imx500_quantization_320.ipynb)
+EgoHands로 초기 손 분할 모델을 학습하고 실제 작업환경 손 데이터로 학습 범위를 넓혔다. V4는 실제 환경 데이터에 EgoHands 표본을 다시 섞는 Replay를 사용했다. V5는 장갑 데이터를 추가하고 실제 환경·EgoHands Replay를 함께 사용했다. 640/320 입력과 IMX500 변환을 비교한 뒤 최종 운영에는 320 입력의 V5 INT8과 각도 기반 구역을 적용했다. 위험구역은 ArUco 표식 실험에서 테이프 검출로, 이후 3×3 지령각 보간 방식으로 발전했다. 최종 방식은 테이프가 손에 가려져도 보정과 지령각으로 구역을 복원한다. [초기 학습](../hand/hand_training/01_v1_egohands_preprocessing_training_640.ipynb) · [V4 Replay](../hand/hand_training/21_v4_replay_ab_experiments_final_training_640.ipynb) · [V5 학습](../hand/hand_training/27_v5_glove_replay_training_imx500_quantization_320.ipynb)
 
-V5 320 INT8 변환 모델의 노트북 평가에서 Mask mAP50 / mAP50–95는 **Real_Test170 99.00% / 83.94%**, **New_Test46 95.82% / 81.46%**였다. 초기 Pi 4의 저장 영상 100프레임 ONNX 실측은 **1.56 FPS**였다. 최종 각도 운영 경로의 Pi 실측 로그는 확인하지 못했다. 카메라 설정값은 30 FPS다. 측정 조건과 PC 테스트 범위는 운영 문서에 있다. [V5 평가 기록](../training/hand/28_v5_imx500_quantization_evaluation_real_glove_320.ipynb) · [성능과 검증](docs/ANGLE_OPERATION.md#성능과-검증)
+V5 320 INT8 변환 모델의 노트북 평가에서 Mask mAP50 / mAP50–95는 **Real_Test170 99.00% / 83.94%**, **New_Test46 95.82% / 81.46%**였다. 초기 Pi 4의 저장 영상 100프레임 ONNX 실측은 **1.56 FPS**였다. 최종 각도 운영 경로의 Pi 실측 로그는 확인하지 못했다. 카메라 설정값은 30 FPS다. 측정 조건과 PC 테스트 범위는 운영 문서에 있다. [V5 평가 기록](../hand/hand_training/28_v5_imx500_quantization_evaluation_real_glove_320.ipynb) · [성능과 검증](docs/ANGLE_OPERATION.md#성능과-검증)
 
 ```bash
 python3 -m unittest discover -s hand/tests -t .
