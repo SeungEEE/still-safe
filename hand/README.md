@@ -31,7 +31,7 @@ flowchart LR
 
 - 모델은 **V5 YOLO11n-seg**다. 입력은 **320×320**, 클래스는 **hand(0)** 하나이며, INT8 양자화 후 IMX500용 RPK로 배포한다. 운영 기본 신뢰도는 **0.75**, OpenCV 스레드는 **1개**다.
 - Pi A에는 Raspberry Pi OS의 카메라·IMX500 지원 환경, Python 3.10 이상, `Picamera2`, NumPy, OpenCV, Paho MQTT 2.x가 필요하다. 카메라 마운트는 `rpi_hardware_pwm`, `pwm-2chan` 설정, GPIO12/13의 Pan/Tilt 서보를 사용한다. `threadpoolctl`은 BLAS 스레드 정보 출력용 선택 의존성이다. [기존 패키지 목록](requirements-pi.txt)
-- `network.rpk`와 학습 가중치는 Git에 포함되어 있지 않다. 팀의 V5 배포본을 받아 Pi A의 **`/home/linux/models/imx500/v5_320/packaged/network.rpk`**에 배치한다. RPK를 다시 준비할 때는 팀 Drive의 `StillSafe_Hand/04_Deployment/IMX500/`에 기록된 V5 320 내보내기 결과의 `packerOut.zip`을 받아 기존 IMX500 패키징 환경에서 RPK를 생성한다. 런타임은 위 고정 경로를 읽는다. [V5 학습·양자화·내보내기 노트북](../training/hand/27_v5_glove_replay_training_imx500_quantization_320.ipynb)
+- `network.rpk`와 학습 가중치는 Git에 포함되어 있지 않다. 팀의 V5 배포본을 받아 Pi A의 **`/home/linux/models/imx500/v5_320/packaged/network.rpk`**에 배치한다. RPK를 다시 준비할 때는 팀 Drive의 `StillSafe_Hand/04_Deployment/IMX500/`에 기록된 V5 320 내보내기 결과의 `packerOut.zip`을 받아 기존 IMX500 패키징 환경에서 RPK를 생성한다. 런타임은 위 고정 경로를 읽는다. [V5 학습·양자화·내보내기 노트북](../hand/hand_training/27_v5_glove_replay_training_imx500_quantization_320.ipynb)
 
 ## 설치 및 실행
 
