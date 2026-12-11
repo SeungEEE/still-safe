@@ -57,8 +57,8 @@ journalctl -u stillsafe-hand -u stillsafe-tilt -n 100 --no-pager
 
 | 근거 | 조건 | 확인된 수치 |
 | --- | --- | --- |
-| [V5 평가 노트북](../../training/hand/28_v5_imx500_quantization_evaluation_real_glove_320.ipynb) | Real_Test170, V5 320 변환 ONNX 평가 | Mask mAP50 99.00%, mAP50–95 83.94%, Precision 98.77%, Recall 99.64% |
-| [V5 평가 노트북](../../training/hand/28_v5_imx500_quantization_evaluation_real_glove_320.ipynb) | New_Test46, 같은 형식의 변환 모델 평가 | Mask mAP50 95.82%, mAP50–95 81.46%, Precision 96.12%, Recall 92.42% |
+| [V5 평가 노트북](../../hand/hand_training/28_v5_imx500_quantization_evaluation_real_glove_320.ipynb) | Real_Test170, V5 320 변환 ONNX 평가 | Mask mAP50 99.00%, mAP50–95 83.94%, Precision 98.77%, Recall 99.64% |
+| [V5 평가 노트북](../../hand/hand_training/28_v5_imx500_quantization_evaluation_real_glove_320.ipynb) | New_Test46, 같은 형식의 변환 모델 평가 | Mask mAP50 95.82%, mAP50–95 81.46%, Precision 96.12%, Recall 92.42% |
 | Git 이력 `d10775e`의 `hand/README.md` | Pi 4 CPU, 초기 ONNX 저장 영상 100프레임, 워밍업 5회 제외, 웹·MQTT 제외 | 모델 622.47 ms, 전체 641.43 ms, 1.56 FPS |
 
 최종 V5 각도 운영의 Pi FPS·지연 실측 로그와 설치 RPK의 파일 해시는 확인하지 못했다. 카메라와 두 통합 스트림의 30 FPS는 설정값이다. 카메라 요청·OpenCV 후처리·구역 계산·관제·JPEG와 MQTT 송신을 분리해 속도를 확보한다. 각도·영상 크기·보정이 같으면 구역 마스크를 재사용한다. 관제 포트에 시청자가 없으면 관제 렌더링을 생략하고, 포트별로 한 번 압축한 최신 JPEG를 여러 시청자가 공유한다. `[CAMERA]`, `[PERF]`, `[CACHE]`, `[PREVIEW]`, `[MOTION]`, `[HANDS]`, `[STAGE]`, `[JPEG:RAW]`/`[JPEG:VIEW]` 로그로 단계별 처리량과 지연을 확인할 수 있다.
